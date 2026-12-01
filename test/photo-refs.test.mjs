@@ -220,7 +220,7 @@ test('loadRefDataUrls：读不到 / 不是图片 / 太大都跳过，绝不抛�
   }
 });
 
-test('refsAllowedBackend：只放行方舟系，别家一律不发图', () => {
+test('refsAllowedBackend：放行方舟系、千问与 OpenAI GPT 图像模型，拦截其余不认协议的服务', () => {
   const dir = mkdtempSync(join(tmpdir(), 'journey-refs3-'));
   try {
     const doubao = makeWorld(dir, { imagePreset: 'doubao' });
@@ -229,8 +229,11 @@ test('refsAllowedBackend：只放行方舟系，别家一律不发图', () => {
     const arkByModel = makeWorld(dir, { imagePreset: 'custom' });
     assert.equal(arkByModel.refsAllowedBackend({ api: 'https://example.com/v1', model: 'doubao-seedream-5-0-flash' }), true);
 
+    // 2026-12-02：OpenAI GPT 图像模型通过 /images/edits multipart 传参考图并放行
     const openai = makeWorld(dir, { imagePreset: 'openai' });
-    assert.equal(openai.refsAllowedBackend({ api: 'https://api.openai.com/v1', model: 'gpt-image-1' }), false);
+    assert.equal(openai.refsAllowedBackend({ api: 'https://api.openai.com/v1', model: 'gpt-image-1' }), true);
+    assert.equal(openai.noWatermarkBackend({ api: 'https://api.openai.com/v1', model: 'gpt-image-1' }), true);
+    assert.equal(openai.refsAllowedBackend({ api: 'https://api.openai.com/v1', model: 'dall-e-3' }), false);
 
     const silicon = makeWorld(dir, { imagePreset: 'custom' });
     assert.equal(silicon.refsAllowedBackend({ api: 'https://api.siliconflow.cn/v1', model: 'Kwai-Kolors/Kolors' }), false);
@@ -239,6 +242,61 @@ test('refsAllowedBackend：只放行方舟系，别家一律不发图', () => {
     assert.equal(qwen.refsAllowedBackend({ api: 'https://dashscope.aliyuncs.com', model: 'qwen-image-3.0-pro', protocol: 'qwen' }), true);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('shootPhoto：OpenAI GPT 模型带参考图走 /images/edits FormData，不支持时优雅回退 /images/generations', async () => {
+  const calls = [];
+  const prevFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async (url, init) => {
+      calls.push({ url: String(url), body: init?.body, headers: init?.headers });
+      return okJson();
+    };
+    const one = await shootPhoto({
+      api: 'https://api.openai.com/v1',
+      key: 'sk-test',
+      model: 'gpt-image-1',
+      prompt: 'rainy night window',
+      refs: [pngDataUri()],
+    });
+    assert.equal(one.refsDropped, undefined);
+    assert.equal(calls[0].url, 'https://api.openai.com/v1/images/edits');
+    assert.ok(calls[0].body instanceof FormData);
+    assert.equal(calls[0].body.getAll('image').length, 1);
+    assert.equal(calls[0].body.get('response_format'), null);
+    assert.equal(calls[0].body.get('watermark'), null);
+
+    const two = await shootPhoto({
+      api: 'https://api.openai.com/v1',
+      key: 'sk-test',
+      model: 'chatgpt-image-latest',
+      prompt: 'two refs test',
+      refs: [pngDataUri(), pngDataUri()],
+    });
+    assert.equal(two.refsDropped, undefined);
+    assert.equal(calls[1].url, 'https://api.openai.com/v1/images/edits');
+    assert.equal(calls[1].body.getAll('image[]').length, 2);
+
+    let seq = 0;
+    globalThis.fetch = async (url, init) => {
+      seq += 1;
+      calls.push({ url: String(url), body: init?.body });
+      if (seq === 1) return new Response('Not Found', { status: 404 });
+      return okJson();
+    };
+    const fb = await shootPhoto({
+      api: 'https://proxy.example.com/v1',
+      key: 'sk-test',
+      model: 'gpt-image-1',
+      prompt: 'proxy without edits',
+      refs: [pngDataUri()],
+    });
+    assert.equal(fb.refsDropped, true);
+    assert.equal(calls[2].url, 'https://proxy.example.com/v1/images/edits');
+    assert.equal(calls[3].url, 'https://proxy.example.com/v1/images/generations');
+  } finally {
+    globalThis.fetch = prevFetch;
   }
 });
 

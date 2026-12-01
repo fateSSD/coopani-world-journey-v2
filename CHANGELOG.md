@@ -1,5 +1,15 @@
 # 更新日志
 
+## 2.15.1 — 2026-12-02（修复零点/夜间酒店拍照地点判定漏档、支持 GPT 图像模型参考图上传）
+
+- **修复夜间及跨零点在酒店时的拍照地点判定（`src/geo/spot-profile.ts`、`src/world-photo.ts`、`src/photo.ts`）**：
+  - `spotProfile` 新增 `'lodging'` 室内客房类型（仅匹配结尾/名称含 `房间/客房/套房`，`indoor: true`、`urban`）。
+  - `world-photo.ts` 新增 `lodgingRoomLabel()` 与 `whereNowAt(hour)`：`plan.beats` 识别 `hotel / sleep / wake` 及夜间回住处语义，计划为空在 `hour >= 21 || hour < 7` 且 `phase === 'staying'` 时兜底返回住处房间；跨过零点当日首个节点尚在将来（`!last && phase === 'staying'`）时也直接返回住处房间（不再退化成光秃城市名）。
+  - `photoTitle()` 对以 `房间/客房/套房` 结尾的地点直出 `{城市}{房间名}`（如 `成都门徒酒店房间`），不再拼出 `清晨的门徒酒店房间`。
+- **支持 OpenAI / GPT 图像模型（`gpt-image-*` / `chatgpt-image-*`）带参考图生图（`src/world-photo.ts`、`src/photo.ts`）**：
+  - `refsAllowedBackend` / `noWatermarkBackend` 新增 `openaiImageBackend` 放行 `gpt-image-*` / `chatgpt-image-*`（或 `openai` 预设非 `dall-e` 模型）；GPT 图像模型原生无水印，`auto` 下不再白裁底部 8%。
+  - `shootPhoto()` 对 OpenAI / GPT 参考图分支改为 `POST /images/edits` 发送 `FormData`（单图 `image` / 多图 `image[]`，不传不兼容的 `response_format` 与 `watermark`）；中转站不支持 `edits` 返回 400/404 时优雅退回 `/images/generations` 并标记 `refsDropped`。
+
 ## 2.15.0 — 2026-12-01（整合 frost77r 模块化生图提示词 1.3.4 + 季节口径统一 + 跨扩展桥接语义）
 
 - **整合模块化生图提示词编辑器 1.3.4（原作者：`frost77r`）**（`src/prompt-modules.ts`、`src/prompt-module-runtime.ts`、`src/world-webui.ts`、`dist/webui.js`、`describe.json`、`package.json`）：

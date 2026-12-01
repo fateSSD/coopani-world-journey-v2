@@ -42,6 +42,7 @@
  */
 export type SpotKind =
   | 'museum'   // 室内展馆
+  | 'lodging'  // 室内旅馆客房
   | 'cave'     // 崖壁石窟
   | 'temple'   // 宗教建筑，有院墙屋顶
   | 'fort'     // 关城、城墙、土堡
@@ -99,6 +100,7 @@ const RULES: readonly (readonly [RegExp, SpotKind])[] = [
    * 见那里的说明，顺序在这里是活的）。
    */
   [/博物馆|博物院|纪念馆|展览馆|美术馆|陈列馆|科技馆|图书馆|大剧院|音乐厅/, 'museum'],
+  [/房间|客房/, 'lodging'],
   /* 「兵马俑」这类是遗址上盖的馆，画面是坑道 + 陶俑，按室内算。 */
   [/兵马俑/, 'museum'],
   /*
@@ -163,7 +165,7 @@ const RULES: readonly (readonly [RegExp, SpotKind])[] = [
  *
  * `market` 不在里面 —— 夜市有设在城郊的；`temple` 也不在 —— 山里的寺很多。
  */
-const URBAN_KINDS: ReadonlySet<SpotKind> = new Set<SpotKind>(['museum', 'street', 'park', 'bridge']);
+const URBAN_KINDS: ReadonlySet<SpotKind> = new Set<SpotKind>(['museum', 'lodging', 'street', 'park', 'bridge']);
 
 /** 野外才有的类型。城里不可能出现 —— 用来反向拦。 */
 const WILD_KINDS: ReadonlySet<SpotKind> = new Set<SpotKind>(['geology', 'mountain', 'cave']);
@@ -177,6 +179,7 @@ const WILD_KINDS: ReadonlySet<SpotKind> = new Set<SpotKind>(['geology', 'mountai
  */
 const FORM: Record<Exclude<SpotKind, ''>, string> = {
   museum: '室内，展柜和展墙',
+  lodging: '室内，旅馆客房，窗帘和床铺',
   cave: '崖壁上开凿的窟龛',
   temple: '院墙围着的殿宇',
   fort: '土筑或砖包的城墙，垛口连续',
@@ -198,7 +201,7 @@ const FORM: Record<Exclude<SpotKind, ''>, string> = {
   tower: '一座高塔立在开阔处',
 };
 
-const INDOOR: ReadonlySet<SpotKind> = new Set<SpotKind>(['museum']);
+const INDOOR: ReadonlySet<SpotKind> = new Set<SpotKind>(['museum', 'lodging']);
 
 /**
  * **后缀优先**：一个地名的主体是它的**结尾词**，不是它中间碰巧出现的字。
@@ -223,6 +226,7 @@ const SUFFIX: readonly (readonly [RegExp, SpotKind])[] = [
    */
   [/故宫|布达拉宫|雍和宫/, 'palace'],
   [/博物馆$|博物院$|纪念馆$|展览馆$|美术馆$|陈列馆$|科技馆$|图书馆$|大剧院$|音乐厅$/, 'museum'],
+  [/房间$|客房$|套房$/, 'lodging'],
   [/遗址$|故城$|古城$|陵$|陵园$|墓$|墓葬$|岩画$|石刻$/, 'ruins'],
   /*
    * `窟$` 单独收：**莫高窟**的名字里没有「石窟」两个字，
@@ -292,6 +296,7 @@ export function spotProfile(spot: string | undefined): SpotProfile {
  */
 const KIND_LABEL: Record<Exclude<SpotKind, ''>, string> = {
   museum: '室内展馆',
+  lodging: '室内客房',
   cave: '崖壁石窟',
   temple: '寺庙院落',
   fort: '关城',

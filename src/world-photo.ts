@@ -393,22 +393,77 @@ export const photoMethods: Record<string, any> = {
   },
 
 
+  lodgingRoomLabel(): string {
+    const l = this.st.lodging;
+    if (!l) return '酒店房间';
+    if (l.kind === '房车营地露营过夜' || l.amen?.includes('camper')) {
+      return lodgingLabel(l);
+    }
+    const base = String(l.name ?? '').trim();
+    if (!base) return '酒店房间';
+    return /(房间|客房|套房)$/.test(base) ? base : `${base}房间`;
+  },
+
   /**
-   * 这个时刻她在哪一处 —— 取「已经过去的活动节点里最后一个有具体地名的」。
-   *
-   * 只认 `at <= hour` 的活动节点：下午两点半在伏羲庙，三点还在伏羲庙；
-   * 五点已经回了酒店，这时候拍的该是酒店窗外，不是下午那处。
+   * 此刻人在哪一处（按时间轴上最近一个已到达的节点判定：在住处 / 在景点 / 在路上）。
+   * 跨过零点尚未到当日首个活动节点、或 21:00–07:00 尚无计划时，在 `staying` 下直接返回住处房间。
+   */
+  whereNowAt(hour: number): { kind: 'lodging' | 'spot'; spot: string } {
+    if (this.st.phase !== 'staying') {
+      const plan = this.plan;
+      if (!plan) return { kind: 'spot', spot: '' };
+      let spot = '';
+      for (const b of plan.beats) {
+        if (b.kind !== 'activity' || b.at > hour) continue;
+        const s = b.spot ?? spotFromBeat(b.what);
+        if (s) spot = s;
+      }
+      return { kind: 'spot', spot };
+    }
+    const here = this.cityOrNull(this.st.hereId);
+    const plan = this.plan;
+    const momentDateKey = here ? localMoment(this.worldNow(), here.tz).dateKey : '';
+    if (!plan || (here && plan.cityId !== here.id) || (momentDateKey && plan.dateKey !== momentDateKey)) {
+      if (hour >= 21 || hour < 7) {
+        return { kind: 'lodging', spot: this.lodgingRoomLabel() };
+      }
+      return { kind: 'spot', spot: '' };
+    }
+    let last: { kind: 'lodging' | 'spot'; spot: string } | null = null;
+    for (const b of plan.beats) {
+      if (b.at > hour) continue;
+      if (b.kind === 'hotel' || b.kind === 'sleep' || b.kind === 'wake') {
+        last = { kind: 'lodging', spot: this.lodgingRoomLabel() };
+        continue;
+      }
+      if (b.kind === 'activity' || b.kind === 'sunrise') {
+        const s = b.spot ?? spotFromBeat(b.what);
+        if (s) last = { kind: 'spot', spot: s };
+        continue;
+      }
+      if (b.kind === 'night') {
+        const s = b.spot ?? spotFromBeat(b.what);
+        if (s) {
+          last = { kind: 'spot', spot: s };
+        } else if (/回酒店|酒店里|住处|房间|早早回去|歇着/.test(b.what)) {
+          last = { kind: 'lodging', spot: this.lodgingRoomLabel() };
+        }
+        continue;
+      }
+      if (b.spot) {
+        last = { kind: 'spot', spot: b.spot };
+      }
+    }
+    if (last) return last;
+    // 跨过零点时当天首个节点尚在将来，人在昨晚入住的住处房间里。
+    return { kind: 'lodging', spot: this.lodgingRoomLabel() };
+  },
+
+  /**
+   * 这个时刻她在哪一处 —— 按时间轴上最近已到达的节点判定（在住处或景点）。
    */
   spotNow(hour: number): string {
-    const plan = this.plan;
-    if (!plan) return '';
-    let spot = '';
-    for (const b of plan.beats) {
-      if (b.kind !== 'activity' || b.at > hour) continue;
-      const s = b.spot ?? spotFromBeat(b.what);
-      if (s) spot = s;
-    }
-    return spot;
+    return photoMethods.whereNowAt.call(this, hour).spot;
   },
 
 
@@ -1926,25 +1981,40 @@ export const photoMethods: Record<string, any> = {
    * 且看模型。**无条件发等于把不是方舟的用户打挂**，所以只按明示的 preset /
    * 域名 / 模型名放行，其余一律不发图。
    */
+  /**
+   * 这个后端能不能收参考图（2026-11-23 拆出；2026-12-02 补 GPT `/images/edits`）。
+   *
+   * 只有明确知道协议写法的三支放行：
+   *   - 豆包方舟系（`image` 数组）
+   *   - 阿里云千问（`qwen` multimodal-generation）
+   *   - OpenAI GPT 图像模型（`gpt-image-*` / `chatgpt-image-*` 走 `/images/edits` multipart，不含 `dall-e`）
+   * 其余自定义/硅基流动等保持拦截，以免无条件发图打挂。
+   */
+  openaiImageBackend(backend: { api?: string; model?: string; protocol?: string }): boolean {
+    const proto = String(backend.protocol ?? '');
+    if (/^qwen/i.test(proto) || /^comfy/i.test(proto)) return false;
+    if (photoMethods.arkBackend.call(this, backend)) return false;
+    const mdl = String(backend.model ?? '').trim();
+    if (/dall-e/i.test(mdl)) return false;
+    const preset = String(this.cfg?.imagePreset ?? '').trim();
+    const host = String(backend.api ?? '').toLowerCase();
+    return /^(gpt-image|chatgpt-image)/i.test(mdl) || preset === 'openai' || /api\.openai\.com/.test(host);
+  },
+
   refsAllowedBackend(backend: { api?: string; model?: string; protocol?: string }): boolean {
     if (/^qwen/i.test(String(backend.protocol ?? ''))) return true;
-    return this.arkBackend(backend);
+    if (photoMethods.arkBackend.call(this, backend)) return true;
+    return photoMethods.openaiImageBackend.call(this, backend);
   },
 
   /**
    * 这个后端**本来就不会在图上盖水印** —— 那就别裁。
-   *
-   * 原来是 `arkBackend` 兼任这件事（方舟认 `watermark: false`）。2026-11-23
-   * 加千问时这条必须拆开：千问的 `parameters.watermark` **默认就是 false**
-   * （官方文档写明），所以它同样不用裁；但它**不吃** `image` 字段上的那套
-   * 参考图写法，`refsAllowedBackend` 不能跟着一起放行。
-   *
-   * 判据保持不变：**谁会盖水印，只由这个后端自己的参数说了算**，
-   * 不是「它是不是云端」。
+   * OpenAI GPT 图像模型同样不加平台水印，仅保留明确支持关水印的三支不裁。
    */
   noWatermarkBackend(backend: { api?: string; model?: string; protocol?: string }): boolean {
     if (/^qwen/i.test(String(backend.protocol ?? ''))) return true;
-    return this.arkBackend(backend);
+    if (photoMethods.arkBackend.call(this, backend)) return true;
+    return photoMethods.openaiImageBackend.call(this, backend);
   },
 
   /**

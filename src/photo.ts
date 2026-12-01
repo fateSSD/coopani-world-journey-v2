@@ -2896,6 +2896,9 @@ export function photoTitle(
       : '暮色';
     return `${spot || city}的${part}`;
   }
+  if (spot && /(房间|客房|套房)$/.test(spot)) {
+    return spot.startsWith(city) ? spot : `${city}${spot}`;
+  }
   const part =
     hour < 9 ? '清晨'
     : hour < 12 ? '上午'
@@ -3065,13 +3068,34 @@ export async function shootPhoto(req: PhotoRequest): Promise<PhotoBytes> {
    *
    * 有人会把整条接口地址粘进「地址」那一栏 —— 认出来就直接用，免得再拼一层 404。
    */
+const isGptImageModel = (model: string): boolean => /^(gpt-image|chatgpt-image)/i.test(model.trim());
+
+const isOpenAiEditsBackend = (api: string, model: string, isQwen: boolean): boolean => {
+  if (isQwen) return false;
+  const host = api.toLowerCase();
+  const mdl = model.trim();
+  if (/volces\.com|ark\.cn-beijing/.test(host) || /doubao-seedream|seedream/i.test(mdl)) return false;
+  return isGptImageModel(mdl) || (/api\.openai\.com/.test(host) && !/dall-e/i.test(mdl));
+};
+
+function dataUriToBlob(dataUri: string, idx: number): { blob: Blob; filename: string } | null {
+  const m = /^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i.exec(dataUri);
+  if (!m) return null;
+  const mime = m[1].toLowerCase();
+  const ext = mime.includes('jpeg') || mime.includes('jpg') ? 'jpg' : mime.includes('webp') ? 'webp' : 'png';
+  const buf = Buffer.from(m[2], 'base64');
+  return { blob: new Blob([buf], { type: mime }), filename: `ref-${idx + 1}.${ext}` };
+}
+
   const isQwen = /^qwen/i.test(req.protocol ?? '');
+  const explicitModel = req.model?.trim() ?? '';
+  const modelName = explicitModel || (isQwen ? QWEN_MODEL : PHOTO_MODEL);
   const url = isQwen
     ? (/multimodal-generation\/generation$/.test(base) ? base : `${base}${QWEN_PATH}`)
     : `${base}/images/generations`;
 
   const body: Record<string, unknown> = {
-    model: req.model?.trim() || PHOTO_MODEL,
+    model: modelName,
     prompt: req.prompt,
     response_format: 'b64_json',
   };
@@ -3081,13 +3105,16 @@ export async function shootPhoto(req: PhotoRequest): Promise<PhotoBytes> {
    *
    * 千问（`qwen-image-3.0-pro` 等生成/编辑一体模型）直接在 `input.messages[0].content`
    * 数组里并列传 `{"image": dataUri}`（最多 3 张）与 `{"text": prompt}`。
-   * 若遇到不支持图生图的老模型报 400，下面的重试阶梯会自动去掉 `image` 重发并标记 `refsDropped`。
+   * OpenAI GPT 图像模型（`gpt-image-*` / `chatgpt-image-*`）改走 `POST /images/edits` multipart FormData；
+   * 若遇到不支持图生图的中转站/老模型报 400/404，自动去掉 `image` 重发纯文生图并标记 `refsDropped`。
    */
   const refs = (req.refs ?? []).filter((u) => typeof u === 'string' && u.startsWith('data:image/'));
+  const useOpenAiEdits = refs.length > 0 && isOpenAiEditsBackend(base, explicitModel, isQwen);
   let withRefs = refs.length > 0;
-  if (withRefs && !isQwen) body.image = refs;
-  const headers: Record<string, string> = { 'content-type': 'application/json' };
-  if (req.key.trim()) headers.authorization = `Bearer ${req.key.trim()}`;
+  if (withRefs && !isQwen && !useOpenAiEdits) body.image = refs;
+  const authHeaders: Record<string, string> = {};
+  if (req.key.trim()) authHeaders.authorization = `Bearer ${req.key.trim()}`;
+  const headers: Record<string, string> = { 'content-type': 'application/json', ...authHeaders };
   const timeout = req.timeoutMs ?? PHOTO_TIMEOUT_MS;
 
   const send = (payload: Record<string, unknown>): Promise<Response> =>
@@ -3099,27 +3126,12 @@ export async function shootPhoto(req: PhotoRequest): Promise<PhotoBytes> {
     });
 
   const wantSize = req.size?.trim() || PHOTO_SIZE;
-  /*
-   * 实际发出去的尺寸。可能被下面的重试改掉 —— 有些模型只认固定枚举
-   * （见 `nearestSize` 的注释），换成一个同样比例、它认的值。
-   */
   let sizeValue = wantSize;
 
-  /*
-   * 尺寸怎么写、要不要 `response_format`，各家不同。用三个开关描述「这一版请求长什么样」，
-   * 每次 400 只改一个 —— 改哪一个是**看错误文本**决定的，不是按顺序瞎试。
-   */
   let sizeField: 'size' | 'image_size' | null = 'size';
   let withFormat = true;
   /** 发不发 `n`。方舟不认，服务商报 400 时摘掉。 */
   let withN = true;
-  /*
-   * 默认请求「不要水印」。
-   *
-   * 2026-11-01 实测：硅基流动的免费模型（Kolors）默认在右下角烧一个「AI 生成」，
-   * 提示词里写「没有水印」没用 —— 那是平台加的，不是模型画的。
-   * 这一句是参数，不是描述。不认识这个字段的服务会 400，那就按阶梯去掉。
-   */
   let withWatermark = true;
   /** 千问的尺寸在 `parameters.size` 里，格式是 `宽*高`（星号）。被拒就不带。 */
   let withQwenSize = true;
@@ -3131,7 +3143,7 @@ export async function shootPhoto(req: PhotoRequest): Promise<PhotoBytes> {
         ? [...refs.slice(0, 3).map((u) => ({ image: u })), { text: req.prompt }]
         : [{ text: req.prompt }];
       const payload: Record<string, unknown> = {
-        model: req.model?.trim() || QWEN_MODEL,
+        model: modelName,
         input: { messages: [{ role: 'user', content }] },
       };
       /* 空对象也发出去会让一部分网关报参数错，没参数就整段不带。 */
@@ -3147,75 +3159,101 @@ export async function shootPhoto(req: PhotoRequest): Promise<PhotoBytes> {
     return payload;
   };
 
-  let res: Response;
+  const sendEdits = (): Promise<Response> => {
+    const editsBase = base.replace(/\/images\/(generations|edits)$/i, '');
+    const editsUrl = `${editsBase}/images/edits`;
+    const fd = new FormData();
+    fd.append('model', modelName);
+    fd.append('prompt', req.prompt);
+    if (withN) fd.append('n', '1');
+    if (sizeField) fd.append('size', sizeValue);
+    const blobs = refs.slice(0, 4)
+      .map((u, idx) => dataUriToBlob(u, idx))
+      .filter((x): x is { blob: Blob; filename: string } => x !== null);
+    if (blobs.length === 1) {
+      fd.append('image', blobs[0].blob, blobs[0].filename);
+    } else {
+      for (const b of blobs) fd.append('image[]', b.blob, b.filename);
+    }
+    return fetch(editsUrl, {
+      method: 'POST',
+      headers: authHeaders,
+      body: fd,
+      signal: combineAbortSignals(timeout, req.signal),
+    });
+  };
+
+  let res: Response | null = null;
   try {
-    res = await send(build());
-    /*
-     * 最多再试两次。不追组合爆炸：真要两种字段一起被挑，让它报错进日志，
-     * 比连发五六次把人家的限速打满强 —— 这个功能一天最多一张，不值得为它烧配额。
-     */
-    for (let i = 0; i < 3 && res.status === 400; i++) {
-      const peek = (await res.clone().text()).slice(0, 400);
-      const before = `${sizeField}|${withFormat}|${withWatermark}|${withN}|${sizeValue}|${withRefs}|${withQwenSize}`;
-      if (isQwen) {
-        /*
-         * 千问可降级两项：尺寸与参考图。
-         * - 若报固定枚举 `must be one of`，优先按宽高比挑最近枚举保住横竖构图；
-         * - 否则整段不带 `parameters.size`，退回模型推荐分辨率；
-         * - 若遇到纯文生图老模型（如不支持 `image`），摘掉参考图重发并记 `refsDropped`。
-         */
-        if (withQwenSize && /must be one of/i.test(peek)) {
+    if (useOpenAiEdits) {
+      res = await sendEdits();
+      for (let i = 0; i < 2 && res.status === 400; i++) {
+        const peek = (await res.clone().text()).slice(0, 400);
+        const before = `${sizeField}|${withN}|${sizeValue}`;
+        if (sizeField && /must be one of/i.test(peek)) {
           const alt = nearestSize(peek, sizeValue);
           if (alt) sizeValue = alt;
-          else withQwenSize = false;
-        } else if (withQwenSize && /size|尺寸|分辨率|像素|resolution/i.test(peek)) {
-          withQwenSize = false;
-        } else if (
-          withRefs
-          && /image|refer|multimodal|编辑|图片|参考/i.test(peek)
-          && /(too many|invalid|unsupported|not support|exceed|maximum|超出|不支持|无效)/i.test(peek)
-        ) {
-          withRefs = false;
+          else sizeField = null;
+        } else if (withN && /(^|[^a-z])n([^a-z]|$)|num_images|batch/i.test(peek)) {
+          withN = false;
+        } else if (/(^|[^a-z])size([^a-z]|$)|尺寸|分辨率/i.test(peek) && sizeField !== null) {
+          sizeField = null;
         }
-      } else if (/image_size/i.test(peek) && sizeField !== 'image_size') {
-        // 硅基流动、阿里百炼那一支：只认 image_size，传 size 直接拒
-        sizeField = 'image_size';
-      } else if (sizeField && /must be one of/i.test(peek)) {
-        /*
-         * 字段名对了、**值**不在它认的枚举里。2026-11-04 MOSS-Image 就是这样：
-         *
-         *   image_size must be one of: 1024x1024 (1:1), 832x1216 (2:3), 1216x832 (3:2),
-         *   896x1152 (3:4), 1152x896 (4:3), 768x1344 (9:16), 1344x768 (16:9), 1568x672 (21:9)
-         *
-         * 而配置里填的是 1664x928（Qwen-Image 的规格）。每个模型的枚举都不一样，
-         * 让用户挨个记是不现实的 —— **错误信息里已经把候选列出来了**，直接挑一个。
-         */
-        const alt = nearestSize(peek, sizeValue);
-        if (alt) sizeValue = alt;
-        else sizeField = null;   // 连候选都解析不出来，只能退回默认尺寸
-      } else if (withN && /(^|[^a-z])n([^a-z]|$)|num_images|batch/i.test(peek)) {
-        /* 不认 `n` 的服务（火山方舟就是）：摘掉，反正只要一张。 */
-        withN = false;
-      } else if (/response_format/i.test(peek) && withFormat) {
-        // 不认识这个字段的服务：去掉它，回头看 data[0].url 也能取图
-        withFormat = false;
-      } else if (withRefs && /image/i.test(peek)
-        && /(too many|invalid|unsupported|not support|exceed|maximum|超出|不支持|无效)/i.test(peek)) {
-        /*
-         * 服务端不收参考图（或张数超了）。**去掉 image 重发一次** ——
-         * 宁可这一张按纯文生图出来，也不能让拍照整个失败。
-         * 上层会看到 `refsDropped`，把「参考图没生效」写进日志。
-         */
-        withRefs = false;
-      } else if (/watermark|水印/i.test(peek) && withWatermark) {
-        // 不认识这个字段的服务：去掉，把那一点点水印忍了
-        withWatermark = false;
-      } else if (/size|尺寸|分辨率/i.test(peek) && sizeField !== null) {
-        // 尺寸值本身它不收：什么尺寸都不带，让它用自己的默认值
-        sizeField = null;
+        if (`${sizeField}|${withN}|${sizeValue}` === before) break;
+        res = await sendEdits();
       }
-      if (`${sizeField}|${withFormat}|${withWatermark}|${withN}|${sizeValue}|${withRefs}|${withQwenSize}` === before) break;   // 认不出该改什么，别乱试
+      if (!res.ok && (res.status === 400 || res.status === 404)) {
+        withRefs = false;
+        sizeField = 'size';
+        sizeValue = wantSize;
+        withN = true;
+        res = null;
+      }
+    }
+    if (!res) {
       res = await send(build());
+      /*
+       * 最多再试两次。不追组合爆炸：真要两种字段一起被挑，让它报错进日志，
+       * 比连发五六次把人家的限速打满强 —— 这个功能一天最多一张，不值得为它烧配额。
+       */
+      for (let i = 0; i < 3 && res.status === 400; i++) {
+        const peek = (await res.clone().text()).slice(0, 400);
+        const before = `${sizeField}|${withFormat}|${withWatermark}|${withN}|${sizeValue}|${withRefs}|${withQwenSize}`;
+        if (isQwen) {
+          if (withQwenSize && /must be one of/i.test(peek)) {
+            const alt = nearestSize(peek, sizeValue);
+            if (alt) sizeValue = alt;
+            else withQwenSize = false;
+          } else if (withQwenSize && /size|尺寸|分辨率|像素|resolution/i.test(peek)) {
+            withQwenSize = false;
+          } else if (
+            withRefs
+            && /image|refer|multimodal|编辑|图片|参考/i.test(peek)
+            && /(too many|invalid|unsupported|not support|exceed|maximum|超出|不支持|无效)/i.test(peek)
+          ) {
+            withRefs = false;
+          }
+        } else if (/image_size/i.test(peek) && sizeField !== 'image_size') {
+          sizeField = 'image_size';
+        } else if (sizeField && /must be one of/i.test(peek)) {
+          const alt = nearestSize(peek, sizeValue);
+          if (alt) sizeValue = alt;
+          else sizeField = null;
+        } else if (withN && /(^|[^a-z])n([^a-z]|$)|num_images|batch/i.test(peek)) {
+          withN = false;
+        } else if (/response_format/i.test(peek) && withFormat) {
+          withFormat = false;
+        } else if (withRefs && /image/i.test(peek)
+          && /(too many|invalid|unsupported|not support|exceed|maximum|超出|不支持|无效)/i.test(peek)) {
+          withRefs = false;
+        } else if (/watermark|水印/i.test(peek) && withWatermark) {
+          withWatermark = false;
+        } else if (/size|尺寸|分辨率/i.test(peek) && sizeField !== null) {
+          sizeField = null;
+        }
+        if (`${sizeField}|${withFormat}|${withWatermark}|${withN}|${sizeValue}|${withRefs}|${withQwenSize}` === before) break;
+        res = await send(build());
+      }
     }
   } catch (e) {
     if (req.signal?.aborted) throw new Error('生图已取消');
