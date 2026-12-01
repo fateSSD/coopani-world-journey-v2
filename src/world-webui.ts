@@ -76,6 +76,11 @@ import { cropBottom, WATERMARK_CROP_RATIO } from './png-crop.ts';
 import { PhotoBook, type PhotoRecord } from './photo-book.ts';
 import { PartyLog } from './party-log.ts';
 import { UiStore, hm, remainText, type UiSnapshot, type UiTimelineItem, type UiLeg } from './ui.ts';
+import {
+  compileModules as compilePromptModules,
+  validateDocument as validatePromptModuleDoc,
+  type ModuleCapture,
+} from './prompt-module-runtime.ts';
 
 import {
   BOOT_GRACE_MS, STATUS_PROBE_MS, INVITE_NOTICE_PER_DAY,
@@ -370,6 +375,21 @@ export const webUiMethods: Record<string, any> = {
           note: '清除暂存的未保存提示词修改，不影响当前已生效配置。',
           stat: () => this.promptEditorStore.draftStatText(),
           clear: () => (this.promptEditorStore.clearDraft() ? '已清除待保存草稿。' : '当前没有待保存草稿。'),
+        },
+        {
+          key: 'journey.promptModules',
+          label: '模块化生图提示词配置',
+          kind: 'disk',
+          location: this.promptEditorStore.modulesPath,
+          danger: true,
+          note: '清除自定义模块化生图提示词配置与模块模板，恢复回传统三项或默认初始模块。',
+          stat: () => (this.promptEditorStore.loadModuleDocument() ? '已保存自定义模块配置' : '使用默认/未保存'),
+          clear: () => {
+            const existed = existsSync(this.promptEditorStore.modulesPath);
+            if (existed) unlinkSync(this.promptEditorStore.modulesPath);
+            this.promptEditorStore.clearModuleDraft();
+            return existed ? '已清除模块化生图提示词配置。' : '当前没有已保存的模块化提示词配置。';
+          },
         },
       ] satisfies StoragePart[],
     };
@@ -696,6 +716,93 @@ export const webUiMethods: Record<string, any> = {
       if (method === 'deleteProfile') return await this.promptEditor.deleteProfile(first);
       if (method === 'historyList' || method === 'historyDetail') return await this.promptEditor.readHistory(first);
       if (method === 'rollback') return await this.promptEditor.rollbackPrompt(first);
+      if (method === 'moduleLoad') return await this.promptEditor.loadModules();
+      if (method === 'moduleSave') return await this.promptEditor.saveModules(first);
+      if (method === 'moduleDiscardPending') return this.promptEditor.discardPendingModules(first);
+      if (method === 'moduleDefaults') return this.promptEditor.defaultModules();
+      if (method === 'moduleTemplate') return this.promptEditor.manageModuleTemplate(first);
+      if (method === 'moduleValidate') return this.promptEditor.validateModules(first.document ?? first);
+      if (method === 'modulePreview' || method === 'moduleTest') {
+        const rawDoc = Object.hasOwn(first, 'document') ? first.document : (Array.isArray(args) ? args[0] : undefined);
+        const cast = typeof first.cast === 'boolean' ? first.cast : (Array.isArray(args) ? args[1] : undefined);
+        if (typeof cast !== 'boolean') throw new Error('请选择有人出镜或纯风景');
+        const document = validatePromptModuleDoc(rawDoc);
+        const request: ModuleCapture = { mode: 'preview', document, cast };
+        if (method === 'moduleTest') {
+          const expectedPrompt = typeof first.expectedPrompt === 'string'
+            ? first.expectedPrompt
+            : (Array.isArray(args) ? String(args[2] ?? '') : '');
+          const expectedModel = typeof first.expectedModel === 'string'
+            ? first.expectedModel
+            : (Array.isArray(args) ? String(args[3] ?? '') : '');
+          const expectedCaptureKey = typeof first.expectedCaptureKey === 'string'
+            ? first.expectedCaptureKey
+            : (Array.isArray(args) ? String(args[4] ?? '') : '');
+          if (!expectedPrompt || !expectedCaptureKey || !/^[a-f0-9]{64}$/.test(expectedCaptureKey)) {
+            throw new Error('请先预览最终提示词');
+          }
+          Object.assign(request, { mode: 'test', expectedPrompt, expectedModel, expectedCaptureKey });
+        }
+        const scene = this.photoSceneNow();
+        if (!scene.ok) {
+          if (method === 'moduleTest') throw new Error(scene.reason);
+          const sample = {
+            city: '杭州',
+            place: '西湖边',
+            weather: '小雨',
+            season: 'autumn',
+            activity: '在湖边散步',
+            mood: '轻松的旅途氛围',
+            date: '2026-11-09',
+            time: '16:00 (afternoon)',
+            subject: 'ground',
+          };
+          return {
+            ...compilePromptModules(document, sample, { cast, seed: sample.place, legacy: this.cfg }),
+            live: false,
+            reason: scene.reason,
+          };
+        }
+        const res = await this.maybePhoto(
+          scene.city,
+          scene.hour,
+          scene.dateKey,
+          scene.spot,
+          this.weatherForCity(scene.city.id, scene.dateKey),
+          true,
+          scene.onRoad,
+          scene.mode,
+          'ground',
+          'ground',
+          '',
+          '',
+          undefined,
+          undefined,
+          '',
+          request,
+        );
+        if (method === 'modulePreview') {
+          if (res.ok) return { ...res, live: true };
+          const sample = {
+            city: '杭州',
+            place: '西湖边',
+            weather: '小雨',
+            season: 'autumn',
+            activity: '在湖边散步',
+            mood: '轻松的旅途氛围',
+            date: '2026-11-09',
+            time: '16:00 (afternoon)',
+            subject: 'ground',
+          };
+          return {
+            ...compilePromptModules(document, sample, { cast, seed: sample.place, legacy: this.cfg }),
+            live: false,
+            reason: res.reason || '当前无法生成实景预览，已改用示例场景预览',
+          };
+        }
+        if (!res.ok) throw new Error(res.reason || '测试生图失败');
+        return res;
+      }
       throw new Error(`生图提示词没有这个方法：${method}`);
     }
     if (panel === 'now') {

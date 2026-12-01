@@ -5,7 +5,8 @@
  */
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
+import { compileModules, resolveModuleDocument, type ModuleCapture } from './prompt-module-runtime.ts';
 import { hostname } from 'node:os';
 import type {
   Logger, ToolDef, World, WorldHost, WorldWebUiDecl, TriggerMode, BlobInput, EventEnvelope, WorldLamp,
@@ -18,6 +19,7 @@ import { modeById, hoursFor, type ModeId, type TravelMode, type SeatGrade } from
 import { localMoment, humanHours, localHour, shiftDateKey, tzOffsetLabel, utcFromLocal } from './clock.ts';
 import { AmapWeather, feelOf, type Forecast } from './geo/amap.ts';
 import { bodyFeeling, climateOfCity } from './geo/climate.ts';
+import { seasonTagOf } from './geo/season.ts';
 import { bearingDeg } from './geo/distance.ts';
 import { readNowPlaying, songLine, cityMentioned, type NowPlaying } from './music-peer.ts';
 import { rollTrouble } from './easter.ts';
@@ -783,14 +785,18 @@ export const photoMethods: Record<string, any> = {
     signal?: AbortSignal,
     /** 主会话大肥鱼自写的完整画面提示词（方案 A，可选；传了则跳过 3415 行模板拼接）。 */
     authoredPrompt = '',
-  ): Promise<{ ok: boolean; reason?: string; title?: string; sky?: SkyView }> {
+    moduleCapture?: ModuleCapture,
+  ): Promise<{ ok: boolean; reason?: string; title?: string; sky?: SkyView; prompt?: string; used?: string[]; model?: string; captureKey?: string }> {
+    const previewing = moduleCapture?.mode === 'preview';
     /*
      * 跳过时给一句人话。**手动（replace）记 info，自动只记 debug** ——
      * 自动那条每十五分钟走一次，跳过是常态，记 info 会把日志刷满。
      */
     const skip = (reason: string): { ok: false; reason: string } => {
-      if (replace) this.log?.info(`补拍没进行：${reason}`);
-      else this.log?.debug(`自动拍照跳过：${reason}`);
+      if (!previewing) {
+        if (replace) this.log?.info(`补拍没进行：${reason}`);
+        else this.log?.debug(`自动拍照跳过：${reason}`);
+      }
       return { ok: false, reason };
     };
 
@@ -810,8 +816,10 @@ export const photoMethods: Record<string, any> = {
      */
     const sceneId = onRoad ? 'road' : city.id;
     if (replace) {
-      const cfgProblem = this.photoConfigProblem();
-      if (cfgProblem) return skip(cfgProblem);
+      if (!previewing) {
+        const cfgProblem = this.photoConfigProblem();
+        if (cfgProblem) return skip(cfgProblem);
+      }
     } else {
       const gate = photoMethods.autoPhotoGate.call(this, city, hour, dateKey, onRoad);
       if (!gate.ok) return skip(gate.reason);
@@ -837,7 +845,7 @@ export const photoMethods: Record<string, any> = {
       ?? (onRoad && subject === 'ground'
         ? `${city.name}一带的路上`
         : photoTitle(city.name, spot, hour, view, subject));
-    const reqGen = ++this.photoGeneration;
+    const reqGen = previewing ? this.photoGeneration : ++this.photoGeneration;
     const bookGen = this.photos.generation();
     const isStale = (): boolean => (
       Boolean(signal?.aborted)
@@ -876,7 +884,7 @@ export const photoMethods: Record<string, any> = {
             : outcome === 'unavailable' ? '；宿主不支持撤回，事件与媒体可能残留'
               : ''
     );
-    this.shooting = true;
+    if (!previewing) this.shooting = true;
     try {
       /*
        * 重新生成时用他改过的那一段，一个字都不重排 —— 他要的就是"按我改的拍"。
@@ -890,10 +898,18 @@ export const photoMethods: Record<string, any> = {
        *
        * `imageCastChance` 默认 1，所以没填这个配置的人行为完全不变（每张都有）。
        */
-      const castOn = !!this.cfg.imageCast
-        && seededRandom(`${dateKey}:${sceneId}:cast`)() <= this.cfg.imageCastChance;
       const backend = resolveImageBackend(this.cfg);
-      if (backend.sizeNote && !this.imageSizeNoted) {
+      const document = moduleCapture?.document ?? (!override
+        ? resolveModuleDocument(this.opts.dataDir, backend.model)
+        : null);
+      const legacyCast = Boolean(this.cfg.imageCast);
+      const configuredCast = document ? (document.strategy === 'combined' && legacyCast) || document.modules.some(
+        (item) => item.id !== 'imageStyleCast' && item.scope === 'character' && item.enabled
+          && item.mode !== 'disabled' && (item.mode === 'random' ? item.candidates.length : item.prompt.trim()),
+      ) : legacyCast;
+      const castOn = moduleCapture?.cast ?? (configuredCast
+        && seededRandom(`${dateKey}:${sceneId}:cast`)() <= this.cfg.imageCastChance);
+      if (!previewing && backend.sizeNote && !this.imageSizeNoted) {
         this.imageSizeNoted = true;
         this.log?.info(backend.sizeNote);
       }
@@ -918,10 +934,10 @@ export const photoMethods: Record<string, any> = {
           }
           this.log?.info(`重拍沿用的参考图已不在图鉴里（${remembered.join('、')}），改按当前配置重新取。`);
         }
-        return this.collectRefPaths(subject, castOn, spot, String(this.cfg.imageCast ?? ''), this.photoDoingNow(city, hour));
+        return this.collectRefPaths(subject, castOn, spot, String(this.cfg.imageCast ?? ''), this.photoDoingNow(city, hour), Boolean(document));
       })();
       const refPack = this.loadRefDataUrls(refPick.paths);
-      if (refPick.dropped.length || refPack.dropped.length) {
+      if (!previewing && (refPick.dropped.length || refPack.dropped.length)) {
         const gone = [...refPick.dropped, ...refPack.dropped];
         this.log?.warn(`参考图跳过 ${gone.length} 张（读不到或太大，单张上限 4MB）：${gone.slice(0, 3).join('、')}`);
       }
@@ -951,6 +967,7 @@ export const photoMethods: Record<string, any> = {
           castOn ? this.cfg.imageCast : '',
           doingNow,
           personRefActive,
+          Boolean(document),
         )
         : '';
       const destCity = onRoad && this.st.leg ? this.cityOrNull(this.st.leg.toId)?.name : undefined;
@@ -998,7 +1015,31 @@ export const photoMethods: Record<string, any> = {
         month,
         day,
       });
+      const sceneSeed = `${dateKey}:${sceneId}:${spot}:${subject}:${Math.floor(hour)}`;
+      const season = seasonTagOf(month, city.lat);
+      const moduleResult = document ? compileModules(document, {
+        city: city.name,
+        place: facts.placeLabel,
+        weather: [facts.weatherText || weather?.dayWeather, facts.tempC === null ? '' : `${facts.tempC}°C`].filter(Boolean).join(', '),
+        season,
+        activity: doingNow,
+        mood: (this.st?.phase === 'home' ? this.readLifeActivityNow()?.scene : '') || facts.phaseLabel,
+        date: dateKey,
+        time: `${Math.floor(hour)}:00 (${facts.phaseLabel})`,
+        subject,
+      }, {
+        cast: castOn,
+        facialReference: castOn && personRefActive,
+        seed: sceneSeed,
+        legacy: this.cfg,
+        libraryHint: libHintNow,
+      }) : null;
+      if (moduleCapture && !moduleResult?.prompt) return { ok: false, reason: '此场景没有可用的提示词模块' };
       let prompt = override?.prompt.trim() ?? '';
+      if (moduleResult?.prompt) {
+        const direction = authoredPrompt.trim() || describe.trim() || focus.trim();
+        prompt = direction ? `${moduleResult.prompt}\n\nShot direction: ${direction}` : moduleResult.prompt;
+      }
       if (!prompt && authoredPrompt.trim().length >= 6) {
         prompt = compileDirectorPrompt(authoredPrompt, facts);
       }
@@ -1006,6 +1047,19 @@ export const photoMethods: Record<string, any> = {
         prompt = this.cfg.imageDirector === 'auto'
           ? ((await photoMethods.draftPromptWithCognition.call(this, facts, fallbackPrompt, signal)) ?? fallbackPrompt)
           : fallbackPrompt;
+      }
+      if (moduleCapture) {
+        const captureKey = createHash('sha256').update(JSON.stringify({
+          dateKey, sceneId, spot, castOn, backend, prompt,
+          refs: canSendRefs ? refPack.urls : [],
+          workflow: backend.protocol === 'comfyui' ? this.cfg.imageWorkflow : undefined,
+          promptNode: backend.protocol === 'comfyui' ? this.cfg.imagePromptNode : undefined,
+        })).digest('hex');
+        if (previewing) return { ok: true, prompt, used: moduleResult!.used, model: backend.model, captureKey };
+        if (moduleCapture.expectedPrompt !== prompt || moduleCapture.expectedModel !== backend.model
+            || moduleCapture.expectedCaptureKey !== captureKey) {
+          return { ok: false, reason: '模型、场景或提示词已变化，请重新预览' };
+        }
       }
       if (isStale()) {
         this.log?.info(signal?.aborted
@@ -1300,7 +1354,7 @@ export const photoMethods: Record<string, any> = {
          * 打开开关就一律新增 —— 早上一张、傍晚一张都留在相册里，谁也不挤谁。
          * 旧图本来就还在磁盘上（内容寻址，不删字节），缺的只是那条索引。
          */
-        this.photos.add(rec, replace && !this.cfg.imageKeepAll ? { dateKey, cityId: sceneId } : undefined);
+        this.photos.add(rec, replace && !moduleCapture && !this.cfg.imageKeepAll ? { dateKey, cityId: sceneId } : undefined);
       }
       photoCommitted = true;
       this.photoOutcome = 'ok';
@@ -1326,14 +1380,14 @@ export const photoMethods: Record<string, any> = {
       const withdrawn = pushedEnv && !photoCommitted ? await withdrawPhoto(pushedEnv) : 'none';
       const why = (e instanceof Error ? e.message : String(e)) + withdrawalNote(withdrawn);
       // 清相册/重拍会让本请求失效，旧请求连指示灯和错误文案也不得覆盖新状态。
-      if (!isStale()) {
+      if (!previewing && !isStale()) {
         this.photoOutcome = 'fail';
         this.photoError = `这张没拍成（${title}）：${why}`;
         this.log?.warn(this.photoError);
       }
       return { ok: false, reason: why };
     } finally {
-      this.shooting = false;
+      if (!previewing) this.shooting = false;
     }
   },
 
@@ -1684,6 +1738,7 @@ export const photoMethods: Record<string, any> = {
     castHint = '',
     doing = '',
     skipCharacter = false,
+    skipOutfit = false,
   ): string {
     if (subject === 'sky') return '';
     try {
@@ -1698,7 +1753,7 @@ export const photoMethods: Record<string, any> = {
         );
         if (ch) parts.push(ch.appearance);
       }
-      if (castOn) {
+      if (castOn && !skipOutfit) {
         const out = matchLibraryEntry(
           loadLibraryCategory(pack.root, 'outfits'),
           [pack.outfitHint, doing, castHint],
@@ -1758,6 +1813,7 @@ export const photoMethods: Record<string, any> = {
     spot: string,
     castHint: string,
     doing: string,
+    facialRefsOnly = false,
   ): { paths: string[]; labels: string[]; dropped: string[]; hasPersonRef: boolean } {
     const out: { paths: string[]; labels: string[]; dropped: string[]; hasPersonRef: boolean } = {
       paths: [], labels: [], dropped: [], hasPersonRef: false,
@@ -1788,7 +1844,7 @@ export const photoMethods: Record<string, any> = {
         const charAdded = addEntry(pack.root, 'characters', castOn ? matchLibraryEntry(
           loadLibraryCategory(pack.root, 'characters'), [castHint, this.opts.botName ?? ''], true,
         ) : null, 2);
-        const outfitAdded = addEntry(pack.root, 'outfits', castOn ? matchLibraryEntry(
+        const outfitAdded = addEntry(pack.root, 'outfits', castOn && !facialRefsOnly ? matchLibraryEntry(
           loadLibraryCategory(pack.root, 'outfits'), [pack.outfitHint, doing, castHint], false,
         ) : null, 1);
         if (charAdded > 0 || outfitAdded > 0) out.hasPersonRef = true;

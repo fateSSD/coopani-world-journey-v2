@@ -1288,6 +1288,7 @@ export class JourneyWorld implements World {
         this.lastSyncedPayFromLife = prefNow;
         this.savePayFromLifePref(prefNow);
       }
+      await (this as any).reconcileFailedPendingTickets?.();
       this.warnIfPayFromLifeBlocked();
       // 在 ensureClock() 改写倍速前记下停机期间实际运行的倍速，使离线世界时长与时钟结算完全同口径。
       const prevSpeed = this.st.clock?.speed ?? this.speedNow();

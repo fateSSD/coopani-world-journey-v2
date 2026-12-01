@@ -1248,9 +1248,7 @@ export const planMethods: Record<string, any> = {
     const t: CarTier = tier === 'economy' || tier === 'luxury' ? tier : 'comfort';
     const spec = CAR_TIERS[t];
     const fee = spec.price * n;
-    const left = this.cfg.moneyEnabled && this.cfg.budget > 0
-      ? this.cfg.budget - (this.st.spent - this.st.earned)
-      : null;
+    const left = this.purseLeft();
     if (left !== null && left < fee) {
       return {
         text: `租金 ${fee} 块（${spec.name}一天 ${spec.price}），她手上只剩 ${Math.max(0, Math.round(left))} 块，`
@@ -1611,8 +1609,8 @@ export const planMethods: Record<string, any> = {
     }
 
     if (hit.price > 0) {
-      const left = this.cfg.budget - (this.st.spent - this.st.earned);
-      if (this.cfg.moneyEnabled && this.cfg.budget > 0 && left < hit.price) {
+      const left = this.purseLeft();
+      if (left !== null && left < hit.price) {
         return { text: `${hit.label}要 ${hit.price} 块，手头不够（还剩 ${Math.max(0, Math.round(left))} 块）。换一个不要钱的。`, isError: true };
       }
       this.addSpent(hit.price);
@@ -1700,8 +1698,8 @@ export const planMethods: Record<string, any> = {
     }
 
     if (hit.price > 0) {
-      const left = this.cfg.budget - (this.st.spent - this.st.earned);
-      if (this.cfg.moneyEnabled && this.cfg.budget > 0 && left < hit.price) {
+      const left = this.purseLeft();
+      if (left !== null && left < hit.price) {
         return { text: `${hit.label}要 ${hit.price} 块，手头不够（还剩 ${Math.max(0, Math.round(left))} 块）。要不走上去。`, isError: true };
       }
       this.addSpent(hit.price);

@@ -1030,6 +1030,120 @@
         "zh": "删除指定 ID 的模型提示词方案。",
         "en": "Delete a saved per-model prompt profile by ID."
       }
+    },
+    {
+      "name": "journey_prompt_modules_read",
+      "description": "读取『大肥鱼环游世界』当前模块化生图提示词配置、允许的参数规范及待主人审阅的 AI 模块草稿（含 revision 乐观锁指纹）。修改模块前须先调用。",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "tags": [
+        "read"
+      ],
+      "summary": {
+        "zh": "读取模块化生图提示词配置和待审阅草稿。",
+        "en": "Read modular prompt configuration and pending draft."
+      }
+    },
+    {
+      "name": "journey_prompt_modules_stage",
+      "description": "按 journey_prompt_modules_read 返回的 revision 乐观锁暂存模块化生图提示词改动（增删改、重排模块）到待审阅草稿，由主人在面板查看差异后决定是否保存生效。已有模块支持部分字段修改；新增模块需提供全部可编辑字段。",
+      "parameters": {
+        "type": "object",
+        "required": [
+          "revision"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "revision": {
+            "type": "string",
+            "description": "当前读取到的模块配置或草稿 revision。"
+          },
+          "changes": {
+            "type": "array",
+            "description": "要新增或修改的模块列表。",
+            "items": {
+              "type": "object",
+              "required": [
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "prompt": {
+                  "type": "string"
+                },
+                "category": {
+                  "type": "string",
+                  "enum": [
+                    "identity",
+                    "variation",
+                    "presentation",
+                    "quality"
+                  ]
+                },
+                "scope": {
+                  "type": "string",
+                  "enum": [
+                    "all",
+                    "character",
+                    "landscape"
+                  ]
+                },
+                "mode": {
+                  "type": "string",
+                  "enum": [
+                    "fixed",
+                    "scene",
+                    "random",
+                    "disabled"
+                  ]
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "priority": {
+                  "type": "integer"
+                },
+                "candidates": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          "remove": {
+            "type": "array",
+            "description": "要移除的模块 ID 列表。",
+            "items": {
+              "type": "string"
+            }
+          },
+          "order": {
+            "type": "array",
+            "description": "完整的更新后模块 ID 顺序列表。",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "tags": [
+        "write"
+      ],
+      "summary": {
+        "zh": "暂存模块化提示词草稿改动，交给主人审阅。",
+        "en": "Stage modular prompt draft changes for owner review."
+      }
     }
   ],
   "events": [

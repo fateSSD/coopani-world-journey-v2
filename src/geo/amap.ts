@@ -370,6 +370,21 @@ export function isMurky(w: string): boolean {
   return /雾|霾|沙|尘|浮尘|扬沙/.test(w);
 }
 
+export type WeatherCode = 'clear' | 'rain' | 'snow' | 'wind' | 'hot' | 'cold';
+
+/** 从预报文本与温度推导统一天气码，供跨扩展只读快照使用。 */
+export function weatherCodeOf(f?: Forecast | null): WeatherCode | undefined {
+  if (!f) return undefined;
+  const w = `${f.dayWeather || ''} ${f.nightWeather || ''}`.trim();
+  if (!w && !Number.isFinite(f.dayTemp)) return undefined;
+  if (/雪|冰雹|冻雨/.test(w)) return 'snow';
+  if (/雨|雷/.test(w)) return 'rain';
+  if (/风|沙|尘|霾/.test(w)) return 'wind';
+  if (Number.isFinite(f.dayTemp) && f.dayTemp >= 33) return 'hot';
+  if (Number.isFinite(f.dayTemp) && f.dayTemp <= 2) return 'cold';
+  return 'clear';
+}
+
 /** 给一句体感，**不是播报**。她要说的是冷热和风，不是天气现象的名字。 */
 export function feelOf(f: Forecast | null): string {
   if (!f) return '';

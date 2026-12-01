@@ -374,6 +374,14 @@ function slotOf(month: number, lat = 45): Slot {
   return 'winter';
 }
 
+export type SeasonTag = 'spring' | 'summer' | 'autumn' | 'winter';
+
+/** 归一化四季标签（自动处理南半球反转；lateAutumn 归入 autumn）。 */
+export function seasonTagOf(month: number, lat = 45): SeasonTag {
+  const s = slotOf(month, lat);
+  return s === 'lateAutumn' ? 'autumn' : s;
+}
+
 /**
  * 每个区每一档写什么。
  *

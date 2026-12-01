@@ -1827,3 +1827,120 @@
   gap: 8px;
   flex-wrap: wrap;
 }
+.jpe-modules-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.jpe-mod-draft-banner {
+  border: 1px solid #d9822b;
+  background: rgba(217, 130, 43, 0.08);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.jpe-mod-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.jpe-mod-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.jpe-mod-input {
+  font: inherit;
+  font-size: 12.5px;
+  padding: 5px 8px;
+  border: 1px solid var(--jr-line, #dcdad4);
+  border-radius: 7px;
+  background: var(--jr-paper, #fff);
+  color: var(--jr-ink, #1b1a1e);
+  min-width: 110px;
+}
+.jpe-mod-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.55;
+  padding: 8px 10px;
+  border: 1px solid var(--jr-line, #dcdad4);
+  border-radius: 8px;
+  background: var(--jr-bg, #f9f8f5);
+  color: var(--jr-ink, #1b1a1e);
+  resize: vertical;
+}
+.jpe-mod-layout {
+  display: grid;
+  grid-template-columns: minmax(190px, 34%) minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+.jpe-mod-list-col, .jpe-mod-edit-col {
+  border: 1px solid var(--jr-line, #dcdad4);
+  border-radius: 10px;
+  background: var(--jr-paper, #fff);
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.jpe-mod-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 360px;
+  overflow: auto;
+}
+.jpe-mod-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+}
+.jpe-mod-item.is-selected {
+  background: rgba(63, 83, 221, 0.08);
+  border-color: rgba(63, 83, 221, 0.35);
+}
+.jpe-mod-pick {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px;
+  font: inherit;
+}
+.jpe-mod-pick-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--jr-ink, #1b1a1e);
+}
+.jpe-mod-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.jpe-mod-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+@media (max-width: 640px) {
+  .jpe-mod-layout, .jpe-mod-grid { grid-template-columns: minmax(0, 1fr); }
+}

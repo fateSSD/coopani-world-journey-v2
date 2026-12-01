@@ -3145,9 +3145,11 @@ export default {
         const subTabs = el('div', 'jr-set-seg jpe-subtabs');
         const tabProfilesBtn = el('button', 'jr-set-seg-btn on', isZh ? '当前与模型方案' : 'Active & Profiles');
         tabProfilesBtn.type = 'button';
+        const tabModulesBtn = el('button', 'jr-set-seg-btn', isZh ? '模块化提示词' : 'Modular Prompts');
+        tabModulesBtn.type = 'button';
         const tabHistoryBtn = el('button', 'jr-set-seg-btn', isZh ? '变更记录与回滚' : 'Change History');
         tabHistoryBtn.type = 'button';
-        subTabs.append(tabProfilesBtn, tabHistoryBtn);
+        subTabs.append(tabProfilesBtn, tabModulesBtn, tabHistoryBtn);
 
         const authorTag = makeTag(isZh ? '提示词管理 · 原作者：frost77r' : 'Prompt Editor · Author: frost77r', 'jpe-tag jpe-author-tag');
         navRow.append(subTabs, authorTag);
@@ -3250,8 +3252,8 @@ export default {
               'div',
               'jpe-tip',
               isZh
-                ? '本功能由 frost77r 开发并整合进『大肥鱼环游世界』。你可以直接在对话里让我修改、预览、保存或回滚三项提示词；在「生图设置」切换模型后会自动备份并套用对应方案。'
-                : 'Built on frost77r\'s prompt editor. Ask the companion in chat to preview, save, rollback prompts, or bind per-model profiles; model switches auto-apply matched profiles with backup.',
+                ? '本功能由 frost77r 开发并整合进『大肥鱼环游世界』。你可以直接在对话里让我修改、预览、保存或回滚三项提示词；上方切换「模块化提示词」子页可细调 20 模块、开启仅面部参考防串衣、审阅 AI 改稿差异并与模拟鱼生共享角色外观。'
+                : 'Built on frost77r\'s prompt editor. Ask the companion in chat to preview/save/rollback prompts, or switch to the "Modular Prompts" subtab for 20-module editing, facial-only reference isolation, AI diff review, and preview testing.',
             );
             hero.append(top, tags, tip);
 
@@ -3477,16 +3479,511 @@ export default {
           }
         };
 
+        const renderModulesView = async () => {
+          bodyHost.replaceChildren(el('div', 'jpe-empty', isZh ? '正在读取模块化提示词配置…' : 'Loading modular prompts…'));
+          try {
+            let state = await ctx.invoke('moduleLoad', [{}]);
+            let doc = structuredClone(state.document);
+            let latestPreview = null;
+            let selectedId = doc.modules[0]?.id ?? null;
+            let catFilter = '';
+            let previewCast = true;
+            let reqSeq = 0;
+
+            const CAT_NAMES = isZh
+              ? { identity: '固定身份', variation: '自由变化', presentation: '画面表现', quality: '质量保护' }
+              : { identity: 'Identity', variation: 'Variation', presentation: 'Presentation', quality: 'Quality' };
+            const MODE_NAMES = isZh
+              ? { fixed: '固定', scene: '随场景', random: '随机抽取', disabled: '禁用' }
+              : { fixed: 'Fixed', scene: 'Scene', random: 'Random', disabled: 'Disabled' };
+            const SCOPE_NAMES = isZh
+              ? { all: '所有照片', character: '有人出镜', landscape: '纯风景' }
+              : { all: 'All', character: 'Character', landscape: 'Landscape' };
+
+            const wrap = el('div', 'jpe-modules-wrap');
+
+            // 1) AI 待审阅草稿区
+            const draftHost = el('div');
+            const renderDraftBanner = () => {
+              draftHost.replaceChildren();
+              const pending = state.pending && state.pending.base === state.reviewRevision ? state.pending : null;
+              if (!pending) return;
+              const box = el('div', 'jpe-mod-draft-banner');
+              box.append(
+                el('div', 'jpe-sec-title', isZh ? '发现 AI 暂存的模块化草稿（待确认）' : 'Pending AI Module Draft'),
+              );
+              const beforeMap = new Map(state.document.modules.map((m) => [m.id, m]));
+              const afterMap = new Map(pending.document.modules.map((m) => [m.id, m]));
+              const diffIds = [...new Set([...beforeMap.keys(), ...afterMap.keys()])]
+                .filter((id) => JSON.stringify(beforeMap.get(id)) !== JSON.stringify(afterMap.get(id)));
+              for (const id of diffIds.slice(0, 10)) {
+                const a = beforeMap.get(id);
+                const b = afterMap.get(id);
+                const row = el('div', 'jpe-drawer-block');
+                row.append(
+                  el('div', 'jpe-drawer-label', `${b?.name ?? a?.name ?? id}（${!a ? '新增' : !b ? '删除' : '修改'}）`),
+                  el('div', 'jpe-diff-before', a ? `[${a.mode}/${a.enabled ? '启用' : '停用'}] ${a.prompt || a.candidates.join(' / ')}` : '（无）'),
+                  el('div', 'jpe-diff-after', b ? `[${b.mode}/${b.enabled ? '启用' : '停用'}] ${b.prompt || b.candidates.join(' / ')}` : '（删除）'),
+                );
+                box.append(row);
+              }
+              const btns = el('div', 'jpe-drawer-foot');
+              let armedApply = false;
+              const applyDraftBtn = el('button', 'jr-btn jpe-sm-btn jpe-primary-btn', isZh ? '采纳并保存草稿' : 'Apply draft');
+              applyDraftBtn.type = 'button';
+              applyDraftBtn.addEventListener('click', async () => {
+                if (!armedApply) {
+                  armedApply = true;
+                  applyDraftBtn.textContent = isZh ? '确认覆盖当前配置？' : 'Confirm apply?';
+                  return;
+                }
+                applyDraftBtn.disabled = true;
+                try {
+                  await ctx.invoke('moduleSave', [{
+                    document: pending.document,
+                    revision: state.revision,
+                    pendingRevision: pending.revision,
+                  }]);
+                  setStatus(isZh ? '已采纳并保存 AI 模块草稿' : 'Draft saved', 'ok');
+                  await renderModulesView();
+                } catch (err) {
+                  setStatus(err instanceof Error ? err.message : String(err), 'bad');
+                  applyDraftBtn.disabled = false;
+                }
+              }, { signal: ctx.signal });
+
+              let armedDiscard = false;
+              const discardBtn = el('button', 'jr-btn jpe-sm-btn', isZh ? '丢弃草稿' : 'Discard draft');
+              discardBtn.type = 'button';
+              discardBtn.addEventListener('click', async () => {
+                if (!armedDiscard) {
+                  armedDiscard = true;
+                  discardBtn.textContent = isZh ? '确认丢弃草稿？' : 'Confirm discard?';
+                  return;
+                }
+                discardBtn.disabled = true;
+                try {
+                  await ctx.invoke('moduleDiscardPending', [{ revision: pending.revision }]);
+                  setStatus(isZh ? 'AI 模块草稿已丢弃' : 'Draft discarded', 'info');
+                  await renderModulesView();
+                } catch (err) {
+                  setStatus(err instanceof Error ? err.message : String(err), 'bad');
+                  discardBtn.disabled = false;
+                }
+              }, { signal: ctx.signal });
+              btns.append(discardBtn, applyDraftBtn);
+              box.append(btns);
+              draftHost.append(box);
+            };
+            renderDraftBanner();
+
+            // 2) 实时预览卡片
+            const previewCard = el('div', 'jpe-field-card');
+            const previewHead = el('div', 'jpe-field-head');
+            const previewMeta = el('div', 'jpe-sec-note', '');
+            const previewArea = el('textarea', 'jpe-mod-textarea');
+            previewArea.readOnly = true;
+            previewArea.rows = 8;
+            const previewCtrl = el('div', 'jpe-mod-row');
+            const castToggle = el('input');
+            castToggle.type = 'checkbox';
+            castToggle.checked = previewCast;
+            const castLabel = el('label', 'jpe-mod-check');
+            castLabel.append(castToggle, document.createTextNode(isZh ? '有人出镜（不勾选为纯风景）' : 'Character in frame'));
+            const refreshPreviewBtn = el('button', 'jr-btn jpe-sm-btn', isZh ? '刷新预览' : 'Refresh preview');
+            refreshPreviewBtn.type = 'button';
+            let armedTest = false;
+            const testShootBtn = el('button', 'jr-btn jpe-sm-btn jpe-primary-btn', isZh ? '按当前预览测试生图' : 'Test shoot');
+            testShootBtn.type = 'button';
+            testShootBtn.disabled = true;
+            previewCtrl.append(castLabel, refreshPreviewBtn, testShootBtn);
+            previewHead.append(el('div', 'jpe-field-title', isZh ? '模块化生图正向提示词实时预览' : 'Live Prompt Preview'), previewMeta);
+            previewCard.append(previewHead, previewArea, previewCtrl);
+
+            const updatePreview = async () => {
+              const id = ++reqSeq;
+              armedTest = false;
+              testShootBtn.textContent = isZh ? '按当前预览测试生图' : 'Test shoot';
+              testShootBtn.disabled = true;
+              try {
+                const res = await ctx.invoke('modulePreview', [{ document: doc, cast: previewCast }]);
+                if (id !== reqSeq) return;
+                latestPreview = res;
+                previewArea.value = res.prompt || '';
+                const countTxt = `${(res.prompt || '').length} 字`;
+                const modeTxt = res.live ? (isZh ? '当前实景' : 'Live scene') : (isZh ? `示例场景（${res.reason || '未出门'}）` : 'Sample');
+                previewMeta.textContent = `${modeTxt} · ${countTxt} · 命中 ${(res.used || []).length} 模块`;
+                testShootBtn.disabled = !(res.live && res.prompt);
+              } catch (err) {
+                if (id !== reqSeq) return;
+                latestPreview = null;
+                previewArea.value = '';
+                previewMeta.textContent = err instanceof Error ? err.message : String(err);
+              }
+            };
+            castToggle.addEventListener('change', () => {
+              previewCast = castToggle.checked;
+              void updatePreview();
+            }, { signal: ctx.signal });
+            refreshPreviewBtn.addEventListener('click', () => void updatePreview(), { signal: ctx.signal });
+            testShootBtn.addEventListener('click', async () => {
+              const snap = latestPreview;
+              if (!snap?.live || !snap.prompt) return;
+              if (!armedTest) {
+                armedTest = true;
+                testShootBtn.textContent = isZh ? '确认调用后端生图？' : 'Confirm test shoot?';
+                return;
+              }
+              testShootBtn.disabled = true;
+              try {
+                const r = await ctx.invoke('moduleTest', [{
+                  document: doc,
+                  cast: previewCast,
+                  expectedPrompt: snap.prompt,
+                  expectedModel: snap.model || '',
+                  expectedCaptureKey: snap.captureKey || '',
+                }]);
+                setStatus(r.title ? `测试照片已生成：${r.title}` : '测试照片已生成', 'ok');
+              } catch (err) {
+                setStatus(err instanceof Error ? err.message : String(err), 'bad');
+              } finally {
+                armedTest = false;
+                testShootBtn.textContent = isZh ? '按当前预览测试生图' : 'Test shoot';
+                testShootBtn.disabled = false;
+              }
+            }, { signal: ctx.signal });
+
+            // 3) 全局开关、策略、保存差异审阅与模板栏
+            const ctrlCard = el('div', 'jpe-field-card');
+            const topRow = el('div', 'jpe-mod-row');
+            const enabledChk = el('input');
+            enabledChk.type = 'checkbox';
+            enabledChk.checked = Boolean(doc.enabled);
+            const enabledLbl = el('label', 'jpe-mod-check');
+            enabledLbl.append(enabledChk, document.createTextNode(isZh ? '启用模块化生图' : 'Enable modular prompts'));
+            const stratSel = el('select', 'jpe-mod-input');
+            for (const [val, txt] of [['modules', isZh ? '仅模块' : 'Modules only'], ['combined', isZh ? '原三项 + 模块' : 'Legacy 3 + modules']]) {
+              const opt = el('option', '', txt);
+              opt.value = val;
+              stratSel.append(opt);
+            }
+            stratSel.value = doc.strategy || 'modules';
+            const modelInp = el('input', 'jpe-mod-input');
+            modelInp.value = doc.model || '';
+            modelInp.placeholder = isZh ? '绑定模型（留空适用全部）' : 'Model filter (blank=all)';
+            const restoreBtn = el('button', 'jr-btn jpe-sm-btn', isZh ? '恢复20项默认' : 'Defaults');
+            restoreBtn.type = 'button';
+            const addModBtn = el('button', 'jr-btn jpe-sm-btn', isZh ? '新增模块' : 'Add module');
+            addModBtn.type = 'button';
+            const reviewSaveBtn = el('button', 'jr-btn jpe-sm-btn jpe-primary-btn', isZh ? '审阅并保存' : 'Review & Save');
+            reviewSaveBtn.type = 'button';
+
+            const saveDiffHost = el('div');
+            const renderSaveReview = async () => {
+              saveDiffHost.replaceChildren();
+              let validated;
+              try {
+                validated = await ctx.invoke('moduleValidate', [{ document: doc }]);
+              } catch (err) {
+                setStatus(err instanceof Error ? err.message : String(err), 'bad');
+                return;
+              }
+              const box = el('div', 'jpe-inline-detail');
+              const beforeMap = new Map(state.document.modules.map((m) => [m.id, m]));
+              const afterMap = new Map(validated.modules.map((m) => [m.id, m]));
+              const diffIds = [...new Set([...beforeMap.keys(), ...afterMap.keys()])]
+                .filter((id) => JSON.stringify(beforeMap.get(id)) !== JSON.stringify(afterMap.get(id)));
+              const metaChanged = state.document.enabled !== validated.enabled
+                || state.document.strategy !== validated.strategy
+                || state.document.model !== validated.model;
+              if (!metaChanged && !diffIds.length && state.revision !== null) {
+                setStatus(isZh ? '没有任何需要保存的改动' : 'No changes to save', 'info');
+                return;
+              }
+              box.append(el('div', 'jpe-drawer-label', isZh
+                ? `准备保存：启用=${validated.enabled ? '是' : '否'} · 策略=${validated.strategy} · 变更模块 ${diffIds.length} 项`
+                : `Changes: enabled=${validated.enabled}, modified=${diffIds.length}`));
+              for (const id of diffIds.slice(0, 8)) {
+                const a = beforeMap.get(id);
+                const b = afterMap.get(id);
+                box.append(el('div', 'jpe-hist-sub', `· ${b?.name ?? a?.name ?? id}（${!a ? '新增' : !b ? '删除' : '修改'}）`));
+              }
+              const btns = el('div', 'jpe-drawer-foot');
+              const cancelBtn = el('button', 'jr-btn jpe-sm-btn', isZh ? '取消' : 'Cancel');
+              cancelBtn.type = 'button';
+              cancelBtn.addEventListener('click', () => saveDiffHost.replaceChildren(), { signal: ctx.signal });
+              const confirmBtn = el('button', 'jr-btn jpe-sm-btn jpe-primary-btn', isZh ? '确认写入生效' : 'Confirm Save');
+              confirmBtn.type = 'button';
+              confirmBtn.addEventListener('click', async () => {
+                confirmBtn.disabled = true;
+                try {
+                  await ctx.invoke('moduleSave', [{ document: validated, revision: state.revision }]);
+                  setStatus(validated.enabled ? '模块化提示词已保存并生效' : '已保存（模块化未启用）', 'ok');
+                  await renderModulesView();
+                } catch (err) {
+                  setStatus(err instanceof Error ? err.message : String(err), 'bad');
+                  confirmBtn.disabled = false;
+                }
+              }, { signal: ctx.signal });
+              btns.append(cancelBtn, confirmBtn);
+              box.append(btns);
+              saveDiffHost.append(box);
+            };
+
+            enabledChk.addEventListener('change', () => { doc.enabled = enabledChk.checked; void updatePreview(); }, { signal: ctx.signal });
+            stratSel.addEventListener('change', () => { doc.strategy = stratSel.value; void updatePreview(); }, { signal: ctx.signal });
+            modelInp.addEventListener('input', () => { doc.model = modelInp.value.trim(); }, { signal: ctx.signal });
+            restoreBtn.addEventListener('click', async () => {
+              const defs = await ctx.invoke('moduleDefaults', [{}]);
+              doc = structuredClone(defs);
+              doc.enabled = enabledChk.checked;
+              selectedId = doc.modules[0]?.id ?? null;
+              renderEditorAndList();
+              void updatePreview();
+              setStatus(isZh ? '已载入 20 项通用默认模块（点击“审阅并保存”后生效）' : 'Loaded defaults', 'info');
+            }, { signal: ctx.signal });
+            reviewSaveBtn.addEventListener('click', () => void renderSaveReview(), { signal: ctx.signal });
+
+            topRow.append(enabledLbl, stratSel, modelInp, restoreBtn, addModBtn, reviewSaveBtn);
+
+            // 模板行
+            const tplRow = el('div', 'jpe-mod-row');
+            const tplSel = el('select', 'jpe-mod-input');
+            const fillTplSelect = () => {
+              tplSel.replaceChildren();
+              tplSel.append(el('option', '', isZh ? '选择模板…' : 'Select template…'));
+              for (const k of Object.keys(state.templates || {})) {
+                const o = el('option', '', k);
+                o.value = k;
+                tplSel.append(o);
+              }
+            };
+            fillTplSelect();
+            const loadTplBtn = el('button', 'jr-btn jpe-sm-btn', isZh ? '载入模板' : 'Load');
+            loadTplBtn.type = 'button';
+            loadTplBtn.addEventListener('click', () => {
+              const key = tplSel.value;
+              if (key && state.templates?.[key]) {
+                doc = structuredClone(state.templates[key]);
+                enabledChk.checked = doc.enabled;
+                stratSel.value = doc.strategy || 'modules';
+                modelInp.value = doc.model || '';
+                selectedId = doc.modules[0]?.id ?? null;
+                renderEditorAndList();
+                void updatePreview();
+              }
+            }, { signal: ctx.signal });
+            const delTplBtn = el('button', 'jr-btn jpe-sm-btn', isZh ? '删除模板' : 'Delete');
+            delTplBtn.type = 'button';
+            delTplBtn.addEventListener('click', async () => {
+              const key = tplSel.value;
+              if (!key || !state.templates?.[key]) return;
+              state.templates = await ctx.invoke('moduleTemplate', [{ name: key, remove: true }]);
+              fillTplSelect();
+              setStatus(`已删除模板「${key}」`, 'info');
+            }, { signal: ctx.signal });
+            const newTplInp = el('input', 'jpe-mod-input');
+            newTplInp.placeholder = isZh ? '新模板名称' : 'Template name';
+            const saveTplBtn = el('button', 'jr-btn jpe-sm-btn', isZh ? '另存模板' : 'Save template');
+            saveTplBtn.type = 'button';
+            saveTplBtn.addEventListener('click', async () => {
+              const name = newTplInp.value.trim();
+              if (!name) return;
+              state.templates = await ctx.invoke('moduleTemplate', [{ name, document: doc }]);
+              newTplInp.value = '';
+              fillTplSelect();
+              tplSel.value = name;
+              setStatus(`已保存模板「${name}」`, 'ok');
+            }, { signal: ctx.signal });
+            tplRow.append(tplSel, loadTplBtn, delTplBtn, newTplInp, saveTplBtn);
+            ctrlCard.append(topRow, tplRow, saveDiffHost);
+
+            // 4) 四分组模块列表 + 编辑器
+            const layout = el('div', 'jpe-mod-layout');
+            const listCol = el('div', 'jpe-mod-list-col');
+            const editCol = el('div', 'jpe-mod-edit-col');
+            const catSel = el('select', 'jpe-mod-input');
+            for (const [val, txt] of [['', isZh ? '全部分类' : 'All categories'], ...Object.entries(CAT_NAMES)]) {
+              const o = el('option', '', txt);
+              o.value = val;
+              catSel.append(o);
+            }
+            const listScroll = el('div', 'jpe-mod-list');
+            listCol.append(catSel, listScroll);
+            layout.append(listCol, editCol);
+
+            const renderEditor = () => {
+              editCol.replaceChildren();
+              const idx = doc.modules.findIndex((m) => m.id === selectedId);
+              if (idx < 0) {
+                editCol.append(el('div', 'jpe-empty', isZh ? '点击左侧模块进行编辑或调整顺序' : 'Select a module'));
+                return;
+              }
+              const mod = doc.modules[idx];
+              const head = el('div', 'jpe-field-head');
+              head.append(el('div', 'jpe-field-title', `${mod.name} (${mod.id})`));
+              const grid = el('div', 'jpe-mod-grid');
+              const makeSel = (labelTxt, map, cur, onChange) => {
+                const wrapLbl = el('label', 'jpe-mod-field');
+                wrapLbl.append(el('span', 'jpe-sec-note', labelTxt));
+                const s = el('select', 'jpe-mod-input');
+                for (const [k, v] of Object.entries(map)) {
+                  const o = el('option', '', v);
+                  o.value = k;
+                  s.append(o);
+                }
+                s.value = cur;
+                s.addEventListener('change', () => onChange(s.value), { signal: ctx.signal });
+                wrapLbl.append(s);
+                return wrapLbl;
+              };
+              const makeInp = (labelTxt, val, type, onInput) => {
+                const wrapLbl = el('label', 'jpe-mod-field');
+                wrapLbl.append(el('span', 'jpe-sec-note', labelTxt));
+                const inp = el('input', 'jpe-mod-input');
+                if (type) inp.type = type;
+                inp.value = String(val ?? '');
+                inp.addEventListener('input', () => onInput(inp.value), { signal: ctx.signal });
+                wrapLbl.append(inp);
+                return wrapLbl;
+              };
+              grid.append(
+                makeInp(isZh ? '模块名称' : 'Name', mod.name, 'text', (v) => { mod.name = v; renderListOnly(); }),
+                makeInp(isZh ? '字段 ID（字母开头）' : 'ID', mod.id, 'text', (v) => {
+                  const trimmed = v.trim();
+                  if (trimmed) { mod.id = trimmed; selectedId = trimmed; }
+                }),
+                makeSel(isZh ? '分类' : 'Category', CAT_NAMES, mod.category, (v) => { mod.category = v; renderListOnly(); }),
+                makeSel(isZh ? '适用范围' : 'Scope', SCOPE_NAMES, mod.scope, (v) => { mod.scope = v; renderListOnly(); void updatePreview(); }),
+                makeSel(isZh ? '生成模式' : 'Mode', MODE_NAMES, mod.mode, (v) => { mod.mode = v; renderEditor(); void updatePreview(); }),
+                makeInp(isZh ? '优先级（大值先拼）' : 'Priority', mod.priority, 'number', (v) => {
+                  const n = Number.parseInt(v, 10);
+                  if (Number.isFinite(n)) { mod.priority = n; void updatePreview(); }
+                }),
+              );
+
+              const promptBox = el('label', 'jpe-mod-field');
+              promptBox.append(el('span', 'jpe-sec-note', mod.mode === 'random'
+                ? (isZh ? '随机候选池（每行一条）' : 'Random candidates (one per line)')
+                : (isZh ? '提示词正文（随场景模式支持 {{city}}/{{place}}/{{weather}}/{{season}}/{{activity}}/{{mood}}/{{date}}/{{time}}/{{subject}}）' : 'Prompt text')));
+              const ta = el('textarea', 'jpe-mod-textarea');
+              ta.rows = 5;
+              ta.value = mod.mode === 'random' ? (mod.candidates || []).join('\n') : (mod.prompt || '');
+              ta.addEventListener('input', () => {
+                if (mod.mode === 'random') mod.candidates = ta.value.split(/\r?\n/).filter((x) => x.trim());
+                else mod.prompt = ta.value;
+                void updatePreview();
+              }, { signal: ctx.signal });
+              promptBox.append(ta);
+
+              const foot = el('div', 'jpe-mod-row');
+              const upBtn = el('button', 'jr-btn jpe-sm-btn', isZh ? '上移' : 'Up');
+              upBtn.type = 'button';
+              upBtn.disabled = idx === 0;
+              upBtn.addEventListener('click', () => {
+                [doc.modules[idx - 1], doc.modules[idx]] = [doc.modules[idx], doc.modules[idx - 1]];
+                renderEditorAndList();
+                void updatePreview();
+              }, { signal: ctx.signal });
+              const dnBtn = el('button', 'jr-btn jpe-sm-btn', isZh ? '下移' : 'Down');
+              dnBtn.type = 'button';
+              dnBtn.disabled = idx === doc.modules.length - 1;
+              dnBtn.addEventListener('click', () => {
+                [doc.modules[idx + 1], doc.modules[idx]] = [doc.modules[idx], doc.modules[idx + 1]];
+                renderEditorAndList();
+                void updatePreview();
+              }, { signal: ctx.signal });
+              const delBtn = el('button', 'jr-btn jpe-sm-btn', isZh ? '删除模块' : 'Delete');
+              delBtn.type = 'button';
+              delBtn.addEventListener('click', () => {
+                doc.modules.splice(idx, 1);
+                selectedId = doc.modules[0]?.id ?? null;
+                renderEditorAndList();
+                void updatePreview();
+              }, { signal: ctx.signal });
+              foot.append(upBtn, dnBtn, delBtn);
+              editCol.append(head, grid, promptBox, foot);
+            };
+
+            const renderListOnly = () => {
+              listScroll.replaceChildren();
+              for (const mod of doc.modules) {
+                if (catFilter && mod.category !== catFilter) continue;
+                const item = el('div', `jpe-mod-item${mod.id === selectedId ? ' is-selected' : ''}`);
+                const chk = el('input');
+                chk.type = 'checkbox';
+                chk.checked = Boolean(mod.enabled);
+                chk.addEventListener('change', () => {
+                  mod.enabled = chk.checked;
+                  renderListOnly();
+                  void updatePreview();
+                }, { signal: ctx.signal });
+                const pick = el('button', 'jpe-mod-pick');
+                pick.type = 'button';
+                pick.append(
+                  el('span', 'jpe-mod-pick-name', mod.name || mod.id),
+                  el('span', 'jpe-sec-note', `${CAT_NAMES[mod.category] || mod.category} · ${MODE_NAMES[mod.mode] || mod.mode}`),
+                );
+                pick.addEventListener('click', () => {
+                  selectedId = mod.id;
+                  renderEditorAndList();
+                }, { signal: ctx.signal });
+                item.append(chk, pick);
+                listScroll.append(item);
+              }
+            };
+
+            const renderEditorAndList = () => {
+              renderListOnly();
+              renderEditor();
+            };
+
+            catSel.addEventListener('change', () => {
+              catFilter = catSel.value;
+              renderListOnly();
+            }, { signal: ctx.signal });
+            addModBtn.addEventListener('click', () => {
+              let seq = 1;
+              while (doc.modules.some((m) => m.id === `customModule${seq}`)) seq += 1;
+              const newMod = {
+                id: `customModule${seq}`,
+                name: `自定义模块 ${seq}`,
+                category: catFilter || 'variation',
+                scope: 'all',
+                mode: 'scene',
+                priority: 0,
+                enabled: true,
+                prompt: '',
+                candidates: [],
+              };
+              doc.modules.push(newMod);
+              selectedId = newMod.id;
+              renderEditorAndList();
+              void updatePreview();
+            }, { signal: ctx.signal });
+
+            renderEditorAndList();
+            wrap.append(draftHost, previewCard, ctrlCard, layout);
+            bodyHost.replaceChildren(wrap);
+            void updatePreview();
+          } catch (err) {
+            bodyHost.replaceChildren(el('div', 'jr-empty', why(TEXT[isZh ? 'zh' : 'en'], err)));
+          }
+        };
+
         const switchTab = (next) => {
           activeTab = next;
           toggleCls(tabProfilesBtn, 'on', next === 'profiles');
+          toggleCls(tabModulesBtn, 'on', next === 'modules');
           toggleCls(tabHistoryBtn, 'on', next === 'history');
           setStatus('');
           if (next === 'profiles') void renderProfilesView();
+          else if (next === 'modules') void renderModulesView();
           else void renderHistoryView();
         };
 
         tabProfilesBtn.addEventListener('click', () => switchTab('profiles'), { signal: ctx.signal });
+        tabModulesBtn.addEventListener('click', () => switchTab('modules'), { signal: ctx.signal });
         tabHistoryBtn.addEventListener('click', () => switchTab('history'), { signal: ctx.signal });
 
         await renderProfilesView();

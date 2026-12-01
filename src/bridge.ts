@@ -420,6 +420,13 @@ export interface PublicInput {
   readonly onWay?: { readonly what: string; readonly arriveAt: string; readonly leftMin: number } | null;
   readonly atSpot?: { readonly name: string; readonly until: string } | null;
   readonly wishes?: readonly string[];
+  readonly destinationCity?: string | null;
+  readonly transportMode?: 'train' | 'hsr' | 'flight' | 'bus' | 'ship' | 'drive' | null;
+  readonly cityArchetype?: 'coastal' | 'watertown' | 'historic' | 'mountain' | 'plateau' | 'metropolis' | 'town';
+  readonly climateBand?: 'humid_south' | 'dry_north' | 'highland' | 'subtropical' | 'temperate';
+  readonly seasonTag?: 'spring' | 'summer' | 'autumn' | 'winter';
+  readonly weatherCode?: 'clear' | 'rain' | 'snow' | 'wind' | 'hot' | 'cold';
+  readonly upcomingTripDays?: number | null;
 }
 
 /**
@@ -485,6 +492,13 @@ export function publicSnapshot(input: PublicInput): Record<string, unknown> {
     onWay: input.onWay ?? null,
     atSpot: input.atSpot ?? null,
     wishes: input.wishes ? [...input.wishes] : [],
+    ...(input.destinationCity !== undefined ? { destinationCity: input.destinationCity } : {}),
+    ...(input.transportMode !== undefined ? { transportMode: input.transportMode } : {}),
+    ...(input.cityArchetype ? { cityArchetype: input.cityArchetype } : {}),
+    ...(input.climateBand ? { climateBand: input.climateBand } : {}),
+    ...(input.seasonTag ? { seasonTag: input.seasonTag } : {}),
+    ...(input.weatherCode ? { weatherCode: input.weatherCode } : {}),
+    ...(input.upcomingTripDays !== undefined ? { upcomingTripDays: input.upcomingTripDays } : {}),
     rides: {
       supported: true,
       spendEnabled: money.enabled,

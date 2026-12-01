@@ -1,5 +1,14 @@
 # 更新日志
 
+## 2.15.0 — 2026-12-01（整合 frost77r 模块化生图提示词 1.3.4 + 季节口径统一 + 跨扩展桥接语义）
+
+- **整合模块化生图提示词编辑器 1.3.4（原作者：`frost77r`）**（`src/prompt-modules.ts`、`src/prompt-module-runtime.ts`、`src/world-webui.ts`、`dist/webui.js`、`describe.json`、`package.json`）：
+  - `describe.json` 新增 `journey_prompt_modules_read` 与 `journey_prompt_modules_stage` 2 个工具，并同步升级 `dist/webui.js`「提示词」页签，补齐模块化生图引导文案与资产版本 `2.15.0`（绕开浏览器 1 年 immutable 缓存）。
+- **统一生图季节口径**（`src/world-photo.ts`）：
+  - 移除内联 `(month + 5) % 12 + 1` 四季换算，统一复用 `seasonTagOf(month, city.lat)`（对齐 `world-purse.ts` 广播口径与南半球反转 / 晚秋归纳）。
+- **完善跨扩展桥接语义**（`src/bridge.ts`、`src/world-purse.ts`、`src/geo/cities.ts`）：
+  - 在 `journey-public.json` 稳定透出 `destinationCity`、`transportMode`、`cityArchetype`、`climateBand`、`seasonTag`、`weatherCode`、`upcomingTripDays` 等上下文语义供「模拟鱼生」直接消费。
+
 ## 2.14.0 — 2026-11-28（经济再平衡 + 城镇出行折扣联动 + 总服一键填入）
 
 - **出行、餐饮、住宿与景区体验经济再平衡**（`src/constants.ts`、`src/world-purse.ts`、`src/plan/lodging.ts`、`src/plan/leisure.ts`）：

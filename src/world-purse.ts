@@ -11,12 +11,13 @@ import type {
   Logger, ToolDef, World, WorldHost, WorldWebUiDecl, TriggerMode, BlobInput, EventEnvelope, WorldLamp,
 } from 'cortico/core/types.ts';
 import { JOURNEY_ID, journeyConfigGroups, type JourneyConfigSection } from './config.ts';
-import { cityByName, cityById, CITIES, terrainOf, type City } from './geo/cities.ts';
+import { cityByName, cityById, CITIES, terrainOf, cityArchetypeOf, climateBandOf, type City } from './geo/cities.ts';
+import { seasonTagOf } from './geo/season.ts';
 import { spotKindLine } from './geo/spot-profile.ts';
 import { distanceKm } from './geo/distance.ts';
 import { modeById, hoursFor, type ModeId, type TravelMode, type SeatGrade } from './geo/modes.ts';
 import { localMoment, humanHours, localHour, shiftDateKey, tzOffsetLabel, utcFromLocal } from './clock.ts';
-import { AmapWeather, feelOf, type Forecast } from './geo/amap.ts';
+import { AmapWeather, feelOf, weatherCodeOf, type Forecast } from './geo/amap.ts';
 import { bodyFeeling, climateOfCity } from './geo/climate.ts';
 import { bearingDeg } from './geo/distance.ts';
 import { readNowPlaying, songLine, cityMentioned, type NowPlaying } from './music-peer.ts';
@@ -385,12 +386,65 @@ export const purseMethods: Record<string, any> = {
    * 0 是「没钱了」，跟「没装生活层」是两回事，不能混（混了的后果见 `purseStage`）。
    */
   lifeAllowance(): number | null {
+    const file = join(this.opts.dataDir, 'life-public.json');
+    if (!existsSync(file)) return null;
     try {
-      const raw = JSON.parse(readFileSync(join(this.opts.dataDir, 'life-public.json'), 'utf8'));
+      const raw = JSON.parse(readFileSync(file, 'utf8'));
       const allowance = Number(raw?.ledger?.travelAllowance);
       if (Number.isFinite(allowance)) return Math.max(0, Math.round(allowance));
-    } catch { /* 没装生活层或文件坏了，退回手填预算 */ }
+      this.log?.warn('BUDGET_UNAVAILABLE: life-public.json 缺少有效的 ledger.travelAllowance 字段');
+    } catch (e) {
+      this.log?.warn(`BUDGET_UNAVAILABLE: 读取或解析 life-public.json 失败 (${e instanceof Error ? e.message : String(e)})`);
+    }
     return null;
+  },
+
+  /**
+   * 消费模拟鱼生退回的失败扣款票据（life-pending/failed/*.json）：
+   * 回滚房型、向会话推送 flush 通知并删掉已处理的失败文件。
+   */
+  async reconcileFailedPendingTickets(
+    activeStay?: { roomTypeId?: string },
+  ): Promise<{ processed: number; rolledBackRoomTypeId?: string; tickets: { id: string; reason: string; itemName?: string }[] }> {
+    const failedDir = join(this.opts.dataDir, 'life-pending', 'failed');
+    if (!existsSync(failedDir)) return { processed: 0, tickets: [] };
+    let names: string[] = [];
+    try {
+      names = readdirSync(failedDir).filter((n) => n.endsWith('.json'));
+    } catch {
+      return { processed: 0, tickets: [] };
+    }
+    const tickets: { id: string; reason: string; itemName?: string }[] = [];
+    let rolledBackRoomTypeId: string | undefined;
+    for (const name of names) {
+      const fullPath = join(failedDir, name);
+      try {
+        const raw = JSON.parse(readFileSync(fullPath, 'utf8')) as Record<string, unknown>;
+        const id = typeof raw.id === 'string' && raw.id ? raw.id : name.replace(/\.json$/, '');
+        const reason = typeof raw.failedReason === 'string' ? raw.failedReason : '扣款未成';
+        const itemName = typeof raw.itemName === 'string' ? raw.itemName : (typeof raw.note === 'string' ? raw.note : undefined);
+        const rb = typeof raw.rollbackRoomTypeId === 'string' && raw.rollbackRoomTypeId ? raw.rollbackRoomTypeId : undefined;
+        if (rb && activeStay) {
+          activeStay.roomTypeId = rb;
+          rolledBackRoomTypeId = rb;
+        }
+        tickets.push({ id, reason, ...(itemName ? { itemName } : {}) });
+        await this.push(
+          'journey.road',
+          `pending-failed-${id}`,
+          `刚才那笔「${itemName || id}」未能从生活账本完成扣款（${reason}），旅途状态已自动撤回处理。`,
+          'flush',
+        );
+        try { unlinkSync(fullPath); } catch { /* ignore */ }
+      } catch {
+        try { unlinkSync(fullPath); } catch { /* ignore */ }
+      }
+    }
+    return {
+      processed: tickets.length,
+      ...(rolledBackRoomTypeId ? { rolledBackRoomTypeId } : {}),
+      tickets,
+    };
   },
 
   /**
@@ -1075,6 +1129,35 @@ export const purseMethods: Record<string, any> = {
         : [];
       const atSpot = this.atSpotNow();
       const onWay = atSpot ? null : this.onWayNow();
+      const cityMoment = localMoment(now, c.tz);
+      const cityMonth = Number(cityMoment.dateKey.slice(5, 7)) || (now.getMonth() + 1);
+      const activeWeather = this.plan?.weather
+        ?? (this.homeWeather?.dateKey === cityMoment.dateKey && this.homeWeather.cityId === c.id ? this.homeWeather.w : null);
+      const mapTransport = (modeId?: string | null, seatId?: string | null, seat?: string | null): 'train' | 'hsr' | 'flight' | 'bus' | 'ship' | 'drive' | null => {
+        if (!modeId) return null;
+        if (modeId === 'plane') return 'flight';
+        if (modeId === 'car') return 'drive';
+        if (modeId === 'bus' || modeId === 'ship') return modeId;
+        if (modeId === 'train') {
+          if (seatId?.includes('hsr') || /高铁|动车/.test(seat ?? '')) return 'hsr';
+          return 'train';
+        }
+        return null;
+      };
+      const destCityId = this.st.phase === 'traveling' && this.st.leg
+        ? this.st.leg.toId
+        : (this.st.announceCityId || pl?.meetCityId || pl?.cityId || this.st.ask?.cityId || null);
+      const destinationCity = this.st.phase === 'traveling' && this.st.leg
+        ? (leg?.to?.name ?? this.cityName(this.st.leg.toId))
+        : (destCityId ? this.cityName(destCityId) : null);
+      const transportMode = this.st.phase === 'traveling' && this.st.leg
+        ? mapTransport(this.st.leg.modeId, this.st.leg.seatId, this.st.leg.seat)
+        : mapTransport(pl?.modeId);
+      const upcomingTripDays = this.st.phase === 'staying' && this.st.announceDepartOn
+        ? 1
+        : (this.st.phase === 'home' && restEnd && restEnd.getTime() > now.getTime()
+          ? Math.max(1, Math.ceil((restEnd.getTime() - now.getTime()) / 86_400_000))
+          : null);
       const snap = publicSnapshot({
         worldNow: now.getTime(),
         speed: this.speedNow(),
@@ -1113,6 +1196,13 @@ export const purseMethods: Record<string, any> = {
         onWay,
         atSpot,
         wishes: this.st.wishes.map((id) => this.cityName(id)),
+        destinationCity,
+        transportMode,
+        cityArchetype: cityArchetypeOf(c),
+        climateBand: climateBandOf(c),
+        seasonTag: seasonTagOf(cityMonth, c.lat),
+        weatherCode: weatherCodeOf(activeWeather),
+        upcomingTripDays,
       });
       const file = join(this.opts.dataDir, PUBLIC_FILE);
       const tmp = `${file}.tmp`;

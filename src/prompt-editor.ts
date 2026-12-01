@@ -18,6 +18,20 @@ import {
 import { dirname, join } from 'node:path';
 import type { ToolDef } from 'cortico/core/types.ts';
 import { presetDefaults } from './image-backend.ts';
+import {
+  CATEGORIES as MODULE_CATEGORIES,
+  MODES as MODULE_MODES,
+  SCOPES as MODULE_SCOPES,
+  MODULE_FILE,
+  MODULE_DRAFT_FILE,
+  MODULE_PREV_FILE,
+  MODULE_TEMPLATE_FILE,
+  defaultDocument as defaultModuleDocument,
+  migrateLegacy as migrateLegacyToModules,
+  validateDocument as validateModuleDocument,
+  moduleRevision,
+  type PromptModuleDocument,
+} from './prompt-module-runtime.ts';
 
 export const PROMPT_EDITOR_AUTHOR = 'frost77r';
 export const PROMPT_EDITOR_STORE_DIR_NAME = 'journey-prompt-editor';
@@ -598,6 +612,10 @@ export class PromptEditorStore {
   readonly draftPath: string;
   readonly profilesPath: string;
   readonly syncStatePath: string;
+  readonly modulesPath: string;
+  readonly moduleDraftPath: string;
+  readonly modulePrevPath: string;
+  readonly moduleTemplatesPath: string;
   private readonly getMaxSnapshots: () => number;
 
   constructor(dataDir: string, getMaxSnapshots: () => number = () => DEFAULT_MAX_SNAPSHOTS) {
@@ -606,6 +624,10 @@ export class PromptEditorStore {
     this.draftPath = join(this.storeDir, 'draft.json');
     this.profilesPath = join(this.storeDir, 'profiles.json');
     this.syncStatePath = join(this.storeDir, 'sync-state.json');
+    this.modulesPath = join(this.storeDir, MODULE_FILE);
+    this.moduleDraftPath = join(this.storeDir, MODULE_DRAFT_FILE);
+    this.modulePrevPath = join(this.storeDir, MODULE_PREV_FILE);
+    this.moduleTemplatesPath = join(this.storeDir, MODULE_TEMPLATE_FILE);
     this.getMaxSnapshots = getMaxSnapshots;
   }
 
@@ -863,6 +885,71 @@ export class PromptEditorStore {
       lastSeenLabel: state.lastSeenLabel ?? '',
       lastAutoSwitch: state.lastAutoSwitch ?? null,
     });
+  }
+
+  loadModuleDocument(): PromptModuleDocument | null {
+    if (!existsSync(this.modulesPath)) return null;
+    try {
+      return validateModuleDocument(JSON.parse(readFileSync(this.modulesPath, 'utf8')));
+    } catch {
+      return null;
+    }
+  }
+
+  saveModuleDocument(document: PromptModuleDocument): void {
+    writeJsonAtomic(this.modulesPath, document);
+  }
+
+  saveModulePrevious(document: PromptModuleDocument): void {
+    writeJsonAtomic(this.modulePrevPath, document);
+  }
+
+  loadModuleDraft(): { base: string | null; document: PromptModuleDocument } | null {
+    if (!existsSync(this.moduleDraftPath)) return null;
+    try {
+      const parsed = JSON.parse(readFileSync(this.moduleDraftPath, 'utf8')) as Record<string, unknown>;
+      return {
+        base: typeof parsed?.base === 'string' ? parsed.base : null,
+        document: validateModuleDocument(parsed?.document),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  saveModuleDraft(base: string | null, document: PromptModuleDocument): void {
+    writeJsonAtomic(this.moduleDraftPath, { base, document });
+  }
+
+  clearModuleDraft(): boolean {
+    if (existsSync(this.moduleDraftPath)) {
+      rmSync(this.moduleDraftPath, { force: true });
+      return true;
+    }
+    return false;
+  }
+
+  loadModuleTemplates(): Record<string, PromptModuleDocument> {
+    if (!existsSync(this.moduleTemplatesPath)) return {};
+    try {
+      const parsed = JSON.parse(readFileSync(this.moduleTemplatesPath, 'utf8'));
+      if (!isPlainObject(parsed)) return {};
+      const out: Record<string, PromptModuleDocument> = {};
+      for (const [k, v] of Object.entries(parsed)) {
+        try {
+          out[k] = validateModuleDocument(v);
+        } catch {
+          // 忽略损坏单条模板
+        }
+      }
+      return out;
+    } catch {
+      return {};
+    }
+  }
+
+  saveModuleTemplates(templates: Record<string, PromptModuleDocument>): void {
+    writeJsonAtomic(this.moduleTemplatesPath, templates);
   }
 }
 
@@ -1166,6 +1253,70 @@ export const PROMPT_EDITOR_TOOL_DECLS = [
     summary: {
       zh: '删除指定 ID 的模型提示词方案。',
       en: 'Delete a saved per-model prompt profile by ID.',
+    },
+  },
+  {
+    name: 'journey_prompt_modules_read',
+    description: '读取『大肥鱼环游世界』当前模块化生图提示词配置、允许的参数规范及待主人审阅的 AI 模块草稿（含 revision 乐观锁指纹）。修改模块前须先调用。',
+    parameters: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+    tags: ['read'] as const,
+    summary: {
+      zh: '读取模块化生图提示词配置和待审阅草稿。',
+      en: 'Read modular prompt configuration and pending draft.',
+    },
+  },
+  {
+    name: 'journey_prompt_modules_stage',
+    description: '按 journey_prompt_modules_read 返回的 revision 乐观锁暂存模块化生图提示词改动（增删改、重排模块）到待审阅草稿，由主人在面板查看差异后决定是否保存生效。已有模块支持部分字段修改；新增模块需提供全部可编辑字段。',
+    parameters: {
+      type: 'object',
+      required: ['revision'],
+      additionalProperties: false,
+      properties: {
+        revision: {
+          type: 'string',
+          description: '当前读取到的模块配置或草稿 revision。',
+        },
+        changes: {
+          type: 'array',
+          description: '要新增或修改的模块列表。',
+          items: {
+            type: 'object',
+            required: ['id'],
+            additionalProperties: false,
+            properties: {
+              id: { type: 'string' },
+              name: { type: 'string' },
+              prompt: { type: 'string' },
+              category: { type: 'string', enum: [...MODULE_CATEGORIES] },
+              scope: { type: 'string', enum: [...MODULE_SCOPES] },
+              mode: { type: 'string', enum: [...MODULE_MODES] },
+              enabled: { type: 'boolean' },
+              priority: { type: 'integer' },
+              candidates: { type: 'array', items: { type: 'string' } },
+            },
+          },
+        },
+        remove: {
+          type: 'array',
+          description: '要移除的模块 ID 列表。',
+          items: { type: 'string' },
+        },
+        order: {
+          type: 'array',
+          description: '完整的更新后模块 ID 顺序列表。',
+          items: { type: 'string' },
+        },
+      },
+    },
+    tags: ['write'] as const,
+    summary: {
+      zh: '暂存模块化提示词草稿改动，交给主人审阅。',
+      en: 'Stage modular prompt draft changes for owner review.',
     },
   },
 ] as const;
@@ -2007,6 +2158,151 @@ export function createPromptEditorService(deps: {
     }
   }
 
+  async function loadModules() {
+    const saved = store.loadModuleDocument();
+    let backend: ImageBackendMeta | null = null;
+    let defaults = defaultModuleDocument();
+    try {
+      const state = await bridge.readPrompts();
+      backend = state.backend;
+      if (Object.values(state.fields).some(Boolean)) {
+        defaults = migrateLegacyToModules(state.fields);
+      }
+    } catch {
+      // 允许在读取后端配置失败时继续离线编辑
+    }
+    const document = saved ?? validateModuleDocument(defaults);
+    const pending = store.loadModuleDraft();
+    return {
+      document,
+      revision: moduleRevision(saved),
+      reviewRevision: moduleRevision(document),
+      pending: pending ? { ...pending, revision: moduleRevision(pending.document) } : null,
+      templates: store.loadModuleTemplates(),
+      model: backend?.model ?? '',
+    };
+  }
+
+  async function readModules() {
+    const state = await loadModules();
+    const pending = state.pending?.base === state.reviewRevision ? state.pending.document : null;
+    return {
+      document: state.document,
+      pending,
+      revision: moduleRevision(pending ?? state.document),
+    };
+  }
+
+  async function stageModules(args: Record<string, unknown> = {}) {
+    assertAllowedKeys(args, ['revision', 'changes', 'remove', 'order']);
+    const state = await loadModules();
+    const pending = state.pending?.base === state.reviewRevision ? state.pending.document : null;
+    const base = pending ?? state.document;
+    if (args.revision !== moduleRevision(base) || moduleRevision(store.loadModuleDocument()) !== state.revision) {
+      throw new Error('当前配置或草稿已变化，请重新读取');
+    }
+    const changes = args.changes ?? [];
+    const remove = args.remove ?? [];
+    const order = args.order;
+    if (!Array.isArray(changes) || changes.length > 256 || !Array.isArray(remove) || remove.length > 256) {
+      throw new Error('修改和删除列表无效');
+    }
+    const items = new Map(base.modules.map((item) => [item.id, item]));
+    for (const id of remove) {
+      if (typeof id !== 'string' || !items.delete(id)) {
+        throw new Error('删除项必须是已存在的模块标识');
+      }
+    }
+    for (const rawChange of changes) {
+      assertPlainObject(rawChange);
+      assertAllowedKeys(rawChange, ['id', 'name', 'prompt', 'category', 'scope', 'mode', 'enabled', 'priority', 'candidates']);
+      if (typeof rawChange.id !== 'string') throw new Error('缺少模块标识');
+      const prev = items.get(rawChange.id);
+      items.set(rawChange.id, { ...(prev ?? {}), ...rawChange } as PromptModuleDocument['modules'][number]);
+    }
+    if (order !== undefined) {
+      if (
+        !Array.isArray(order)
+        || order.length !== items.size
+        || new Set(order).size !== items.size
+        || order.some((id) => typeof id !== 'string' || !items.has(id))
+      ) {
+        throw new Error('排序需包含更新后所有模块的唯一标识');
+      }
+    }
+    const nextOrder = (order as string[] | undefined) ?? [...items.keys()];
+    const document = validateModuleDocument({
+      ...base,
+      modules: nextOrder.map((id) => items.get(id)!),
+    });
+    if (moduleRevision(document) === moduleRevision(base)) {
+      throw new Error('没有需要暂存的改动');
+    }
+    store.saveModuleDraft(state.reviewRevision, document);
+    return {
+      pending: true,
+      revision: moduleRevision(document),
+      message: '请在提示词模块面板审阅并保存 AI 草稿',
+    };
+  }
+
+  function discardPendingModules(args: Record<string, unknown> = {}) {
+    const pending = store.loadModuleDraft();
+    if (!pending || args.revision !== moduleRevision(pending.document)) {
+      throw new Error('草稿已变化，请刷新');
+    }
+    store.clearModuleDraft();
+    return { ok: true };
+  }
+
+  function defaultModules() {
+    return defaultModuleDocument();
+  }
+
+  async function saveModules(args: Record<string, unknown> = {}) {
+    const document = validateModuleDocument(args.document);
+    const previous = store.loadModuleDocument();
+    if (args.pendingRevision) {
+      const state = await loadModules();
+      if (
+        !state.pending
+        || state.pending.base !== state.reviewRevision
+        || args.pendingRevision !== moduleRevision(state.pending.document)
+        || args.pendingRevision !== moduleRevision(document)
+        || moduleRevision(store.loadModuleDocument()) !== state.revision
+      ) {
+        throw new Error('AI 草稿或原配置已变化，请刷新后重新审阅');
+      }
+    }
+    if ((args.revision ?? null) !== moduleRevision(previous)) {
+      throw new Error('配置已变化，请刷新后重新审阅');
+    }
+    if (previous) store.saveModulePrevious(previous);
+    store.saveModuleDocument(document);
+    if (args.pendingRevision) store.clearModuleDraft();
+    return { document, revision: moduleRevision(document) };
+  }
+
+  function manageModuleTemplate(args: Record<string, unknown> = {}) {
+    const name = typeof args.name === 'string' ? args.name.trim() : '';
+    if (!name || name.length > 80 || Object.hasOwn(Object.prototype, name) || name === 'prototype') {
+      throw new Error('模板名称无效');
+    }
+    const entries = store.loadModuleTemplates();
+    if (args.remove) {
+      delete entries[name];
+    } else {
+      entries[name] = validateModuleDocument(args.document);
+    }
+    if (Object.keys(entries).length > 50) throw new Error('最多可保存 50 套模板');
+    store.saveModuleTemplates(entries);
+    return entries;
+  }
+
+  function validateModules(raw: unknown) {
+    return validateModuleDocument(raw);
+  }
+
   return {
     readState,
     previewChanges,
@@ -2018,6 +2314,14 @@ export function createPromptEditorService(deps: {
     applyProfile,
     deleteProfile,
     checkModelSwitch,
+    loadModules,
+    readModules,
+    stageModules,
+    discardPendingModules,
+    defaultModules,
+    saveModules,
+    manageModuleTemplate,
+    validateModules,
   };
 }
 
@@ -2064,6 +2368,8 @@ export function createPromptEditorTools(service: PromptEditorService): ToolDef[]
     profileSaveDecl,
     profileApplyDecl,
     profileDeleteDecl,
+    modulesReadDecl,
+    modulesStageDecl,
   ] = PROMPT_EDITOR_TOOL_DECLS;
 
   return [
@@ -2076,5 +2382,7 @@ export function createPromptEditorTools(service: PromptEditorService): ToolDef[]
     makeTool(profileSaveDecl, async (args) => okJson(await service.saveProfile(args))),
     makeTool(profileApplyDecl, async (args) => okJson(await service.applyProfile(args))),
     makeTool(profileDeleteDecl, async (args) => okJson(await service.deleteProfile(args))),
+    makeTool(modulesReadDecl, async () => okJson(await service.readModules())),
+    makeTool(modulesStageDecl, async (args) => okJson(await service.stageModules(args))),
   ];
 }

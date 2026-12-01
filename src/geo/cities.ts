@@ -3099,6 +3099,59 @@ export function cityByName(name: string): City | null {
   return null;
 }
 
+import { climateOf } from './climate.ts';
+
+/** 城市画像原型：供跨扩展（如 life）按「类型 × 时节」做客观景物路由。 */
+export type CityArchetype =
+  | 'coastal'
+  | 'watertown'
+  | 'historic'
+  | 'mountain'
+  | 'plateau'
+  | 'metropolis'
+  | 'town';
+
+/** 气候带五档枚举：由 climateOf(city) 稳定映射。 */
+export type ClimateBand =
+  | 'humid_south'
+  | 'dry_north'
+  | 'highland'
+  | 'subtropical'
+  | 'temperate';
+
+const METROPOLIS_IDS = new Set([
+  'beijing', 'shanghai', 'guangzhou', 'shenzhen', 'hongkong', 'taipei', 'taibei',
+  'tokyo', 'osaka', 'seoul', 'singapore', 'bangkok', 'london', 'paris', 'newyork',
+  'losangeles', 'sanfrancisco', 'chicago', 'sydney', 'melbourne', 'toronto', 'berlin',
+  'amsterdam', 'milan', 'madrid', 'dubai',
+]);
+
+/** 推导城市画像原型（不依赖 port，避免内河码头城市被误判海滨）。 */
+export function cityArchetypeOf(city: City): CityArchetype {
+  const cli = climateOf(city);
+  const text = `${city.tags.join(' ')} ${VISTA[city.id] ?? ''}`;
+  const ter = terrainOf(city);
+  if (cli === 'plateau' || /高原|进藏|雪山/.test(text)) return 'plateau';
+  if (ter.sea) return 'coastal';
+  if (/水乡|江南|运河|乌篷|小桥流水/.test(text)) return 'watertown';
+  if (ter.mountain || /山城|峡谷|丹霞|山/.test(text)) return 'mountain';
+  if (/古都|古城|老城|中世纪|古建|城墙|石窟|壁画|遗址/.test(text)) return 'historic';
+  if (METROPOLIS_IDS.has(city.id) || (/高楼|都市|现代|金融/.test(text) && city.air && city.rail)) {
+    return 'metropolis';
+  }
+  return 'town';
+}
+
+/** 推导城市气候带枚举。 */
+export function climateBandOf(city: City): ClimateBand {
+  const cli = climateOf(city);
+  if (cli === 'plateau') return 'highland';
+  if (cli === 'dry-mild' || cli === 'dry-cold' || cli === 'cold') return 'dry_north';
+  if (cli === 'humid-hot' || cli === 'tropical') return 'subtropical';
+  if (cli === 'humid-mild') return 'humid_south';
+  return 'temperate';
+}
+
 /** 国内 / 国外。国外才有时差，也才需要护照这件事出现在叙事里。 */
 export function isForeign(c: City): boolean {
   return c.country !== 'CN';
