@@ -22,12 +22,14 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const { JourneyWorld } = await import('../src/world.ts');
 const { JOURNEY_DEFAULTS } = await import('../src/config.ts');
+const { photoTitle } = await import('../src/photo.ts');
+const { photoMethods } = await import('../src/world-photo.ts');
 
 /** 成都当地 11:00 —— 早饭过去了，午饭还没到。 */
 const NOON = new Date('2026-11-09T03:00:00Z');
@@ -259,7 +261,7 @@ test('差半小时不算命中：说 6:30 就真的加一格 6:30，不许悄悄
   assert.equal(beats(w).find((b) => Math.abs(b.at - 14.5) < 0.02)?.what, before, '14:30 那格被动了');
 });
 
-test('指到通勤格时，报的是通勤格和 journey_spot_ride，不是旁边那个景点格', async () => {
+test('同点撞上通勤格和景点格时，非出行语义不改通勤格，明确出行语义放行改写通勤方式', async () => {
   const w = await settled();
   /* 挑一个还没到点的景点格 —— 已经过去的不让改（「说出去的话不改口」）。 */
   const nowH = new Date('2026-11-09T03:00:00Z').getUTCHours() + 8;
@@ -272,10 +274,16 @@ test('指到通勤格时，报的是通勤格和 journey_spot_ride，不是旁�
       .sort((a, b) => a.at - b.at),
   };
 
-  const r = w.setSlot(clock(act.at), '走着去');
-  assert.equal(r.isError, true, '通勤格不该被自由文本改掉');
-  assert.match(r.text, /journey_spot_ride/, `没给正确工具：${r.text}`);
-  assert.match(r.text, /扫了辆电瓶车/, `报错了格子：${r.text}`);
+  // 非出行语义仍拒绝并报两处工具
+  const rReject = w.setSlot(clock(act.at), '家里歇着');
+  assert.equal(rReject.isError, true);
+  assert.match(rReject.text, /journey_spot_ride/);
+  assert.match(rReject.text, /扫了辆电瓶车/);
+
+  // 明确改出行方式（如包车极氪009）放行并持久到 planPatches
+  const rOk = w.setSlot(clock(act.at), '坐包车极氪009去那儿');
+  assert.equal(rOk.isError, undefined, rOk.text);
+  assert.equal(beats(w).find((b) => b.kind === 'commute' && b.at === act.at)?.what, '坐包车极氪009去那儿');
 });
 
 test('同一格改第二遍，回执要说清是替换', async () => {
@@ -312,4 +320,132 @@ test('「19:00 吃晚饭」仍然改到晚饭那格 —— 她说的那件事比
   assert.equal(r.isError, undefined, r.text);
   assert.equal(ofKind(w, 'dinner')[0].what, '晚饭，火锅');
   assert.ok(!beats(w).some((b) => Math.abs(b.at - 19) < 0.02), '同时又加了一格 19:00，等于两顿晚饭');
+});
+
+test('日程改动同步地点与通勤格，生图支持 coo 自拟 title 并消除酒店房间的街/午饭与海上错题', async () => {
+  const w = await settled();
+  // 1) 修改午饭传本城真景点 spot 命中 matchSpot 同步 whereNowAt；传不存在地名拦截并不落假 spot
+  const lunch = ofKind(w, 'lunch')[0];
+  assert.ok(lunch);
+  const realSpot = w.cityOrNull(w.st.hereId)?.slots?.[0];
+  assert.ok(realSpot);
+  const res = w.setSlot('午饭', `午饭，去${realSpot}附近吃碗面`, realSpot);
+  assert.equal(res.isError, undefined, res.text);
+  const afterLunchPos = photoMethods.whereNowAt.call(w, lunch.at + 0.1);
+  assert.equal(afterLunchPos.kind, 'spot');
+  assert.equal(afterLunchPos.spot, realSpot);
+
+  const fakeSpotRes = w.setSlot('午饭', '午饭，出去转转吃碗面', '火星不存在景点餐厅');
+  assert.equal(fakeSpotRes.isError, undefined, fakeSpotRes.text);
+  assert.match(fakeSpotRes.text, /已按城里某处记/);
+  assert.equal(beats(w).find((b) => b.kind === 'lunch')?.spot, '');
+  const afterFakePos = photoMethods.whereNowAt.call(w, lunch.at + 0.1);
+  assert.equal(afterFakePos.kind, 'spot');
+  assert.equal(afterFakePos.spot || '', '');
+
+  // 2) 未传 spot 的外出/午饭格也不得再回退到 07:30 wake 的酒店房间
+  const r2 = w.setSlot('晚饭', '晚饭，去夜市吃点热的');
+  assert.equal(r2.isError, undefined, r2.text);
+  const eveningPos = photoMethods.whereNowAt.call(w, ofKind(w, 'dinner')[0].at + 0.1);
+  assert.equal(eveningPos.kind, 'spot');
+
+  // 3) photoTitle 复用 spotProfile 识别各类房型：绝不产出「酒店房间/大床房/海景阳台房的街」与白昼「…的午饭」
+  assert.equal(photoTitle('新加坡', '酒店房间', 14, 'ground', 'street'), '新加坡的街');
+  assert.equal(photoTitle('新加坡', '酒店房间', 12, 'ground', 'food'), '新加坡的午饭');
+  assert.equal(photoTitle('三亚', '海景阳台房', 14, 'ground', 'street'), '三亚的街');
+  assert.equal(photoTitle('厦门', '大床房', 12, 'ground', 'food'), '厦门的午饭');
+  assert.equal(photoTitle('新加坡', '竹脚中心', 12, 'ground', 'food'), '竹脚中心的午饭');
+
+  // 4) 共享素材库读取服饰单品自由拼搭（slot）
+  const libRoot = join(w.opts.dataDir, 'image-library');
+  mkdirSync(join(libRoot, 'outfits', 'o-top'), { recursive: true });
+  mkdirSync(join(libRoot, 'outfits', 'o-bot'), { recursive: true });
+  mkdirSync(join(libRoot, 'outfits', 'o-scarf'), { recursive: true });
+  writeFileSync(join(libRoot, 'outfits', 'o-top', 'entry.json'), JSON.stringify({
+    id: 'o-top', slot: 'top', name: '米白针织衫', appearance: '软糯米白绞花针织衫', images: [],
+  }));
+  writeFileSync(join(libRoot, 'outfits', 'o-bot', 'entry.json'), JSON.stringify({
+    id: 'o-bot', slot: 'bottom', name: '格纹半裙', appearance: '咖色苏格兰格纹半裙', images: [],
+  }));
+  writeFileSync(join(libRoot, 'outfits', 'o-scarf', 'entry.json'), JSON.stringify({
+    id: 'o-scarf', slot: 'scarf', name: '红围巾', appearance: '软绵绵红色羊毛围巾', images: [],
+  }));
+  const hint = photoMethods.readLifeLibraryHint.call(w, 'ground', true, '', '米白针织衫配格纹半裙和红围巾', '');
+  assert.match(hint, /软糯米白绞花针织衫/);
+  assert.match(hint, /咖色苏格兰格纹半裙/);
+  assert.match(hint, /软绵绵红色羊毛围巾/);
+
+  // 4b) readLifeLibraryHint 读取 life-public.json outfitHint 部分命中时保留未入库单品（乐福鞋、珍珠耳钉）
+  writeFileSync(join(w.opts.dataDir, 'life-public.json'), JSON.stringify({
+    schema: 2,
+    libraryDir: libRoot,
+    activity: { outfitHint: '米白针织衫、格纹半裙、乐福鞋、珍珠耳钉' },
+  }));
+  const partialHint = photoMethods.readLifeLibraryHint.call(w, 'ground', true, '', '', '');
+  assert.match(partialHint, /软糯米白绞花针织衫/);
+  assert.match(partialHint, /咖色苏格兰格纹半裙/);
+  assert.match(partialHint, /乐福鞋/);
+  assert.match(partialHint, /珍珠耳钉/);
+
+  // 5) journey_photo 声明了 title 参数且 maybePhoto 采用 authoredTitle；海上邮轮与路上街景不报陆城街景
+  const tPhoto = w.tools().find((x) => x.name === 'journey_photo');
+  assert.ok(tPhoto?.parameters?.properties?.title, 'journey_photo schema 需包含 title');
+  const stubDir = mkdtempSync(join(tmpdir(), 'jr-title-'));
+  try {
+    const w3 = new JourneyWorld({
+      cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '兰州', imageApi: 'http://127.0.0.1:9/v1', imageModel: 'test' },
+      dataDir: stubDir,
+      botName: '大肥鱼',
+      now: () => NOON,
+    });
+    w3.cfg.imageKey = 'test-key';
+    w3.photoBook = { generation: () => 0, add() {}, update() { return true; }, list() { return []; } };
+    const origShoot = globalThis.fetch;
+    let posted = false;
+    globalThis.fetch = async () => {
+      posted = true;
+      return new Response(JSON.stringify({ data: [{ b64_json: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' }] }), {
+        status: 200, headers: { 'content-type': 'application/json' },
+      });
+    };
+    try {
+      const city = w3.cityOrNull('xiamen');
+      w3.st = { ...w3.st, phase: 'traveling', hereId: 'xiamen', leg: { fromId: 'xiamen', toId: 'zhoushan', departAt: NOON.getTime(), arriveAt: NOON.getTime() + 3600_000, modeId: 'cruise' } };
+      await w3.start?.({ log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} }, pushEvent: async (e) => ({ ...e, blobs: [{ handle: 'log:1.png' }] }) });
+      const resCustom = await photoMethods.maybePhoto.call(w3, city, 12, '2026-12-02', '', null, true, true, '邮轮', 'ground', 'street', '', '', undefined, undefined, '', undefined, '甲板海风吹拂');
+      assert.equal(posted, true);
+      assert.equal(resCustom.title, '甲板海风吹拂');
+      const resSea = await photoMethods.maybePhoto.call(w3, city, 12, '2026-12-02', '', null, true, true, '邮轮', 'ground', 'street', '', '', undefined, undefined, '');
+      assert.equal(resSea.title, '厦门一带的海上');
+    } finally {
+      globalThis.fetch = origShoot;
+      await w3.stop?.();
+    }
+  } finally {
+    rmSync(stubDir, { recursive: true, force: true });
+  }
+});
+
+test('休息期当天未到钟点时，restUntil 与 journey_go_to 拒绝文案均展示 MM-DD HH:mm', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'jr-rest-hhmm-'));
+  const homeAt = '2026-11-29T10:47:52+08:00';
+  const checkNow = new Date('2026-12-02T09:58:00+08:00');
+  try {
+    const w = new JourneyWorld({
+      cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '兰州', restDays: 3 },
+      dataDir: dir,
+      botName: '大肥鱼',
+      now: () => checkNow,
+    });
+    await w.start?.({ log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} }, pushEvent: async (e) => ({ ...e, blobs: [] }) });
+    w.st = { ...w.st, phase: 'home', hereId: 'lanzhou', homeId: 'lanzhou', homeAt };
+    const snap = await w.panelInvoke('now', 'snapshot', []);
+    assert.equal(snap.restUntil, '12-02 10:47');
+    const goRes = await w.goTo('宜昌');
+    assert.equal(goRes.isError, true);
+    assert.match(goRes.text, /12-02 10:47 才再动/);
+    await w.stop?.();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

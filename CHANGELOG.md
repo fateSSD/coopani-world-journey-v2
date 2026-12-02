@@ -1,5 +1,19 @@
 # 更新日志
 
+## 2.15.2 — 2026-12-02（日程自改同步通勤与地点校验、coo 自定照片命名与房型扩展、共享穿搭保留未入库单品）
+
+- **放开通勤方式改写并校验 `spot` 地点合法性**（`src/describe.ts`、`describe.json`、`src/world.ts`、`src/world-plan.ts`）：
+  - `journey_set_slot` 新增可选 `spot` 参数（经 `matchSpot(here.slots, ...)` 校验，仅命中本城真景点才挂为固定景点，未命中则按城里某处记并回执提醒），并支持直接修改通勤格（`commute`）及带交通语义的时间节点（如改写为包车出行）并持久化 `planPatches` / `fromSpot`。
+- **写真命名交由 coo 决定 + 统一住宿房型与海上/路上标题**（`src/describe.ts`、`src/world.ts`、`src/geo/spot-profile.ts`、`src/photo.ts`、`src/world-photo.ts`）：
+  - `journey_photo` 新增可选 `title` 参数由 `maybePhoto` 优先采用；
+  - `whereNowAt` 对外出吃食、通勤与改定节点不再残留早晨「酒店房间」；
+  - 扩展 `spotProfile` 的 `lodging` 房型规则（覆盖 `大床房`/`双床房`/`阳台房`/`海景房` 等常见房型）并统一供 `photoTitle()` 调用，消除白天「酒店房间的午饭」「大床房的街」及出海航行期间「陆城街景」错题。
+- **共享素材库支持服饰分部位自由搭配且保留未入库单品**（`src/world-photo.ts`）：
+  - 同步消费 `coopani-world-life` v2.1.5 的服饰 `slot` 字段，按部位拼搭多件单品外观并提升单次参考图收集上限；对 `pack.outfitHint` 中未入库的服饰片段（如鞋袜/耳饰）保留输出，不再部分命中后静默丢件。
+- **休息期文案补齐精确钟点 + 新增湖北城市「当阳」（全量 195 城）**（`src/world.ts`、`src/geo/cities.ts`、`site/pets.html`、`cloud/sight-cf/src/pets-page.js`）：
+  - `restDayLabel()` 由只显示 `MM-DD` 升级为 `MM-DD HH:mm`（如 `12-02 10:47`），同步覆盖面板 `restUntil`、`journey_go_to` 与邀约拒绝提示及 `nowSummary` 休息文案；
+  - 在「襄阳 → 宜昌」沿线补入湖北当阳（`dangyang`，`air: false, rail: true, port: false`），收录关陵、玉泉寺、长坂坡公园、百宝寨、沮河湿地公园等 7 处地标与郭场鸡/河溶早酒/关陵庙会/视觉锚点，并重跑城市表生成器同步站点映射。
+
 ## 2.15.1 — 2026-12-02（修复零点/夜间酒店拍照地点判定漏档、支持 GPT 图像模型参考图上传）
 
 - **修复夜间及跨零点在酒店时的拍照地点判定（`src/geo/spot-profile.ts`、`src/world-photo.ts`、`src/photo.ts`）**：

@@ -175,6 +175,10 @@
           "prompt": {
             "type": "string",
             "description": "Optional complete scene prompt (<=300 chars) in the language set by `journey.imageLang`. When set, drives generation directly without rigid template rules. Must strictly match actual daylight/night, weather temperature outfit, indoor/outdoor setting and refs; never add absent flowers, snow or extra people."
+          },
+          "title": {
+            "type": "string",
+            "description": "Optional concise photo title (<=30 chars, e.g. \"新加坡竹脚中心吃叻沙\" or \"海上邮轮甲板吹风\"). Strongly encouraged when schedule was edited, dining, on a chartered car/cruise, or authoring a custom prompt so the album title matches the real scene."
           }
         }
       },
@@ -575,18 +579,22 @@
     },
     {
       "name": "journey_set_slot",
-      "description": "Update an upcoming non-sightseeing slot today (breakfast/lunch/dinner/wake/sleep/night). Use journey_plan_change for spots and journey_hotel_night for hotel facilities.",
+      "description": "Update an upcoming non-sightseeing or commute slot today (breakfast/lunch/dinner/wake/sleep/night/commute). Use journey_plan_change for scenic spots and journey_hotel_night for hotel facilities.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
           "time": {
             "type": "string",
-            "description": "Clock time (\"12:30\") or slot label (\"午饭\" / \"早饭\" / \"晚饭\" / \"起床\" / \"睡觉\" / \"夜里\")."
+            "description": "Clock time (\"12:30\") or slot label (\"午饭\" / \"早饭\" / \"晚饭\" / \"起床\" / \"睡觉\" / \"夜里\" / \"通勤\")."
           },
           "what": {
             "type": "string",
-            "description": "New slot line keeping the slot prefix, e.g. \"午饭，老火锅\"."
+            "description": "New slot line keeping the slot prefix, e.g. \"午饭，老火锅\" or \"坐包车极氪009去滨海湾\"."
+          },
+          "spot": {
+            "type": "string",
+            "description": "Optional venue/spot name if this edit moves your location at that time (e.g. \"竹脚中心\" or \"麦士威熟食中心\") so location tracking and photo titles follow."
           }
         },
         "required": [
@@ -598,8 +606,8 @@
         "write"
       ],
       "summary": {
-        "zh": "调整今天某段非景点的餐食或作息安排。",
-        "en": "Rewrite one non-sightseeing entry of today."
+        "zh": "调整今天某段非景点餐食、作息或出行方式安排。",
+        "en": "Rewrite one non-sightseeing or commute entry of today."
       }
     },
     {

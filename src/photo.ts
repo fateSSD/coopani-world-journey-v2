@@ -2854,19 +2854,8 @@ export function photoTitle(
    * 这里只做**命名**，不做推断：不写菜名（菜名在 `pickFood` 里按城市和时段挑，
    * 这一层拿不到，硬写就得编），不写天晴还是下雨，不写画里有什么。
    */
+  const isLodgingSpot = Boolean(spot && spotProfile(spot).kind === 'lodging');
   if (subject === 'food') {
-    /*
-     * 按时刻分几顿，不细分——她是人，不会说「下午茶用了 47 分钟」。
-     *
-     * **凌晨不能叫早饭**（2026-11-13，mrlin97 在 Discussion #586 实测）：
-     * 当地 01:06 拍 subject=food，回执写「成都的早饭，当地 1 点」。
-     * 原来第一档是 `hour < 10 ? '早饭'`，把 0–10 点整段吞了进去。
-     * 图没错，错的是这两个字 —— 凌晨一点不可能是早饭。
-     *
-     * 分档改成：0–5 宵夜、5–10 早饭、10–15 午饭、15–17 晌午、17–21 晚饭、21–24 宵夜。
-     * 顺带把钟点归一：调用方给的是当地小时，正常不会越界，但 `photoTitle` 是纯函数，
-     * 别人拿 25 或 -1 来调也得给个说得通的词（天空那支本来就是这么处理的）。
-     */
     const h = ((hour % 24) + 24) % 24;
     const meal = h < 5 ? '宵夜'
       : h < 10 ? '早饭'
@@ -2874,9 +2863,10 @@ export function photoTitle(
       : h < 17 ? '晌午的饭'
       : h < 21 ? '晚饭'
       : '宵夜';
-    return `${spot || city}的${meal}`;
+    const place = (isLodgingSpot && h >= 9 && h < 21) ? city : (spot || city);
+    return `${place}的${meal}`;
   }
-  if (subject === 'street') return `${spot || city}的街`;
+  if (subject === 'street') return `${isLodgingSpot ? city : (spot || city)}的街`;
   if (subject === 'detail') return `${spot || city}的一处细节`;
   /* 时节，不是节气——节气是日历上那一天，她这会儿看到的是这一段。 */
   if (subject === 'festival') return `${spot || city}的这个时节`;
@@ -2896,7 +2886,7 @@ export function photoTitle(
       : '暮色';
     return `${spot || city}的${part}`;
   }
-  if (spot && /(房间|客房|套房)$/.test(spot)) {
+  if (isLodgingSpot && spot) {
     return spot.startsWith(city) ? spot : `${city}${spot}`;
   }
   const part =

@@ -310,3 +310,19 @@ test('宝鸡：基础数据、无民航有高铁、景点反查与本地吃食�
   assert.equal(cityOfSpot('法门寺')?.id, 'baoji');
   assert.equal(cityOfSpot('宝鸡青铜器博物院')?.id, 'baoji');
 });
+
+test('当阳：基础数据、无民航有铁路、景点反查与本地吃食自洽', () => {
+  const dy = cityByName('当阳');
+  assert.ok(dy, '按名字找不到当阳');
+  assert.equal(dy.id, 'dangyang');
+  assert.equal(dy.region, '湖北');
+  assert.equal(dy.air, false);
+  assert.equal(dy.rail, true);
+  assert.equal(dy.port, false);
+  assert.ok(dy.spots.length >= 7);
+  assert.ok(dy.foods.includes('郭场鸡'));
+  const vLen = [...(VISTA.dangyang ?? '')].length;
+  assert.ok(vLen >= 20 && vLen <= 45, `当阳视觉锚点长度越界：${vLen}`);
+  assert.equal(cityOfSpot('关陵')?.id, 'dangyang');
+  assert.equal(cityOfSpot('玉泉寺')?.id, 'dangyang');
+});

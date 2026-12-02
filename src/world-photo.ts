@@ -127,11 +127,16 @@ const REF_MAX_TOTAL = 12 * 1024 * 1024;
 
 interface LibEntry {
   id: string;
+  slot?: string;
   name: string;
   aliases: string[];
   appearance: string;
   images: string[];
 }
+
+const OUTFIT_SLOT_ORDER = [
+  'set', 'top', 'bottom', 'outerwear', 'shoes', 'socks', 'scarf', 'headwear', 'bag', 'accessory',
+];
 
 /** 读一个分类下的全部条目。目录不存在、单条坏掉都跳过，不抛错。 */
 function loadLibraryCategory(root: string, cat: string): LibEntry[] {
@@ -145,6 +150,7 @@ function loadLibraryCategory(root: string, cat: string): LibEntry[] {
       const raw = JSON.parse(readFileSync(fp, 'utf8')) as Record<string, unknown>;
       const appearance = String(raw.appearance ?? '').replace(/\s+/g, ' ').trim();
       const name = String(raw.name ?? '').trim();
+      const slot = typeof raw.slot === 'string' && raw.slot.trim() ? raw.slot.trim() : undefined;
       const aliases = Array.isArray(raw.aliases)
         ? raw.aliases.map((x) => String(x ?? '').trim()).filter(Boolean)
         : [];
@@ -152,12 +158,79 @@ function loadLibraryCategory(root: string, cat: string): LibEntry[] {
         ? raw.images.map((x) => String(x ?? '').trim()).filter(Boolean)
         : [];
       if (!appearance && !images.length) continue;
-      out.push({ id: String(raw.id ?? sub), name, aliases, appearance, images });
+      out.push({ id: String(raw.id ?? sub), ...(slot ? { slot } : {}), name, aliases, appearance, images });
     } catch {
       // 跳过损坏的单条记录
     }
   }
   return out;
+}
+
+function splitOutfitTokens(raw: string): string[] {
+  return String(raw ?? '')
+    .split(/[,，、;；/|+\s]+|(?:搭配|配|搭|和|加)/g)
+    .map((x) => x.trim())
+    .filter(Boolean);
+}
+
+function unmatchedOutfitParts(rawHint: string, matched: readonly LibEntry[]): string[] {
+  const tokens = splitOutfitTokens(rawHint);
+  if (!tokens.length) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const tok of tokens) {
+    if (seen.has(tok)) continue;
+    const tl = tok.toLowerCase();
+    const covered = matched.some((e) => {
+      const keys = [e.name, ...e.aliases].filter(Boolean).map((k) => k.toLowerCase());
+      return keys.some((k) => k === tl || (k.length >= 2 && (tl.includes(k) || (tl.length >= 2 && k.includes(tl)))));
+    });
+    if (!covered) {
+      seen.add(tok);
+      out.push(tok);
+    }
+  }
+  return out;
+}
+
+/**
+ * 自由搭配匹配服饰条目：从整串线索及拆词片段同时匹配多部位单品，
+ * 每个非 `set` 部位至多取 1 件，并按部位顺序返回。
+ */
+function matchOutfitEntries(entries: readonly LibEntry[], hints: readonly string[]): LibEntry[] {
+  if (!entries.length) return [];
+  const rawList = hints.map((h) => String(h ?? '').trim()).filter(Boolean);
+  if (!rawList.length) return [];
+  const tokens: string[] = [];
+  for (const raw of rawList) {
+    tokens.push(raw, ...splitOutfitTokens(raw));
+  }
+  const uniq = [...new Set(tokens)];
+  const scored: Array<{ entry: LibEntry; score: number }> = [];
+  for (const e of entries) {
+    const keys = [e.name, ...e.aliases].filter(Boolean).map((k) => k.toLowerCase());
+    if (!keys.length) continue;
+    let best = 0;
+    for (const tok of uniq) {
+      const tl = tok.toLowerCase();
+      if (keys.some((k) => k === tl)) best = Math.max(best, 100);
+      else if (keys.some((k) => k.length >= 2 && (tl.includes(k) || k.includes(tl)))) best = Math.max(best, 60);
+    }
+    if (best > 0) scored.push({ entry: e, score: best });
+  }
+  if (!scored.length) return [];
+  scored.sort((a, b) => b.score - a.score);
+  const bySlot = new Map<string, LibEntry>();
+  for (const { entry } of scored) {
+    const sl = entry.slot && OUTFIT_SLOT_ORDER.includes(entry.slot) ? entry.slot : 'set';
+    if (!bySlot.has(sl)) bySlot.set(sl, entry);
+  }
+  const ordered: LibEntry[] = [];
+  for (const sl of OUTFIT_SLOT_ORDER) {
+    const hit = bySlot.get(sl);
+    if (hit) ordered.push(hit);
+  }
+  return ordered;
 }
 
 /**
@@ -447,6 +520,14 @@ export const photoMethods: Record<string, any> = {
           last = { kind: 'spot', spot: s };
         } else if (/回酒店|酒店里|住处|房间|早早回去|歇着/.test(b.what)) {
           last = { kind: 'lodging', spot: this.lodgingRoomLabel() };
+        }
+        continue;
+      }
+      if (b.kind === 'breakfast' || b.kind === 'lunch' || b.kind === 'dinner' || b.kind === 'commute' || b.kind === 'beat') {
+        if (b.spot) {
+          last = { kind: 'spot', spot: b.spot };
+        } else if (!/回酒店|酒店里|住处|房间|客房|歇着/.test(b.what)) {
+          last = { kind: 'spot', spot: '' };
         }
         continue;
       }
@@ -841,6 +922,8 @@ export const photoMethods: Record<string, any> = {
     /** 主会话大肥鱼自写的完整画面提示词（方案 A，可选；传了则跳过 3415 行模板拼接）。 */
     authoredPrompt = '',
     moduleCapture?: ModuleCapture,
+    /** 主会话大肥鱼自拟的照片标题（可选，优先于默认规则命名）。 */
+    authoredTitle = '',
   ): Promise<{ ok: boolean; reason?: string; title?: string; sky?: SkyView; prompt?: string; used?: string[]; model?: string; captureKey?: string }> {
     const previewing = moduleCapture?.mode === 'preview';
     /*
@@ -896,10 +979,12 @@ export const photoMethods: Record<string, any> = {
      * 不该因为换了提示词就改名。路上那张尤其：它当初叫「大理一带的路上」，
      * 过两天人在西安重拍，按现在的位置算会变成「西安一带的路上」，那是另一张照片。
      */
-    const title = override?.title
-      ?? (onRoad && subject === 'ground'
-        ? `${city.name}一带的路上`
-        : photoTitle(city.name, spot, hour, view, subject));
+    const cleanAuthoredTitle = String(authoredTitle || '').trim().slice(0, 30);
+    const isVessel = /邮轮|游轮|轮渡|渡轮|船/.test(mode);
+    const fallbackTitle = onRoad && (subject === 'ground' || subject === 'street')
+      ? (isVessel ? `${city.name}一带的海上` : `${city.name}一带的路上`)
+      : photoTitle(city.name, spot, hour, view, subject);
+    const title = override?.title ?? (cleanAuthoredTitle || fallbackTitle);
     const reqGen = previewing ? this.photoGeneration : ++this.photoGeneration;
     const bookGen = this.photos.generation();
     const isStale = (): boolean => (
@@ -1809,12 +1894,18 @@ export const photoMethods: Record<string, any> = {
         if (ch) parts.push(ch.appearance);
       }
       if (castOn && !skipOutfit) {
-        const out = matchLibraryEntry(
+        const outs = matchOutfitEntries(
           loadLibraryCategory(pack.root, 'outfits'),
           [pack.outfitHint, doing, castHint],
-          false,
         );
-        if (out && !parts.includes(out.appearance)) parts.push(out.appearance);
+        for (const out of outs) {
+          if (out.appearance && !parts.includes(out.appearance)) parts.push(out.appearance);
+        }
+        if (pack.outfitHint) {
+          for (const extra of unmatchedOutfitParts(pack.outfitHint, outs)) {
+            if (!parts.includes(extra)) parts.push(extra);
+          }
+        }
       }
       if (spot) {
         const sc = matchLibraryEntry(loadLibraryCategory(pack.root, 'scenes'), [spot], false);
@@ -1822,7 +1913,7 @@ export const photoMethods: Record<string, any> = {
       }
       const combined = parts.filter(Boolean).join('，');
       if (!combined) return '';
-      return combined.length > 90 ? `${combined.slice(0, 90)}…` : combined;
+      return combined.length > 160 ? `${combined.slice(0, 160)}…` : combined;
     } catch {
       return '';
     }
@@ -1899,9 +1990,16 @@ export const photoMethods: Record<string, any> = {
         const charAdded = addEntry(pack.root, 'characters', castOn ? matchLibraryEntry(
           loadLibraryCategory(pack.root, 'characters'), [castHint, this.opts.botName ?? ''], true,
         ) : null, 2);
-        const outfitAdded = addEntry(pack.root, 'outfits', castOn && !facialRefsOnly ? matchLibraryEntry(
-          loadLibraryCategory(pack.root, 'outfits'), [pack.outfitHint, doing, castHint], false,
-        ) : null, 1);
+        let outfitAdded = 0;
+        if (castOn && !facialRefsOnly) {
+          const matchedOutfits = matchOutfitEntries(
+            loadLibraryCategory(pack.root, 'outfits'),
+            [pack.outfitHint, doing, castHint],
+          );
+          for (const mo of matchedOutfits) {
+            outfitAdded += addEntry(pack.root, 'outfits', mo, 1);
+          }
+        }
         if (charAdded > 0 || outfitAdded > 0) out.hasPersonRef = true;
         addEntry(pack.root, 'scenes', matchLibraryEntry(
           loadLibraryCategory(pack.root, 'scenes'), [spot], false,
@@ -2114,6 +2212,7 @@ export const photoMethods: Record<string, any> = {
     describe = '',
     signal?: AbortSignal,
     prompt = '',
+    title = '',
   ): Promise<{ text: string }> {
     const cfgProblem = this.photoConfigProblem();
     if (cfgProblem) {
@@ -2137,6 +2236,8 @@ export const photoMethods: Record<string, any> = {
       undefined,
       signal,
       prompt,
+      undefined,
+      title,
     );
 
     if (res.ok) {

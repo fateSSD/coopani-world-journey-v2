@@ -1485,7 +1485,16 @@ export const planMethods: Record<string, any> = {
     if (!mine.length) return plan;
     const beats: DayPlan['beats'][number][] = plan.beats.map((b) => {
       const act = mine.find((x) => x.at === b.at && (x.kind ?? 'activity') === b.kind);
-      if (act) return { ...b, what: act.what, spot: act.spot };
+      if (act) {
+        if (b.kind === 'commute') {
+          const ride = mine.find(
+            (x) => x.fromSpot && x.at >= b.at && act.what.includes(x.fromSpot),
+          );
+          const nextWhat = ride?.fromSpot ? act.what.replace(ride.fromSpot, ride.spot) : act.what;
+          return { ...b, what: nextWhat, ...(act.spot ? { spot: act.spot } : {}) };
+        }
+        return { ...b, what: act.what, spot: act.spot };
+      }
       const ride = mine.find(
         (x) => x.fromSpot && b.kind === 'commute' && b.at <= x.at && b.what.includes(x.fromSpot),
       );
@@ -1508,7 +1517,7 @@ export const planMethods: Record<string, any> = {
     for (const x of mine) {
       if (x.kind !== 'beat') continue;
       if (beats.some((b) => b.at === x.at && b.kind === 'beat')) continue;
-      beats.push({ at: x.at, kind: 'beat', what: x.what });
+      beats.push({ at: x.at, kind: 'beat', what: x.what, ...(x.spot ? { spot: x.spot } : {}) });
     }
     beats.sort((a, b) => a.at - b.at);
     return { ...plan, beats };
@@ -1868,6 +1877,12 @@ export const planMethods: Record<string, any> = {
      */
     const pickable = plan.beats.filter((b) => b.kind !== 'commute');
 
+    if (/^(?:通勤|路上|交通|出行)$/.test(raw.trim())) {
+      const comm = plan.beats.filter((b) => b.kind === 'commute' && b.at > nowDecimal);
+      if (!comm.length) return { error: `今天之后没有待修改的出行/通勤格了（当地 ${slotClock(nowDecimal)}）。` };
+      return { beat: comm[0]! };
+    }
+
     const kind = parseSlotKind(raw);
     if (kind) {
       const cand = plan.beats.filter((b) => b.kind === kind);
@@ -1901,25 +1916,18 @@ export const planMethods: Record<string, any> = {
       .filter((b) => b.at > nowDecimal && Math.abs(b.at - at) <= SLOT_NEAR_HOURS)
       .sort((a, b) => Math.abs(a.at - at) - Math.abs(b.at - at))[0];
     if (nearestAny?.kind === 'commute') {
-      /*
-       * 三种情形要分开说，一句话糊过去必错一边：
-       *
-       * ① 这一刻**只有**通勤格 → 用户真指到了路上，给 `journey_spot_ride`；
-       * ② 这一刻还撞着别的格（「走着去」和活动同点）→ **两个都报**，
-       *    换地方是 `journey_plan_change`、换走法是 `journey_spot_ride`；
-       * ③ 别的格比他更近 → 那才是他要改的，交给下面正常挑。
-       */
       const d = Math.abs(nearestAny.at - at);
       const others = plan.beats.filter(
         (b) => b !== nearestAny && Math.abs(b.at - at) <= Math.max(d, 0.02),
       );
-      const here = `${slotClock(nearestAny.at)} 那一格是「${slotBrief(nearestAny.what)}」—— 路上的事，不在这儿改。`;
-      if (!others.length) {
-        return { error: `${here}换走法用 journey_spot_ride；换了目的地，这一格会自己跟着变。` };
+      const hasRideSemantic = /(?:坐|搭|包车|打车|打的|出租|开车|自驾|骑|步行|走路|走着|地铁|公交|轮渡|渡轮|船|电瓶车|接驳|极氪)/.test(what);
+      if (others.length === 0 || hasRideSemantic) {
+        return d > 0.02 ? { beat: nearestAny, approximate: { asked: at, at: nearestAny.at } } : { beat: nearestAny };
       }
+      const here = `${slotClock(nearestAny.at)} 那一格是「${slotBrief(nearestAny.what)}」—— 路上的事，不在这儿改。`;
       return {
         error: `${here}这一刻还有「${slotBrief(others[0]!.what)}」—— `
-          + '换地方用 journey_plan_change，换走法用 journey_spot_ride，别用这个改。',
+          + '换地方用 journey_plan_change，换走法用 journey_spot_ride，要改这段出发交通方式请写明坐什么车/怎么去。',
       };
     }
 
@@ -2012,7 +2020,7 @@ export const planMethods: Record<string, any> = {
    *
    * `night`（城里夜里那处）不拦：它没有对应的工具和候选表，拦了就是死路。
    */
-  setSlot(timeRaw: string, whatRaw: string): { text: string; isError?: boolean } {
+  setSlot(timeRaw: string, whatRaw: string, spotRaw = ''): { text: string; isError?: boolean } {
     if (this.st.phase !== 'staying') {
       return { text: '她这会儿不在城里待着 —— 改作息只在停留时有用。', isError: true };
     }
@@ -2022,6 +2030,12 @@ export const planMethods: Record<string, any> = {
 
     const what = whatRaw.trim().slice(0, 60);
     if (!what) return { text: '要改成什么？说清楚再动。', isError: true };
+    const rawSpot = spotRaw.trim().slice(0, 40);
+    const matchedSpot = rawSpot ? (matchSpot(here.slots, rawSpot) ?? '') : '';
+    const spotOverride = matchedSpot;
+    const spotFallbackNote = rawSpot && !matchedSpot
+      ? `（${here.name}的景点清单里没有「${rawSpot}」，已按城里某处记，不挂为固定景点；若要换正式景点请用 journey_plan_change。）`
+      : '';
 
     const moment = localMoment(this.worldNow(), here.tz);
     const found = this.findSlotBeat(timeRaw, moment.decimal, what);
@@ -2043,7 +2057,7 @@ export const planMethods: Record<string, any> = {
         cityId: here.id,
         at,
         what,
-        spot: '',
+        spot: spotOverride,
         kind: 'beat',
       };
       this.st = {
@@ -2063,7 +2077,7 @@ export const planMethods: Record<string, any> = {
         .map((b) => `${slotClock(b.at)} ${slotBrief(b.what)}`)
         .join('、');
       return {
-        text: `${slotClock(at)} 这一格今天原来空着，记上了：「${what}」。\n`
+        text: `${slotClock(at)} 这一格今天原来空着，记上了：「${what}」。${spotFallbackNote}\n`
           + `今天剩下的：${left || '（没了）'}`,
       };
     }
@@ -2096,11 +2110,9 @@ export const planMethods: Record<string, any> = {
     }
 
     /*
-     * 非景点的格子没有地名。
-     *
-     * 原样保留（`beat.spot ?? ''`）—— 上面已经把活动格挡掉了，走到这里的都不带地名。
+     * 景点格上面已拦截；只有显式传入且通过 matchSpot 校验的本城真景点名才允许落为固定 spot。
      */
-    const spot = beat.spot ?? '';
+    const spot = spotOverride || (rawSpot ? '' : (beat.spot ?? ''));
 
     const patch: PlanPatch = {
       dateKey: this.plan.dateKey,
@@ -2162,6 +2174,7 @@ export const planMethods: Record<string, any> = {
         return `（内容里写的是 ${slotClock(t)}，格子在 ${slotClock(beat.at)} —— 两处会一起显示，`
           + '看着像两件事。要么把钟点从内容里去掉，要么改的就是另一个格。）';
       })(),
+      spotFallbackNote,
     ].filter(Boolean).join('');
 
     return {

@@ -1580,16 +1580,19 @@ export class JourneyWorld implements World {
 
 
   /**
-   * 休息期到哪天，按**她那边的**日期算（`11-07`）。
+   * 休息期到哪天哪一刻，按**她那边的**时区算（`11-07 10:47`）。
    *
-   * 原来面板显示的是 `restingUntil.slice(5, 10)` —— 那是 UTC 日期。
-   * 宁波 UTC+8、晚上八点以后到家的话，UTC 已经跨到前一天，面板会少说一天。
+   * 原来面板显示的是 `restingUntil.slice(5, 10)` —— 那是 UTC 日期；
+   * 后来只取 `MM-DD` 丢了钟点，「日期到了但钟点未到」的大半天里会显得自相矛盾。
    */
   private restDayLabel(): string | null {
     const end = this.restEndsAt();
     if (!end) return null;
     const tz = this.cityOrNull(this.st.hereId)?.tz ?? this.resolveHome().city.tz;
-    return localMoment(end, tz).dateKey.slice(5);
+    const m = localMoment(end, tz);
+    const hh = String(m.hour).padStart(2, '0');
+    const mm = String(m.minute).padStart(2, '0');
+    return `${m.dateKey.slice(5)} ${hh}:${mm}`;
   }
 
 
@@ -3783,10 +3786,10 @@ export class JourneyWorld implements World {
         tags: [...decl[6].tags],
         interruptible: true,
         handler: async (args, ctx) => {
-          const a = (args ?? {}) as { view?: string; subject?: string; focus?: string; describe?: string; prompt?: string };
+          const a = (args ?? {}) as { view?: string; subject?: string; focus?: string; describe?: string; prompt?: string; title?: string };
           const subject = (a.subject ?? (a.view === 'sky' ? 'sky' : 'ground')) as PhotoSubject;
           const view = (a.view === 'sky' || subject === 'sky' ? 'sky' : 'ground') as 'ground' | 'sky';
-          return this.takePhotoForUser(view, subject, a.focus ?? '', a.describe ?? '', ctx?.signal, a.prompt ?? '');
+          return this.takePhotoForUser(view, subject, a.focus ?? '', a.describe ?? '', ctx?.signal, a.prompt ?? '', a.title ?? '');
         },
       },
       {
@@ -3933,8 +3936,8 @@ export class JourneyWorld implements World {
         parameters: decl[20].parameters,
         tags: [...decl[20].tags],
         handler: async (args) => {
-          const a = (args ?? {}) as { time?: string; what?: string };
-          return this.setSlot(a.time ?? '', a.what ?? '');
+          const a = (args ?? {}) as { time?: string; what?: string; spot?: string };
+          return this.setSlot(a.time ?? '', a.what ?? '', a.spot ?? '');
         },
       },
       {
