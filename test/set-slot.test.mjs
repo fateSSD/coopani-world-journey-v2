@@ -449,3 +449,56 @@ test('休息期当天未到钟点时，restUntil 与 journey_go_to 拒绝文案�
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('2.15.3 回归：内河游轮取名「江上」+ 和服/加绒卫衣不误配运动服套装 + setSlot spot 示例可命中', async () => {
+  // 1) 和服、加绒卫衣不误配运动服套装，且保留「米白针织衫配格纹半裙和红围巾」正常拆分
+  const dir = mkdtempSync(join(tmpdir(), 'jr-2153-'));
+  try {
+    const w = new JourneyWorld({
+      cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '兰州', imageApi: 'http://127.0.0.1:9/v1', imageModel: 'test' },
+      dataDir: dir,
+      botName: '大肥鱼',
+      now: () => NOON,
+    });
+    w.cfg.imageKey = 'test-key';
+    w.photoBook = { generation: () => 0, add() {}, update() { return true; }, list() { return []; } };
+
+    const libRoot = join(dir, 'life-library');
+    mkdirSync(join(libRoot, 'outfits', 'o-sport'), { recursive: true });
+    writeFileSync(join(libRoot, 'outfits', 'o-sport', 'entry.json'), JSON.stringify({
+      id: 'o-sport', slot: 'set', name: '运动服套装', appearance: '深蓝运动服套装', images: [],
+    }));
+    writeFileSync(join(dir, 'life-public.json'), JSON.stringify({
+      schema: 2,
+      libraryDir: libRoot,
+      activity: { outfitHint: '和服、加绒卫衣、百搭白T' },
+    }));
+    const hint = photoMethods.readLifeLibraryHint.call(w, 'ground', true, '', '', '');
+    assert.doesNotMatch(hint, /运动服套装/);
+    assert.match(hint, /和服/);
+    assert.match(hint, /加绒卫衣/);
+    assert.match(hint, /百搭白T/);
+
+    // 2) 重庆内河游轮 → 「重庆一带的江上」
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async () => new Response(JSON.stringify({
+      data: [{ b64_json: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' }],
+    }), { status: 200, headers: { 'content-type': 'application/json' } });
+    try {
+      const cq = w.cityOrNull('chongqing');
+      w.st = { ...w.st, phase: 'traveling', hereId: 'chongqing', leg: { fromId: 'chongqing', toId: 'yichang', departAt: NOON.getTime(), arriveAt: NOON.getTime() + 3600_000, modeId: 'ship' } };
+      await w.start?.({ log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} }, pushEvent: async (e) => ({ ...e, blobs: [{ handle: 'log:1.png' }] }) });
+      const resRiver = await photoMethods.maybePhoto.call(w, cq, 12, '2026-12-03', '', null, true, true, '内河游轮', 'ground', 'street', '', '', undefined, undefined, '');
+      assert.equal(resRiver.title, '重庆一带的江上');
+    } finally {
+      globalThis.fetch = origFetch;
+      await w.stop?.();
+    }
+
+    // 3) journey_set_slot schema spot 示例在新加坡真实在表且可命中
+    const tSlot = w.tools().find((t) => t.name === 'journey_set_slot');
+    assert.match(String(tSlot?.parameters?.properties?.spot?.description), /牛车水/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

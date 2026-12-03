@@ -544,7 +544,7 @@ test('在路上点「现在补一张」：拍窗外，不拍出发城市的街�
 
 const photoTool = (world) => world.tools().find((t) => t.name === 'journey_photo');
 
-test('工具表里有 journey_photo：五个可选参数 view + subject + describe + focus + prompt', async () => {
+test('工具表里有 journey_photo：六个可选参数 view + subject + describe + focus + prompt + title', async () => {
   const { world } = await makeWorld();
   const tool = photoTool(world);
   assert.ok(tool, '工具表里没有 journey_photo —— 她还是只能让人去点按钮');
@@ -595,8 +595,8 @@ test('工具表里有 journey_photo：五个可选参数 view + subject + descri
    */
   assert.deepEqual(
     Object.keys((tool.parameters && tool.parameters.properties) ?? {}),
-    ['view', 'subject', 'describe', 'focus', 'prompt'],
-    '参数表动了：现在应该是 view + subject + describe + focus + prompt，五个都可选',
+    ['view', 'subject', 'describe', 'focus', 'prompt', 'title'],
+    '参数表动了：现在应该是 view + subject + describe + focus + prompt + title，六个都可选',
   );
   /*
    * `describe` 的边界必须写在描述里 —— 模型读的是描述，不是代码注释。

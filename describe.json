@@ -590,11 +590,11 @@
           },
           "what": {
             "type": "string",
-            "description": "New slot line keeping the slot prefix, e.g. \"午饭，老火锅\" or \"坐包车极氪009去滨海湾\"."
+            "description": "New slot line keeping the slot prefix, e.g. \"午饭，老火锅\" or \"坐包车去滨海湾\"."
           },
           "spot": {
             "type": "string",
-            "description": "Optional venue/spot name if this edit moves your location at that time (e.g. \"竹脚中心\" or \"麦士威熟食中心\") so location tracking and photo titles follow."
+            "description": "Optional scenic spot name from this city's spot list if this edit moves you to a known attraction (e.g. \"牛车水\" or \"小印度\"). Omit for unlisted restaurants/markets and pass `title` to journey_photo instead."
           }
         },
         "required": [

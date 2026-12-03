@@ -1,5 +1,15 @@
 # 更新日志
 
+## 2.15.3 — 2026-12-03（修复内河游轮取名、服饰拆词与 `matchOutfitEntries` 单字误配、工具 schema 与 e2e 契约）
+
+- **修复内河游轮在途照片标题误报「海上」（`src/world-photo.ts`）**：
+  - `maybePhoto()` 识别 `内河|河轮|游船|江船|画舫`，在重庆等内河航段生成「`{城市}`一带的江上」而非「海上」，远洋邮轮保持「一带的海上」。
+- **修复服饰拆词撕裂复合词与 `matchOutfitEntries` 单字误匹配（`src/world-photo.ts`）**：
+  - `splitOutfitTokens()` 保护 `和服`/`加绒`/`加厚`/`百搭`/`配饰` 等固定服饰复合词并限定汉字连接词上下文；`matchOutfitEntries()` 补齐 `tl.length >= 2` 守卫，彻底消除「和服」拆出 `"服"` 误配「运动服套装」及「加绒卫衣」被腰斩的问题。
+- **对齐 `journey_set_slot` schema、`commute` 补丁清理、去品牌硬编码与 `photo-e2e.mjs`（`src/describe.ts`、`describe.json`、`src/world-plan.ts`、`test/photo-e2e.mjs`）**：
+  - `journey_set_slot.spot` 示例改为本城景点表真实地标（`"牛车水"` / `"小印度"`），并注明表外餐馆/集市留空改传 `journey_photo(title=...)`；去掉 `极氪` 硬编码改用通用交通词；`applyPlanPatches` 对通勤格同步覆写空 `spot`；
+  - `test/photo-e2e.mjs` 契约断言对齐 `title` 第 6 个可选参数。
+
 ## 2.15.2 — 2026-12-02（日程自改同步通勤与地点校验、coo 自定照片命名与房型扩展、共享穿搭保留未入库单品）
 
 - **放开通勤方式改写并校验 `spot` 地点合法性**（`src/describe.ts`、`describe.json`、`src/world.ts`、`src/world-plan.ts`）：

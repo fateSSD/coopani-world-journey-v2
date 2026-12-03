@@ -166,10 +166,18 @@ function loadLibraryCategory(root: string, cat: string): LibEntry[] {
   return out;
 }
 
+const PROTECTED_OUTFIT_COMPOUNDS = /和服|和风|暖和|柔和|温和|加绒|加厚|加长|加大|加肥|加宽|加棉|百搭|混搭|穿搭|内搭|外搭|配饰|配色|配件|配套/g;
+
 function splitOutfitTokens(raw: string): string[] {
-  return String(raw ?? '')
-    .split(/[,，、;；/|+\s]+|(?:搭配|配|搭|和|加)/g)
-    .map((x) => x.trim())
+  const masked: string[] = [];
+  const safe = String(raw ?? '').replace(PROTECTED_OUTFIT_COMPOUNDS, (m) => {
+    const idx = masked.length;
+    masked.push(m);
+    return `\u0000${idx}\u0000`;
+  });
+  return safe
+    .split(/[,，、;；/|+\s]+|(?:搭配|配上|加上|配以|以及|与)|(?<=[\p{Unified_Ideograph}a-zA-Z0-9\u0000]{2})(?:配|搭|和|加)(?=[\p{Unified_Ideograph}a-zA-Z0-9\u0000])/gu)
+    .map((x) => x.replace(/\u0000(\d+)\u0000/g, (_, i) => masked[Number(i)] ?? '').trim())
     .filter(Boolean);
 }
 
@@ -214,7 +222,7 @@ function matchOutfitEntries(entries: readonly LibEntry[], hints: readonly string
     for (const tok of uniq) {
       const tl = tok.toLowerCase();
       if (keys.some((k) => k === tl)) best = Math.max(best, 100);
-      else if (keys.some((k) => k.length >= 2 && (tl.includes(k) || k.includes(tl)))) best = Math.max(best, 60);
+      else if (keys.some((k) => k.length >= 2 && (tl.includes(k) || (tl.length >= 2 && k.includes(tl))))) best = Math.max(best, 60);
     }
     if (best > 0) scored.push({ entry: e, score: best });
   }
@@ -980,9 +988,10 @@ export const photoMethods: Record<string, any> = {
      * 过两天人在西安重拍，按现在的位置算会变成「西安一带的路上」，那是另一张照片。
      */
     const cleanAuthoredTitle = String(authoredTitle || '').trim().slice(0, 30);
+    const isInlandVessel = /内河|河轮|游船|江船|画舫/.test(mode);
     const isVessel = /邮轮|游轮|轮渡|渡轮|船/.test(mode);
     const fallbackTitle = onRoad && (subject === 'ground' || subject === 'street')
-      ? (isVessel ? `${city.name}一带的海上` : `${city.name}一带的路上`)
+      ? (isInlandVessel ? `${city.name}一带的江上` : (isVessel ? `${city.name}一带的海上` : `${city.name}一带的路上`))
       : photoTitle(city.name, spot, hour, view, subject);
     const title = override?.title ?? (cleanAuthoredTitle || fallbackTitle);
     const reqGen = previewing ? this.photoGeneration : ++this.photoGeneration;

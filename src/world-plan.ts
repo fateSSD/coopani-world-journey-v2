@@ -1491,7 +1491,7 @@ export const planMethods: Record<string, any> = {
             (x) => x.fromSpot && x.at >= b.at && act.what.includes(x.fromSpot),
           );
           const nextWhat = ride?.fromSpot ? act.what.replace(ride.fromSpot, ride.spot) : act.what;
-          return { ...b, what: nextWhat, ...(act.spot ? { spot: act.spot } : {}) };
+          return { ...b, what: nextWhat, ...(typeof act.spot === 'string' ? { spot: act.spot } : {}) };
         }
         return { ...b, what: act.what, spot: act.spot };
       }
@@ -1920,7 +1920,7 @@ export const planMethods: Record<string, any> = {
       const others = plan.beats.filter(
         (b) => b !== nearestAny && Math.abs(b.at - at) <= Math.max(d, 0.02),
       );
-      const hasRideSemantic = /(?:坐|搭|包车|打车|打的|出租|开车|自驾|骑|步行|走路|走着|地铁|公交|轮渡|渡轮|船|电瓶车|接驳|极氪)/.test(what);
+      const hasRideSemantic = /(?:坐|搭|包车|打车|打的|出租|开车|自驾|骑|步行|走路|走着|地铁|公交|轮渡|渡轮|船|电瓶车|接驳|专车|商务车|网约车|私家车|汽车)/.test(what);
       if (others.length === 0 || hasRideSemantic) {
         return d > 0.02 ? { beat: nearestAny, approximate: { asked: at, at: nearestAny.at } } : { beat: nearestAny };
       }
