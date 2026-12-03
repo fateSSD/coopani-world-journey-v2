@@ -395,3 +395,150 @@ test('arrive 抵达约定目的地与旅伴碰头时写入社交 +20、娱乐 +1
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('酒店夜间自动节拍（冲热水澡/泡澡/健身房/纯回酒店）、跨多节拍进 sleep 点及手动 hotelNight 均按真实口径反哺', async () => {
+  const { hotelNightLifeEffect } = await import('../src/plan/leisure.ts');
+  const city = cityById('wenzhou') ?? cityById('jiayuguan');
+  const nowDate = new Date('2026-12-03T13:00:00Z');
+
+  // 1. 经济型酒店自动冲热水澡（带 hotelAction 与纯历史文案两种形式）-> clean +50 + 热水澡好心情
+  for (const beat of [
+    { kind: 'hotel', at: 20.75, what: '舒舒服服冲了个热水澡，躺下没多久就泛起困意', hotelAction: 'bath', hotelLabel: '冲个澡' },
+    { kind: 'hotel', at: 20.75, what: '舒舒服服冲了个热水澡，躺下没多久就泛起困意' },
+  ]) {
+    const dir = mkdtempSync(join(tmpdir(), 'jr-hotel-bath-'));
+    try {
+      writeFileSync(join(dir, 'life-state.json'), '{}');
+      const stub = {
+        ...makePlanStub(dir, city, beat),
+        plan: { lodging: { tier: 'budget' }, weather: null, beats: [beat] },
+      };
+      await stub.advanceBeats(nowDate, city, 21.0, '2026-12-03');
+      const tickets = readSpendTickets(dir);
+      assert.equal(tickets.length, 1);
+      assert.equal(tickets[0].note, '酒店冲热水澡');
+      assert.equal(tickets[0].vitalsDelta.clean, 50);
+      assert.match(tickets[0].moodlet?.text ?? '', /热水澡/);
+      assert.equal(tickets[0].moodlet?.kind, 'good');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // 2. 高档泡澡 -> clean +55, energy +6；健身房 -> clean -8, energy -8, fun +10, fitness +2；纯回酒店 -> clean +10
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'jr-hotel-kinds-'));
+    try {
+      writeFileSync(join(dir, 'life-state.json'), '{}');
+      const stub = {
+        ...makePlanStub(dir, city, { kind: 'hotel', at: 20.75, what: '放了一缸热水慢慢泡澡，窗留了条小缝，透进一点清凉夜风' }),
+        st: { hereId: city.id, phase: 'staying', lastBeatKey: '2026-12-03|dinner|18.5', rest: null, pledge: null },
+        plan: {
+          lodging: { tier: 'luxury' },
+          weather: null,
+          beats: [
+            { kind: 'hotel', at: 20.0, what: '回酒店放好东西。' },
+            { kind: 'hotel', at: 20.75, what: '放了一缸热水慢慢泡澡，窗留了条小缝，透进一点清凉夜风', hotelAction: 'bath', hotelLabel: '泡澡' },
+          ],
+        },
+      };
+      await stub.advanceBeats(nowDate, city, 21.0, '2026-12-03');
+      const tickets = readSpendTickets(dir);
+      assert.equal(tickets.length, 2);
+      const backTicket = tickets.find((t) => t.note === '回酒店落脚歇息');
+      const bathTicket = tickets.find((t) => t.note === '酒店泡澡');
+      assert.equal(backTicket?.vitalsDelta?.clean, 18);
+      assert.equal(bathTicket?.vitalsDelta?.clean, 55);
+      assert.equal(bathTicket?.vitalsDelta?.energy, 6);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'jr-hotel-gym-'));
+    try {
+      writeFileSync(join(dir, 'life-state.json'), '{}');
+      const gymBeat = { kind: 'hotel', at: 20.75, what: '去健身房慢跑了三公里', hotelAction: 'gym', hotelLabel: '健身房' };
+      const stub = {
+        ...makePlanStub(dir, city, gymBeat),
+        plan: { lodging: { tier: 'view' }, weather: null, beats: [gymBeat] },
+      };
+      await stub.advanceBeats(nowDate, city, 21.0, '2026-12-03');
+      const tickets = readSpendTickets(dir);
+      assert.equal(tickets.length, 1);
+      assert.equal(tickets[0].vitalsDelta.clean, -8);
+      assert.equal(tickets[0].vitalsDelta.energy, -8);
+      assert.equal(tickets[0].vitalsDelta.fun, 10);
+      assert.equal(tickets[0].fitnessDelta, 2);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // 3. 跨多节点进入 sleep 点：虽不推唤醒事件，但 dinner 与 hotel(bath) 反哺均不得丢失
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'jr-beat-sleep-'));
+    try {
+      writeFileSync(join(dir, 'life-state.json'), '{}');
+      const stub = {
+        ...makePlanStub(dir, city, { kind: 'sleep', at: 22.5, what: '睡了' }),
+        st: { hereId: city.id, phase: 'staying', lastBeatKey: '2026-12-03|activity|14.5', rest: null, pledge: null },
+        plan: {
+          lodging: { tier: 'budget' },
+          weather: null,
+          beats: [
+            { kind: 'activity', at: 14.5, what: '下午逛江心屿' },
+            { kind: 'dinner', at: 18.5, what: '吃碗温州鱼丸汤' },
+            { kind: 'hotel', at: 20.75, what: '舒舒服服冲了个热水澡，躺下没多久就泛起困意', hotelAction: 'bath', hotelLabel: '冲个澡' },
+            { kind: 'sleep', at: 22.5, what: '睡了' },
+          ],
+        },
+      };
+      await stub.advanceBeats(nowDate, city, 23.0, '2026-12-03');
+      const tickets = readSpendTickets(dir);
+      assert.equal(tickets.length, 2, `跨过 dinner+bath 进入 sleep 应补发 2 张条子，实际 ${JSON.stringify(tickets)}`);
+      assert.ok(tickets.some((t) => t.note === '旅途正餐' && t.vitalsDelta.food === 30));
+      assert.ok(tickets.some((t) => t.note === '酒店冲热水澡' && t.vitalsDelta.clean === 50));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // 4. 手动 hotelNight 工具与统一映射函数口径一致
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'jr-hotel-manual-'));
+    try {
+      writeFileSync(join(dir, 'life-state.json'), '{}');
+      const eff = hotelNightLifeEffect('bath', '冲个澡', 'budget');
+      assert.equal(eff.vitalsDelta.clean, 50);
+      assert.equal(eff.moodlet?.kind, 'good');
+      const stub = {
+        opts: { dataDir: dir },
+        cfg: { moneyEnabled: true, budget: 0 },
+        st: { hereId: city.id, phase: 'staying', lastBeatKey: null },
+        plan: { lodging: { tier: 'budget', name: '如家酒店', amen: [], around: [], kind: '快捷连锁酒店' }, weather: null, beats: [] },
+        worldNow: () => new Date('2026-12-03T13:00:00Z'),
+        realNow: () => nowDate,
+        cityOrNull: () => city,
+        purseLeft: () => 500,
+        healLodgingFacts: (lod) => ({ healed: false, lod }),
+        addSpent() {},
+        persist() {},
+        pushBeat() {},
+        cleanupSpendTickets() {},
+        queueLifeSpend: purseMethods.queueLifeSpend,
+        queueLifeEffect: purseMethods.queueLifeEffect,
+        hotelNight: planMethods.hotelNight,
+      };
+      const res = await stub.hotelNight('bath');
+      assert.equal(Boolean(res.isError), false);
+      const tickets = readSpendTickets(dir);
+      assert.equal(tickets.length, 1);
+      assert.ok((tickets[0].vitalsDelta.clean ?? 0) >= 50);
+      assert.equal(tickets[0].moodlet?.kind, 'good');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});

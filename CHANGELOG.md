@@ -1,5 +1,13 @@
 # 更新日志
 
+## 2.15.5 — 2026-12-03（修复酒店夜间活动与跨节拍联动 `life` 清爽/五维反哺缺失 + 及时清理已结条子）
+
+- **酒店夜间具体活动直通真实五维与心情（`src/plan/leisure.ts`、`src/plan/dayplan.ts`、`src/world-plan.ts`）**：
+  - 抽取单一真相源 `hotelNightLifeEffect()` 与文案兜底 `inferHotelActionFromText()`，`stayIn()` 写入 `hotelAction`/`hotelLabel`，自动排表与手动 `journey_hotel_night` 均按真实活动发条子：如经济型冲热水澡补 `clean +50` 与好评心情、高档泡澡 `clean +55, energy +6`、健身房按 `clean -8, energy -8, fun +10, fitnessDelta +2` 结算；纯回酒店落脚歇息保留轻度 `clean +10~18`。
+- **修复跨节拍与进睡点吞掉反哺 + 及时清理已结条子（`src/world-plan.ts`、`src/world.ts`）**：
+  - `advanceBeats()` 改为逐条结算 `newlyDue` 新近跨过的节拍并置于 `sleep`/`arrive` 提前返回之前，防止从晚饭/洗澡直接跨到睡觉点时丢掉整套状态反哺；
+  - `stayTick()` 在推进节拍后顺手调用 `cleanupSpendTickets()`，及时删掉 `life` 已结回执的 `life-spend/*.json`。
+
 ## 2.15.4 — 2026-12-03（三峡长程内河峡谷游轮航程 4 天 3 晚校准 & `sight-cf` 补全鱼市街全 7 赛道分类）
 
 - **三峡/长程内河峡谷游轮航程时长校准（`src/geo/modes.ts`、`src/plan/journey.ts`、`test/seat.test.mjs`）**：

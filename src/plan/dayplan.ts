@@ -91,6 +91,9 @@ export interface Beat {
   readonly pilgrim?: Pilgrim;
   /** 本节点是否已因生理需求低被顺延过一次（防止连拍无限向后漂移）。 */
   readonly careDeferred?: boolean;
+  /** 酒店夜间活动枚举（如 `bath` / `gym` / `pool`）及展示标签，供联动精准结算五维。 */
+  readonly hotelAction?: string;
+  readonly hotelLabel?: string;
 }
 
 /**
@@ -1321,7 +1324,12 @@ export function planDay(args: {
     if (eve.price > 0) extraItems.push(eve.item);
     extraCost += eve.price;
     /* 22:00 之前收摊：22:30 还去健身房，比不写更假。 */
-    push(Math.min(at + 0.75, 22), 'hotel', withMate(eve.text));
+    beats.push({
+      at: round15(Math.min(at + 0.75, 22)),
+      kind: 'hotel',
+      what: withMate(eve.text),
+      ...(eve.what ? { hotelAction: eve.what, hotelLabel: eve.item } : {}),
+    });
   };
 
   const act = (at: number, what: string, spot: string, span?: number): void => {

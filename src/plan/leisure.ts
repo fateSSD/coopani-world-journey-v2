@@ -200,6 +200,7 @@ export function spotRideOptions(spot: string, ctx?: SpotRideContext): readonly R
 }
 
 export interface Leisure {
+  readonly what?: string;
   readonly item: string;
   readonly text: string;
   readonly price: number;
@@ -550,7 +551,144 @@ export function hotelEvening(
   const free = all.filter((x) => x.price === 0 || comfortable);
   if (!free.length) return null;
   const pickd = free[Math.abs(seed) % free.length];
-  return pickd ? { item: pickd.label, price: pickd.price, text: pickd.text } : null;
+  return pickd ? { what: pickd.what, item: pickd.label, price: pickd.price, text: pickd.text } : null;
+}
+
+export interface HotelNightLifeEffect {
+  readonly note: string;
+  readonly vitalsDelta: Partial<Record<'food' | 'energy' | 'clean' | 'fun' | 'social', number>>;
+  readonly fitnessDelta?: number;
+  readonly moodlet?: { readonly text: string; readonly kind: 'good' | 'bad'; readonly hours: number };
+}
+
+/**
+ * 酒店夜间活动往模拟鱼生（`life`）发送的唯一真相口径。
+ * 自动排表节点（`advanceBeats`）与手动工具（`journey_hotel_night`）共用这一份映射。
+ */
+export function hotelNightLifeEffect(
+  what: string,
+  label: string,
+  tier?: LodgingTier,
+): HotelNightLifeEffect {
+  if (what === 'bath') {
+    if (label === '泡澡' || tier === 'luxury' || tier === 'view') {
+      return {
+        note: '酒店泡澡',
+        vitalsDelta: { clean: 55, energy: 6 },
+        moodlet: { text: '在酒店泡了个热水澡，浑身清爽松快', kind: 'good', hours: 3 },
+      };
+    }
+    return {
+      note: '酒店冲热水澡',
+      vitalsDelta: { clean: 50 },
+      moodlet: { text: '在酒店冲了个热水澡，身上清爽了不少', kind: 'good', hours: 3 },
+    };
+  }
+  if (what === 'pool') {
+    return {
+      note: '酒店泳池游泳',
+      vitalsDelta: { clean: 30, fun: 15 },
+      fitnessDelta: 1.5,
+      moodlet: { text: '在酒店泳池游了二十分钟，舒坦又解乏', kind: 'good', hours: 3 },
+    };
+  }
+  if (what === 'onsen' || what === 'spa') {
+    const tag = label || (what === 'onsen' ? '温泉' : 'SPA');
+    return {
+      note: `酒店${tag}`,
+      vitalsDelta: { clean: 45, energy: 20, fun: 15 },
+      moodlet: { text: `在酒店做完${tag}，浑身都松快了`, kind: 'good', hours: 4 },
+    };
+  }
+  if (what === 'gym') {
+    return {
+      note: '酒店健身房',
+      vitalsDelta: { fun: 10, energy: -8, clean: -8 },
+      fitnessDelta: 2,
+    };
+  }
+  if (what === 'stargaze') {
+    return {
+      note: '营地看星空',
+      vitalsDelta: { fun: 16 },
+      moodlet: { text: '坐在房车营地外看了一会儿夜空，风很清静', kind: 'good', hours: 4 },
+    };
+  }
+  if (what === 'cook') {
+    return {
+      note: '房车煮面',
+      vitalsDelta: { food: 24, fun: 8 },
+    };
+  }
+  if (what === 'campwalk') {
+    return {
+      note: '营地散步',
+      vitalsDelta: { fun: 12 },
+      fitnessDelta: 0.5,
+    };
+  }
+  if (what === 'night-cruise') {
+    return {
+      note: '城市夜游船',
+      vitalsDelta: { fun: 18, social: 10 },
+      moodlet: { text: '晚上坐城市夜游船吹着晚风看两岸灯火，心里亮堂又松快', kind: 'good', hours: 4 },
+    };
+  }
+  if (what === 'rowboat') {
+    return {
+      note: '水乡摇橹乌篷船',
+      vitalsDelta: { fun: 16, social: 6 },
+      moodlet: { text: '坐摇橹乌篷船划开水面灯影，听着岸边茶声慢慢静下来', kind: 'good', hours: 4 },
+    };
+  }
+  if (what === 'tram') {
+    return {
+      note: '复古有轨叮叮车',
+      vitalsDelta: { fun: 14, social: 6 },
+      moodlet: { text: '坐复古有轨叮叮车晃过半座老城，夜色格外有味道', kind: 'good', hours: 3 },
+    };
+  }
+  if (what === 'bar') {
+    return {
+      note: '酒店大堂吧',
+      vitalsDelta: { fun: 12, social: 4 },
+    };
+  }
+  if (what === 'around') {
+    return {
+      note: '酒店周边散步',
+      vitalsDelta: { fun: 12 },
+      fitnessDelta: 0.3,
+    };
+  }
+  return {
+    note: `酒店夜间：${label || '休息'}`,
+    vitalsDelta: { fun: 10, energy: 4 },
+  };
+}
+
+/** 兼容未写入 `hotelAction` 的历史日程或纯文案节拍，从文本反推酒店夜间动作。 */
+export function inferHotelActionFromText(whatText: string): { what: string; label: string } | null {
+  const s = String(whatText ?? '').trim();
+  if (!s) return null;
+  if (/泡澡|放了一缸热水/.test(s)) return { what: 'bath', label: '泡澡' };
+  if (/热水澡|冲个澡|冲了个.*澡/.test(s)) return { what: 'bath', label: '冲个澡' };
+  if (/泳池游/.test(s)) return { what: 'pool', label: '泳池' };
+  if (/泡了会儿温泉/.test(s)) return { what: 'onsen', label: '温泉' };
+  if (/舒缓推背|SPA/.test(s)) return { what: 'spa', label: 'SPA' };
+  if (/健身房/.test(s)) return { what: 'gym', label: '健身房' };
+  if (/大堂吧/.test(s)) return { what: 'bar', label: '楼下喝一杯' };
+  if (/城市夜游船/.test(s)) return { what: 'night-cruise', label: '城市夜游船' };
+  if (/摇橹乌篷船/.test(s)) return { what: 'rowboat', label: '水乡摇橹乌篷船' };
+  if (/复古有轨叮叮车/.test(s)) return { what: 'tram', label: '复古有轨叮叮车' };
+  if (/夜空里的星星/.test(s)) return { what: 'stargaze', label: '营地看星空' };
+  if (/煮了碗.*素面/.test(s)) return { what: 'cook', label: '车里煮面' };
+  if (/营地泊位间的小路/.test(s)) return { what: 'campwalk', label: '营地散步' };
+  if (/窗帘拉开一半/.test(s)) return { what: 'room', label: '在房间待着' };
+  if (/出门沿着周边|不紧不慢转了一圈|顺路去了|逛了约莫四十来分钟|夜里挺热闹/.test(s)) {
+    return { what: 'around', label: '出门转转' };
+  }
+  return null;
 }
 
 /**

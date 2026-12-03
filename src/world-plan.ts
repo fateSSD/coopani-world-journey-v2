@@ -51,7 +51,7 @@ import {
 import { factsFor } from './geo/hotel-facts.ts';
 import { nightIn } from './geo/cities.ts';
 import { playLine } from './geo/city-play.ts';
-import { hotelNightOptions, spotRideOptions } from './plan/leisure.ts';
+import { hotelNightLifeEffect, hotelNightOptions, inferHotelActionFromText, spotRideOptions } from './plan/leisure.ts';
 import { StateStore, initialState, type TripState, type HomeReason, type Pledge, type Ask, type CarTier, type PlanPatch } from './state.ts';
 import {
   PENDING_DIR, PENDING_WARN_FILES, PUBLIC_FILE, LIVE_FILE,
@@ -903,10 +903,83 @@ export const planMethods: Record<string, any> = {
     const key = `${dateKey}|${last.kind}|${last.at}`;
     if (key === this.st.lastBeatKey) return;
 
-    const skipped = due.filter((b) => `${dateKey}|${b.kind}|${b.at}` !== this.st.lastBeatKey).length - 1;
+    const prevKey = this.st.lastBeatKey;
+    const skipped = due.filter((b) => `${dateKey}|${b.kind}|${b.at}` !== prevKey).length - 1;
 
     this.st = { ...this.st, lastBeatKey: key };
     this.persist();
+
+    /* 计算本次新跨过的节拍：同一天从 prevKey 往后切（含跨进睡点前的晚饭/洗浴）；跨天/首次只结算当前节拍，不回溯堆积。 */
+    let newlyDue = [last];
+    if (prevKey && prevKey.startsWith(`${dateKey}|`)) {
+      const prevIdx = due.findIndex((b) => `${dateKey}|${b.kind}|${b.at}` === prevKey);
+      if (prevIdx >= 0) {
+        newlyDue = due.slice(prevIdx + 1);
+      } else {
+        const prevAt = Number(prevKey.split('|')[2]);
+        if (Number.isFinite(prevAt)) {
+          const after = due.filter((b) => b.at > prevAt);
+          if (after.length) newlyDue = after;
+        }
+      }
+      if (newlyDue.length > 6) newlyDue = newlyDue.slice(-4);
+    }
+
+    /*
+     * 旅行节点反哺 life 五维（不扣钱，请客模式同样生效）必须在 `sleep`/`arrive` 提前 return 之前执行，
+     * 否则跨过晚饭、洗澡直接进入睡点时会把前面的真实生理恢复全部吞掉。
+     */
+    const tier = plan.lodging?.tier ?? 'budget';
+    const hasMate = Boolean(this.st.pledge && this.st.pledge.arrivedAt && this.st.pledge.cityId === city.id);
+    const lifeSch = this.readLifeSchedule?.();
+    const skipFood = Boolean(
+      (lifeSch?.vitals?.food !== null && lifeSch?.vitals?.food !== undefined && lifeSch.vitals.food >= 88)
+      || (lifeSch?.activity && ['eat', 'feast', 'cook', 'supper'].includes(lifeSch.activity.id)),
+    );
+    for (const b of newlyDue) {
+      if (b.kind === 'breakfast') {
+        const vitalsDelta = skipFood
+          ? { social: hasMate ? 5 : 2 }
+          : { food: 22, social: hasMate ? 5 : 2 };
+        this.queueLifeEffect?.('旅途早饭', { vitalsDelta });
+      } else if (b.kind === 'lunch' || b.kind === 'dinner') {
+        const richMeal = tier === 'luxury' || this.purseRich();
+        const vitalsDelta = skipFood
+          ? { social: hasMate ? 8 : 2 }
+          : { food: richMeal ? 36 : 30, social: hasMate ? 8 : 2 };
+        this.queueLifeEffect?.('旅途正餐', {
+          vitalsDelta,
+          ...(richMeal ? { moodlet: { text: '在当地吃了顿顺口的好饭', kind: 'good', hours: 3 } } : {}),
+        });
+      } else if (b.kind === 'activity') {
+        const socialBeat = /讲解|导游|搭话|集市|夜市|茶馆|拼桌|老板|聊|民俗|演出|剧场/.test(b.what ?? '');
+        const activitySocial = hasMate ? 16 : (socialBeat ? 6 : 3);
+        this.queueLifeEffect?.('逛景点', {
+          vitalsDelta: { fun: 14, social: activitySocial },
+        });
+      } else if (b.kind === 'hotel') {
+        const act = b.hotelAction
+          ? { what: b.hotelAction, label: b.hotelLabel ?? '' }
+          : inferHotelActionFromText(b.what ?? '');
+        if (act) {
+          const eff = hotelNightLifeEffect(act.what, act.label, tier);
+          this.queueLifeEffect?.(eff.note, {
+            vitalsDelta: eff.vitalsDelta,
+            ...(eff.fitnessDelta ? { fitnessDelta: eff.fitnessDelta } : {}),
+            ...(eff.moodlet ? { moodlet: eff.moodlet } : {}),
+          });
+        } else {
+          const hotelBonus = tier === 'luxury'
+            ? { clean: 18, energy: 8 }
+            : tier === 'view'
+              ? { clean: 15, energy: 5 }
+              : tier === 'comfort'
+                ? { clean: 12, energy: 3 }
+                : { clean: 10 };
+          this.queueLifeEffect?.('回酒店落脚歇息', { vitalsDelta: hotelBonus });
+        }
+      }
+    }
 
     // 阈值给 5。
     //
@@ -973,45 +1046,6 @@ export const planMethods: Record<string, any> = {
         return baseText + liveOffer;
       },
     });
-
-    /* 旅行节点反哺 life 五维（不扣钱，请客模式同样生效）。若生活侧刚吃饱或正在吃饭，不重复加饱腹。 */
-    const tier = plan.lodging?.tier ?? 'budget';
-    const hasMate = Boolean(this.st.pledge && this.st.pledge.arrivedAt && this.st.pledge.cityId === city.id);
-    const lifeSch = this.readLifeSchedule?.();
-    const skipFood = Boolean(
-      (lifeSch?.vitals?.food !== null && lifeSch?.vitals?.food !== undefined && lifeSch.vitals.food >= 88)
-      || (lifeSch?.activity && ['eat', 'feast', 'cook', 'supper'].includes(lifeSch.activity.id)),
-    );
-    if (last.kind === 'breakfast') {
-      const vitalsDelta = skipFood
-        ? { social: hasMate ? 5 : 2 }
-        : { food: 22, social: hasMate ? 5 : 2 };
-      this.queueLifeEffect?.('旅途早饭', { vitalsDelta });
-    } else if (last.kind === 'lunch' || last.kind === 'dinner') {
-      const richMeal = tier === 'luxury' || this.purseRich();
-      const vitalsDelta = skipFood
-        ? { social: hasMate ? 8 : 2 }
-        : { food: richMeal ? 36 : 30, social: hasMate ? 8 : 2 };
-      this.queueLifeEffect?.('旅途正餐', {
-        vitalsDelta,
-        ...(richMeal ? { moodlet: { text: '在当地吃了顿顺口的好饭', kind: 'good', hours: 3 } } : {}),
-      });
-    } else if (last.kind === 'activity') {
-      const socialBeat = /讲解|导游|搭话|集市|夜市|茶馆|拼桌|老板|聊|民俗|演出|剧场/.test(last.what ?? '');
-      const activitySocial = hasMate ? 16 : (socialBeat ? 6 : 3);
-      this.queueLifeEffect?.('逛景点', {
-        vitalsDelta: { fun: 14, social: activitySocial },
-      });
-    } else if (last.kind === 'hotel') {
-      const hotelBonus = tier === 'luxury'
-        ? { clean: 24, energy: 8 }
-        : tier === 'view'
-          ? { clean: 20, energy: 5 }
-          : tier === 'comfort'
-            ? { clean: 16, energy: 3 }
-            : { clean: 12 };
-      this.queueLifeEffect?.('回酒店洗漱休息', { vitalsDelta: hotelBonus });
-    }
 
     // 拍一张：只在「出去逛」这个节点，一天一次。**不 await** ——
     // 生图要十几秒，等它会把这个巡检卡住，后面该推的节点全被推迟。
@@ -1625,44 +1659,12 @@ export const planMethods: Record<string, any> = {
       this.addSpent(hit.price);
     }
     this.pushBeat(Math.min(now + 0.1, 23), hit.text);
-    if (hit.what === 'pool') {
-      this.queueLifeEffect('酒店泳池游泳', { vitalsDelta: { clean: 25, fun: 15 }, fitnessDelta: 1.5 });
-    } else if (hit.what === 'onsen' || hit.what === 'spa') {
-      this.queueLifeEffect(`酒店${hit.label}`, {
-        vitalsDelta: { clean: 30, energy: 15, fun: 12 },
-        moodlet: { text: `在酒店做完${hit.label}，浑身都松快了`, kind: 'good', hours: 4 },
-      });
-    } else if (hit.what === 'bath') {
-      this.queueLifeEffect('酒店泡澡', { vitalsDelta: { clean: 20 } });
-    } else if (hit.what === 'gym') {
-      this.queueLifeEffect('酒店健身房', { vitalsDelta: { fun: 10, energy: -8, clean: -8 }, fitnessDelta: 2 });
-    } else if (hit.what === 'stargaze') {
-      this.queueLifeEffect('营地看星空', {
-        vitalsDelta: { fun: 16 },
-        moodlet: { text: '坐在房车营地外看了一会儿夜空，风很清静', kind: 'good', hours: 4 },
-      });
-    } else if (hit.what === 'cook') {
-      this.queueLifeEffect('房车煮面', { vitalsDelta: { food: 22, fun: 8 } });
-    } else if (hit.what === 'campwalk') {
-      this.queueLifeEffect('营地散步', { vitalsDelta: { fun: 12 }, fitnessDelta: 0.5 });
-    } else if (hit.what === 'night-cruise') {
-      this.queueLifeEffect('城市夜游船', {
-        vitalsDelta: { fun: 18, social: 10 },
-        moodlet: { text: '晚上坐城市夜游船吹着晚风看两岸灯火，心里亮堂又松快', kind: 'good', hours: 4 },
-      });
-    } else if (hit.what === 'rowboat') {
-      this.queueLifeEffect('水乡摇橹乌篷船', {
-        vitalsDelta: { fun: 16, social: 6 },
-        moodlet: { text: '坐摇橹乌篷船划开水面灯影，听着岸边茶声慢慢静下来', kind: 'good', hours: 4 },
-      });
-    } else if (hit.what === 'tram') {
-      this.queueLifeEffect('复古有轨叮叮车', {
-        vitalsDelta: { fun: 14, social: 6 },
-        moodlet: { text: '坐复古有轨叮叮车晃过半座老城，夜色格外有味道', kind: 'good', hours: 3 },
-      });
-    } else {
-      this.queueLifeEffect(`酒店夜间：${hit.label}`, { vitalsDelta: { fun: 12 } });
-    }
+    const eff = hotelNightLifeEffect(hit.what, hit.label, lod.tier);
+    this.queueLifeEffect(eff.note, {
+      vitalsDelta: eff.vitalsDelta,
+      ...(eff.fitnessDelta ? { fitnessDelta: eff.fitnessDelta } : {}),
+      ...(eff.moodlet ? { moodlet: eff.moodlet } : {}),
+    });
     this.persist();
     return { text: hit.text + (hit.price > 0 ? `（花了 ${hit.price} 块）` : '') };
   },

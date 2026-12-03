@@ -2922,6 +2922,7 @@ export class JourneyWorld implements World {
     const prevWay = this.onWayNow()?.what ?? '';
     const adjusted = await this.syncPlanWithLife(now, here, lifeSch);
     await this.advanceBeats(now, here, moment.decimal, moment.dateKey);
+    this.cleanupSpendTickets?.();
     const curSpot = this.atSpotNow()?.name ?? '';
     const curWay = this.onWayNow()?.what ?? '';
     if (adjusted || curSpot !== prevSpot || curWay !== prevWay) {
