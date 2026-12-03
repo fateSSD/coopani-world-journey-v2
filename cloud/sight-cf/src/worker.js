@@ -1488,7 +1488,7 @@ async function townJoinRoute(request, env, method) {
   }
 }
 
-const STALL_CATEGORIES = new Set(['produce', 'food', 'craft', 'writing', 'photo']);
+const STALL_CATEGORIES = new Set(['produce', 'food', 'craft', 'writing', 'photo', 'music_media', 'art_print']);
 const PAIR_BUY_PER_DAY_MAX = 2;
 
 const STALL_EFFECT_LIMITS = {

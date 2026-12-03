@@ -201,8 +201,11 @@ export function modeById(id: string): TravelMode | null {
   return BY_ID.get(id.trim().toLowerCase() as ModeId) ?? null;
 }
 
-/** 这种交通方式这段距离要多久（小时）。**不含**两端去车站的路。 */
-export function hoursFor(mode: TravelMode, km: number): number {
+/** 这种交通方式这段距离要多久（小时）。**不含**两端去车站的路；长程内河峡谷游轮含沿途停靠与船闸折算。 */
+export function hoursFor(mode: TravelMode, km: number, grade?: Pick<SeatGrade, 'id'>): number {
+  if (mode.id === 'ship' && grade?.id === 'river-cruise' && km >= 300) {
+    return Math.max(66, 4 + km / 6.5);
+  }
   return mode.overhead + km / mode.kmh;
 }
 

@@ -749,7 +749,7 @@ export function buildJourney(args: {
   rnd?: () => number;
 }): Journey {
   const { from, to, mode, km, at, speed, grade } = args;
-  const durationWorldHours = Math.round(hoursFor(mode, km) * 10) / 10;
+  const durationWorldHours = Math.round(hoursFor(mode, km, grade) * 10) / 10;
   const arriveAt = new Date(at.getTime() + durationWorldHours * 3_600_000);
   const corridor = mode.id === 'plane' ? 250 : mode.id === 'walk' ? 15 : 90;
   const via = waypoints(from, to, corridor).map((c) => c.id);

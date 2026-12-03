@@ -397,10 +397,17 @@ test('二期（P2）：内河游轮（river-cruise）与远洋海港航线区分
   assert.equal(seatHintOf('内河游轮'), 'river-cruise');
 
   const riverGrade = riverGrades.find((g) => g.id === 'river-cruise');
+  const insideCabinGrade = riverGrades.find((g) => g.id === 'inside-cabin');
   const leg = buildJourney({
-    from: cq, to: yc, mode: ship, km: 550,
+    from: cq, to: yc, mode: ship, km: 472.3,
     at: new Date('2026-11-24T08:00:00Z'), speed: 1, grade: riverGrade,
   });
+  assert.ok(leg.durationWorldHours >= 70 && leg.durationWorldHours <= 84, `重庆↔宜昌三峡游轮应为约4天3晚(70-84h)，实际 ${leg.durationWorldHours}h`);
+  const cabinLeg = buildJourney({
+    from: cq, to: yc, mode: ship, km: 472.3,
+    at: new Date('2026-11-24T08:00:00Z'), speed: 1, grade: insideCabinGrade,
+  });
+  assert.ok(cabinLeg.durationWorldHours < 24, `重庆↔宜昌普通客轮内舱应维持 ~19.4h，实际 ${cabinLeg.durationWorldHours}h`);
   const midDay = roadText('ship', 1, leg, cq, yc, 14, 0.5);
   const midNight = roadText('ship', 1, leg, cq, yc, 22, 0.5);
   assert.match(midDay, /河轮.*两岸|峡谷|山坡/);

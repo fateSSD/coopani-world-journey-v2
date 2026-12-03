@@ -1,5 +1,12 @@
 # 更新日志
 
+## 2.15.4 — 2026-12-03（三峡长程内河峡谷游轮航程 4 天 3 晚校准 & `sight-cf` 补全鱼市街全 7 赛道分类）
+
+- **三峡/长程内河峡谷游轮航程时长校准（`src/geo/modes.ts`、`src/plan/journey.ts`、`test/seat.test.mjs`）**：
+  - `hoursFor(mode, km, grade?)` 对长程内河峡谷游轮（`mode.id === 'ship' && grade?.id === 'river-cruise' && km >= 300`）按慢游停靠与过闸折算为 `Math.max(66, 4 + km / 6.5)`（如重庆↔宜昌 `472.3 km` 算出约 `76.7h` ≈ **4 天 3 晚**），不再套用 28 km/h 直航客轮速度算出不到 1 天；`inside-cabin` 与短程河轮保持原速。
+- **扩展 `sight-cf` 鱼市街分类白名单（`cloud/sight-cf/src/worker.js`）**：
+  - `STALL_CATEGORIES` 补齐 `music_media` 与 `art_print`，与 `coopani-world-life` 7 大摆摊赛道全对齐。
+
 ## 2.15.3 — 2026-12-03（修复内河游轮取名、服饰拆词与 `matchOutfitEntries` 单字误配、工具 schema 与 e2e 契约）
 
 - **修复内河游轮在途照片标题误报「海上」（`src/world-photo.ts`）**：
