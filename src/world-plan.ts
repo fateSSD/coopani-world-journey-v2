@@ -58,6 +58,10 @@ import {
   readPending, settle, publicSnapshot, rideParagraph, parseLive,
   type LiveRide, type RideNotice,
 } from './bridge.ts';
+import {
+  requestRvQuote, requestRvBook, requestRvReturn,
+  type RvBookData,
+} from './rv-bridge.ts';
 import { DiaryStore, type DiaryEntry } from './diary.ts';
 import {
   TravelMemoryStore, metPet, setPetImpression, setTaste, tasteSummary, emptyTaste,
@@ -1247,6 +1251,122 @@ export const planMethods: Record<string, any> = {
   },
 
 
+  /**
+   * 尝试通过「鱼鱼出行」房车租赁文件桥完成报价 + 下单。
+   * - `rvRentalSource === 'builtin'` 或未检测到在线心跳时零延迟返回 `fallback`；
+   * - 无驾照 / 预算不足返回 `denied`；
+   * - 超时或不可用返回 `fallback` 并记录清晰日志，由调用方安全回退内置租车。
+   */
+  async tryRentRvExternal(params: {
+    pickupCity: City;
+    returnCity: City;
+    days: number;
+    worldNow: Date;
+    note: string;
+  }): Promise<
+    | { outcome: 'booked'; data: RvBookData }
+    | { outcome: 'denied'; code: 'NO_LICENSE' | 'BUDGET_TOO_LOW'; message: string }
+    | { outcome: 'fallback'; reason: string }
+  > {
+    if (this.cfg.rvRentalSource === 'builtin') {
+      return { outcome: 'fallback', reason: 'builtin-configured' };
+    }
+    if (!this.effectiveHasLicense()) {
+      return { outcome: 'denied', code: 'NO_LICENSE', message: '还没有驾照，不能租房车。' };
+    }
+    const days = Math.min(7, Math.max(1, Math.round(params.days)));
+    const pickupAt = params.worldNow.toISOString();
+    const returnAt = new Date(params.worldNow.getTime() + days * 86_400_000).toISOString();
+    const left = this.purseLeft();
+    const budget = left === null ? 0 : Math.max(0, Math.round(left));
+    const timing = this.rvTimingOpts();
+
+    const quoteRes = await requestRvQuote(this.opts.dataDir, {
+      cityId: params.pickupCity.id,
+      cityName: params.pickupCity.name,
+      returnCityId: params.returnCity.id,
+      returnCityName: params.returnCity.name,
+      pickupAt,
+      returnAt,
+      days,
+      licenseOk: true,
+      budget,
+      note: params.note,
+    }, timing);
+
+    if (!quoteRes.ok) {
+      if (!quoteRes.fallback && (quoteRes.code === 'NO_LICENSE' || quoteRes.code === 'BUDGET_TOO_LOW')) {
+        return { outcome: 'denied', code: quoteRes.code, message: quoteRes.message };
+      }
+      if (quoteRes.timedOut) {
+        this.log?.warn('鱼鱼出行房车租赁超时，已回退到环游世界内置租车');
+      } else if (quoteRes.code !== 'UNAVAILABLE') {
+        this.log?.info(`鱼鱼出行房车报价不可用（${quoteRes.code}：${quoteRes.message}），已回退到环游世界内置租车`);
+      }
+      return { outcome: 'fallback', reason: quoteRes.code };
+    }
+
+    if (left !== null && left < quoteRes.data.total) {
+      return {
+        outcome: 'denied',
+        code: 'BUDGET_TOO_LOW',
+        message: `鱼鱼出行房车租金 ${quoteRes.data.total} 块（一天 ${quoteRes.data.dailyRate}），她手上只剩 ${Math.max(0, Math.round(left))} 块，租不起。`,
+      };
+    }
+
+    const bookRes = await requestRvBook(this.opts.dataDir, {
+      quoteId: quoteRes.data.quoteId,
+      cityId: params.pickupCity.id,
+      cityName: params.pickupCity.name,
+      returnCityId: params.returnCity.id,
+      returnCityName: params.returnCity.name,
+      pickupAt,
+      returnAt,
+      days,
+      licenseOk: true,
+      budget,
+      note: params.note,
+    }, timing);
+
+    if (!bookRes.ok) {
+      if (!bookRes.fallback && (bookRes.code === 'NO_LICENSE' || bookRes.code === 'BUDGET_TOO_LOW')) {
+        return { outcome: 'denied', code: bookRes.code, message: bookRes.message };
+      }
+      if (bookRes.timedOut) {
+        this.log?.warn('鱼鱼出行房车租赁超时，已回退到环游世界内置租车');
+      } else {
+        this.log?.info(`鱼鱼出行房车下单不可用（${bookRes.code}：${bookRes.message}），已回退到环游世界内置租车`);
+      }
+      return { outcome: 'fallback', reason: bookRes.code };
+    }
+
+    return { outcome: 'booked', data: bookRes.data };
+  },
+
+
+  /** 若当前持有鱼鱼出行租来的房车，在清车前通知对方归还（不阻塞本地清车）。 */
+  async returnRvIfExternal(returnCity: City | null, worldNow: Date, note: string): Promise<boolean> {
+    const car = this.st.car;
+    if (!car || car.rentalSource !== 'fish-ride' || !car.rentalId) return false;
+    const pickupCity = this.cityOrNull(car.pickupCityId ?? '') ?? returnCity ?? this.resolveHome().city;
+    const retCity = returnCity ?? pickupCity;
+    const res = await requestRvReturn(this.opts.dataDir, {
+      rentalId: car.rentalId,
+      cityId: pickupCity.id,
+      cityName: pickupCity.name,
+      returnCityId: retCity.id,
+      returnCityName: retCity.name,
+      returnedAt: worldNow.toISOString(),
+      note,
+    }, this.rvTimingOpts());
+    if (!res.ok) {
+      this.log?.info(`鱼鱼出行房车还车回执未确认（${res.code}：${res.message}），已本地清理车辆状态。`);
+      return false;
+    }
+    return true;
+  },
+
+
   async rentCar(
     days: number,
     ev?: boolean,
@@ -1279,8 +1399,60 @@ export const planMethods: Record<string, any> = {
       ? 3
       : Math.min(7, Math.max(1, Math.round(Number(days))));
     /* 没填或不认识的档按 comfort（原来的默认价），不因为一个坏参数就给她降级或涨价。 */
-    const t: CarTier = tier === 'economy' || tier === 'luxury' ? tier : 'comfort';
+    const t: CarTier = tier === 'economy' || tier === 'luxury' || tier === 'camper' ? tier : 'comfort';
     const spec = CAR_TIERS[t];
+    /* 不指定就按车行的库存掷（四成电车），和城际自驾那条用同一个比例。 */
+    const fuel: 'oil' | 'ev' = ev === undefined ? (Math.random() < 0.4 ? 'ev' : 'oil') : ev ? 'ev' : 'oil';
+
+    // 房车档优先走鱼鱼出行文件桥：成交后由鱼鱼出行单源记账，环游世界跳过内置 addSpent。
+    if (t === 'camper') {
+      const rv = await this.tryRentRvExternal({
+        pickupCity: here,
+        returnCity: here,
+        days: n,
+        worldNow: this.worldNow(),
+        note: `${here.name}当地取车，${n} 天后同城归还`,
+      });
+      if (rv.outcome === 'denied') {
+        return { text: rv.message, isError: true };
+      }
+      if (rv.outcome === 'booked') {
+        const d = rv.data;
+        this.st = {
+          ...this.st,
+          car: {
+            fuel,
+            days: d.days,
+            km: 0,
+            tier: 'camper',
+            camper: true,
+            rentalId: d.rentalId,
+            rentalSource: 'fish-ride',
+            ...(d.plate ? { plate: d.plate } : {}),
+            dailyRate: d.dailyRate,
+            rentalTotal: d.total,
+            pickupCityId: here.id,
+            returnCityId: here.id,
+          },
+        };
+        this.persist();
+
+        const plateText = d.plate ? `（车牌 ${d.plate}）` : '';
+        await this.push(
+          'journey.car',
+          `car-rent-${this.st.hereId}-${this.worldNow().getTime().toString(36)}`,
+          `在${here.name}通过鱼鱼出行租了辆房车${plateText}，${d.days} 天，租金 ${d.total} 块（一天 ${d.dailyRate}，由鱼鱼出行统一记账）。`
+          + '明天起城里开车去景点，晚上也能驻营地过夜。',
+          'flush',
+        );
+        return {
+          text: `租好了：在${here.name}通过鱼鱼出行租到一辆房车${plateText}，${d.days} 天，租金 ${d.total} 块（一天 ${d.dailyRate}，由鱼鱼出行单源入账，不重复扣费）。`
+            + `车的感觉：${spec.feel}。`
+            + '今天剩下的安排不动，**明天起**城里开车，到期自动还车。',
+        };
+      }
+    }
+
     const fee = spec.price * n;
     const left = this.purseLeft();
     if (left !== null && left < fee) {
@@ -1291,10 +1463,17 @@ export const planMethods: Record<string, any> = {
       };
     }
 
-    /* 不指定就按车行的库存掷（四成电车），和城际自驾那条用同一个比例。 */
-    const fuel: 'oil' | 'ev' = ev === undefined ? (Math.random() < 0.4 ? 'ev' : 'oil') : ev ? 'ev' : 'oil';
     if (this.cfg.moneyEnabled) this.addSpent(fee);
-    this.st = { ...this.st, car: { fuel, days: n, km: 0, tier: t } };
+    this.st = {
+      ...this.st,
+      car: {
+        fuel,
+        days: n,
+        km: 0,
+        tier: t,
+        ...(t === 'camper' ? { camper: true, rentalSource: 'builtin' as const } : {}),
+      },
+    };
     /*
      * **不动 `this.plan`。**
      *

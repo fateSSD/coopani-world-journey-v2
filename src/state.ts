@@ -217,7 +217,7 @@ export interface Ask {
  * 三个档的差别是**真的**：日租、油耗、以及她说出口时那辆车的名字。
  * `days === 0` 的白驾车（从家开出来的）没有档，按 `comfort` 算。
  */
-export type CarTier = 'economy' | 'comfort' | 'luxury';
+export type CarTier = 'economy' | 'comfort' | 'luxury' | 'camper';
 
 /**
  * 一格被改过的行程。
@@ -357,7 +357,22 @@ export interface TripState {
    * 项目用 tsx 直接跑 TS，不做类型检查。2026-11-07 加租车分档时才发现，
    * 补上顺便把 `tier` 也定死，省得以后又靠猜。
    */
-  car: { fuel: 'oil' | 'ev'; days: number; km: number; tier?: CarTier; camper?: boolean } | null;
+  car: {
+    fuel: 'oil' | 'ev';
+    days: number;
+    km: number;
+    tier?: CarTier;
+    camper?: boolean;
+    /** 鱼鱼出行房车租赁单号（还车时必传）。 */
+    rentalId?: string;
+    /** 房车租赁来源：fish-ride（外接鱼鱼出行）或 builtin（内置租车）。 */
+    rentalSource?: 'fish-ride' | 'builtin';
+    plate?: string;
+    dailyRate?: number;
+    rentalTotal?: number;
+    pickupCityId?: string;
+    returnCityId?: string;
+  } | null;
   /**
    * 今天剩下的时间不出去逛了（2026-11-07）。
    *
@@ -890,6 +905,7 @@ export class StateStore {
             fare: Math.round(Number(a.fare)),
             dateKey: a.dateKey,
             status: a.status,
+            ...(a.kind === 'rental' ? { kind: 'rental' as const } : {}),
             ...(typeof a.reason === 'string' ? { reason: a.reason } : {}),
             ...(a.atClamped === true ? { atClamped: true } : {}),
             ...(typeof a.note === 'string' && a.note ? { note: a.note } : {}),
@@ -1017,7 +1033,16 @@ export class StateStore {
         const o = v as Record<string, unknown>;
         const fuel = o.fuel === 'ev' ? 'ev' : o.fuel === 'oil' ? 'oil' : null;
         if (!fuel) return null;
-        const tier = o.tier === 'economy' || o.tier === 'luxury' ? o.tier : o.tier === 'comfort' ? 'comfort' : undefined;
+        const tier = o.tier === 'economy' || o.tier === 'luxury' || o.tier === 'camper'
+          ? o.tier
+          : o.tier === 'comfort'
+            ? 'comfort'
+            : undefined;
+        const rentalSource = o.rentalSource === 'fish-ride' || o.rentalSource === 'builtin'
+          ? o.rentalSource
+          : undefined;
+        const dailyRate = Number(o.dailyRate);
+        const rentalTotal = Number(o.rentalTotal);
         return {
           fuel,
           days: Math.max(0, Math.round(Number(o.days) || 0)),
@@ -1025,6 +1050,13 @@ export class StateStore {
           /* 老状态里没有这一格 —— 当 `comfort`（就是原来那个 200/天的价），不编新的。 */
           ...(tier ? { tier } : {}),
           ...(o.camper === true ? { camper: true } : {}),
+          ...(typeof o.rentalId === 'string' && o.rentalId.trim() ? { rentalId: o.rentalId.trim() } : {}),
+          ...(rentalSource ? { rentalSource } : {}),
+          ...(typeof o.plate === 'string' && o.plate.trim() ? { plate: o.plate.trim() } : {}),
+          ...(Number.isFinite(dailyRate) && dailyRate > 0 ? { dailyRate: Math.round(dailyRate) } : {}),
+          ...(Number.isFinite(rentalTotal) && rentalTotal > 0 ? { rentalTotal: Math.round(rentalTotal) } : {}),
+          ...(typeof o.pickupCityId === 'string' && o.pickupCityId.trim() ? { pickupCityId: o.pickupCityId.trim() } : {}),
+          ...(typeof o.returnCityId === 'string' && o.returnCityId.trim() ? { returnCityId: o.returnCityId.trim() } : {}),
         };
       })(),
       // 老状态里没有这两格：当她还没被提醒过任何邀约。

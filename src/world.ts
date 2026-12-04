@@ -68,6 +68,7 @@ import {
   readPending, settle, publicSnapshot, rideParagraph, parseLive,
   type LiveRide, type RideNotice,
 } from './bridge.ts';
+import type { RvBridgeTimingOpts } from './rv-bridge.ts';
 import { DiaryStore, type DiaryEntry } from './diary.ts';
 import {
   TravelMemoryStore, metPet, setPetImpression, setTaste, tasteSummary, emptyTaste,
@@ -143,6 +144,8 @@ export interface JourneyWorldOptions {
   persist?: (patch: { amapKey?: string; imageKey?: string; payFromLife?: boolean }) => void;
   /** 判断某配置键是否显式写在部署 config.json 中（用于区分用户显式修改与默认缺省）。 */
   hasExplicitConfigKey?: (key: string) => boolean;
+  /** 房车租赁文件桥超时/轮询覆写。**只给测试用** —— 生产环境走默认 4s/7.5s+0.5s 真实时钟窗口。 */
+  rvBridgeTiming?: RvBridgeTimingOpts;
 }
 
 import { socialMethods } from './world-social.ts';
@@ -522,6 +525,14 @@ export class JourneyWorld implements World {
 
 
   private get cfg(): JourneyConfigSection { return this.opts.cfg; }
+
+  /**
+   * 房车文件桥轮询/超时参数：默认透传空对象，由 `rv-bridge.ts` 内部使用墙钟，
+   * 既遵守 world 模块不直调墙钟的护栏，也避免被测试里冻结的 `this.opts.now` 锁死轮询。
+   */
+  private rvTimingOpts(): RvBridgeTimingOpts {
+    return this.opts.rvBridgeTiming ?? {};
+  }
 
 
   /** 高德密钥：`.env` 优先，配置兜底。见 `secrets.ts`。 */
@@ -1746,7 +1757,21 @@ export class JourneyWorld implements World {
     }
 
     const grade = this.pickSeatFor(mode.id, km, this.legCrossBorder({ fromId: from.id, toId: to.id } as Journey), opts.modeWord ?? '', { from, to });
-    const leg = this.buyTicket(buildJourney({ from, to, mode, km, at: now, speed: this.speedNow(), grade }));
+    const isCamper = mode.id === 'car' && grade?.id === 'campervan';
+    let externalRv: import('./rv-bridge.ts').RvBookData | null = null;
+    if (isCamper && !this.st.car) {
+      const rv = await this.tryRentRvExternal({
+        pickupCity: from,
+        returnCity: to,
+        days: 5,
+        worldNow: now,
+        note: `从${from.name}房车自驾前往${to.name}，预计租期 5 天`,
+      });
+      if (rv.outcome === 'booked') externalRv = rv.data;
+    }
+    // 走鱼鱼出行租房车成交时，租金已由对方单源入账：跨城路费仅按普通油电费 1.0x 结算，不再叠加 1.5x 房车溢价。
+    const buyGrade = externalRv && grade ? { ...grade, mult: 1 } : grade;
+    const leg = this.buyTicket(buildJourney({ from, to, mode, km, at: now, speed: this.speedNow(), grade: buyGrade }));
     // 记下这一趟是从哪个家出发的 —— 用户途中改家时，面板要靠它说清「人没跟家一起搬」。
     this.st = { ...this.st, tripHomeId: home.id };
     /*
@@ -1758,19 +1783,44 @@ export class JourneyWorld implements World {
      *
      * 从家出发开的是自己的车（不花钱）；在外面出发要租 —— 日租 200，
      * 按三天算一笔（房车自驾按五天），还车时不该退的那部分就当折旧。
+     * 走鱼鱼出行房车成交时跳过内置 600 租金，避免重复扣费。
      */
     if (mode.id === 'car') {
-      const isCamper = grade?.id === 'campervan';
       if (!this.st.car) {
-        const fromHome = from.id === home.id;
         const fuel: 'oil' | 'ev' = Math.random() < 0.4 ? 'ev' : 'oil';
-        if (!fromHome && this.cfg.moneyEnabled) {
-          this.addSpent(600);
+        if (externalRv) {
+          this.st = {
+            ...this.st,
+            car: {
+              fuel,
+              days: externalRv.days,
+              km: 0,
+              tier: 'camper',
+              camper: true,
+              rentalId: externalRv.rentalId,
+              rentalSource: 'fish-ride',
+              ...(externalRv.plate ? { plate: externalRv.plate } : {}),
+              dailyRate: externalRv.dailyRate,
+              rentalTotal: externalRv.total,
+              pickupCityId: from.id,
+              returnCityId: to.id,
+            },
+          };
+        } else {
+          const fromHome = from.id === home.id;
+          if (!fromHome && this.cfg.moneyEnabled) {
+            this.addSpent(600);
+          }
+          this.st = {
+            ...this.st,
+            car: {
+              fuel,
+              days: fromHome ? 0 : (isCamper ? 5 : 3),
+              km: 0,
+              ...(isCamper ? { tier: 'camper' as const, camper: true, rentalSource: 'builtin' as const } : {}),
+            },
+          };
         }
-        this.st = {
-          ...this.st,
-          car: { fuel, days: fromHome ? 0 : (isCamper ? 5 : 3), km: 0, ...(isCamper ? { camper: true } : {}) },
-        };
       } else if (isCamper && !this.st.car.camper) {
         this.st = { ...this.st, car: { ...this.st.car, camper: true } };
       }
@@ -2350,6 +2400,9 @@ export class JourneyWorld implements World {
       : null;
     const pledged = atDest ?? atMeet;
     const stray = pledgeOf && !atDest && !atMeet ? pledgeOf : null;
+    if (leg.modeId !== 'car' && this.st.car?.camper) {
+      await this.returnRvIfExternal(to, arrivedAt, `改乘${leg.mode}抵达${to.name}，归还房车`);
+    }
     this.st = {
       ...this.st,
       phase: 'staying',
@@ -2591,6 +2644,7 @@ export class JourneyWorld implements World {
         if (left > 0) {
           this.st = { ...this.st, car: { ...this.st.car, days: left } };
         } else {
+          await this.returnRvIfExternal(here, now, `在${here.name}房车租期到期归还`);
           carBack = `租的车到期了，还回去。在${here.name}城里接下来靠公交和两条腿`
             + '（想再开就说一声，再去租）。';
           this.st = { ...this.st, car: null };
@@ -3010,7 +3064,10 @@ export class JourneyWorld implements World {
      * 这一版只保证这一趟飞得回来 —— 别让她因为差两百块滞留在一千公里外。
      */
     if (reason === 'called') {
-      if (this.st.car) this.st = { ...this.st, car: null };
+      if (this.st.car) {
+        await this.returnRvIfExternal(from, now, `行程结束返回${home.name}，归还房车`);
+        this.st = { ...this.st, car: null };
+      }
       /*
        * **方式也一起定下来，别让 `settleHome` 再掷一次骰子**（2026-11-18，用户报的）。
        *
@@ -3028,7 +3085,10 @@ export class JourneyWorld implements World {
     // 进了同城范围（六十公里内）才算到家，收尾这一趟。
     if (km < HOME_RADIUS_KM) {
       // 到家就还车/停车：这趟结束了，车不该跟着进屋。
-      if (this.st.car) this.st = { ...this.st, car: null };
+      if (this.st.car) {
+        await this.returnRvIfExternal(from, now, `抵达${home.name}附近结束行程，归还房车`);
+        this.st = { ...this.st, car: null };
+      }
       await this.settleHome(now, from, reason, km);
       return;
     }
@@ -3457,15 +3517,56 @@ export class JourneyWorld implements World {
       return;
     }
     const grade = this.pickSeatFor(mode.id, km, this.legCrossBorder({ fromId: from.id, toId: to.id } as Journey), opts.modeWord ?? '', { from, to });
-    const leg = this.buyTicket(buildJourney({ from, to, mode, km, at: now, speed: this.speedNow(), grade }));
 
     let nextCar = this.st.car;
+    if (mode.id !== 'car' && nextCar?.camper) {
+      await this.returnRvIfExternal(from, now, `改乘${mode.name}离开${from.name}前归还房车`);
+      nextCar = null;
+    }
+
+    const isCamper = mode.id === 'car' && grade?.id === 'campervan';
+    let externalRv: import('./rv-bridge.ts').RvBookData | null = null;
+    if (isCamper && !nextCar) {
+      const rv = await this.tryRentRvExternal({
+        pickupCity: from,
+        returnCity: to,
+        days: 5,
+        worldNow: now,
+        note: `从${from.name}房车自驾前往${to.name}，预计租期 5 天`,
+      });
+      if (rv.outcome === 'booked') externalRv = rv.data;
+    }
+
+    const buyGrade = externalRv && grade ? { ...grade, mult: 1 } : grade;
+    const leg = this.buyTicket(buildJourney({ from, to, mode, km, at: now, speed: this.speedNow(), grade: buyGrade }));
+
     if (mode.id === 'car') {
-      const isCamper = grade?.id === 'campervan';
       if (!nextCar) {
         const fuel: 'oil' | 'ev' = Math.random() < 0.4 ? 'ev' : 'oil';
-        if (this.cfg.moneyEnabled) this.addSpent(600);
-        nextCar = { fuel, days: isCamper ? 5 : 3, km: 0, ...(isCamper ? { camper: true } : {}) };
+        if (externalRv) {
+          nextCar = {
+            fuel,
+            days: externalRv.days,
+            km: 0,
+            tier: 'camper',
+            camper: true,
+            rentalId: externalRv.rentalId,
+            rentalSource: 'fish-ride',
+            ...(externalRv.plate ? { plate: externalRv.plate } : {}),
+            dailyRate: externalRv.dailyRate,
+            rentalTotal: externalRv.total,
+            pickupCityId: from.id,
+            returnCityId: to.id,
+          };
+        } else {
+          if (this.cfg.moneyEnabled) this.addSpent(600);
+          nextCar = {
+            fuel,
+            days: isCamper ? 5 : 3,
+            km: 0,
+            ...(isCamper ? { tier: 'camper' as const, camper: true, rentalSource: 'builtin' as const } : {}),
+          };
+        }
       } else if (isCamper && !nextCar.camper) {
         nextCar = { ...nextCar, camper: true };
       }
@@ -3693,303 +3794,150 @@ export class JourneyWorld implements World {
   /* ---------------- 工具 ---------------- */
 
   tools(): ToolDef[] {
-    const decl = TOOL_DECLS;
+    const declOf = (name: string) => {
+      const hit = TOOL_DECLS.find((d) => d.name === name);
+      if (!hit) throw new Error(`TOOL_DECLS missing tool: ${name}`);
+      return hit;
+    };
+    const make = (
+      name: string,
+      handler: ToolDef['handler'],
+      extra?: Partial<Omit<ToolDef, 'name' | 'description' | 'parameters' | 'tags' | 'handler'>>,
+    ): ToolDef => {
+      const d = declOf(name);
+      return {
+        name: d.name,
+        description: d.description,
+        parameters: d.parameters,
+        tags: [...d.tags],
+        ...extra,
+        handler,
+      };
+    };
     return [
-      {
-        name: decl[0].name,
-        description: decl[0].description,
-        parameters: decl[0].parameters,
-        tags: [...decl[0].tags],
-        handler: async () => ({ text: this.nowSummary() }),
-      },
-      {
-        name: decl[1].name,
-        description: decl[1].description,
-        parameters: decl[1].parameters,
-        tags: [...decl[1].tags],
-        handler: async (args) => {
-          const a = (args ?? {}) as { body?: string; dateKey?: string };
-          return this.writeDiary(a.body ?? '', a.dateKey);
-        },
-      },
-      {
-        name: decl[2].name,
-        description: decl[2].description,
-        parameters: decl[2].parameters,
-        tags: [...decl[2].tags],
-        handler: async (args) => {
-          const a = (args ?? {}) as { days?: number; month?: string; dateKey?: string };
-          /*
-           * 三种问法：dateKey 精确到一天 → month 一个月的目录 → days 最近 N 天。
-           *
-           * 2026-11-02 加的：原来只有 days，上限 60。模拟里跑到 141 天时抽查最早那天和跨年那天，
-           * **两天都读不回来** —— 不是写丢了，是窗口外根本没有。
-           * 日记是唯一不会有第二份的记忆，读不到就等于没有。
-           */
-          const one = String(a.dateKey ?? '').trim();
-          if (one) {
-            const e = this.diary.read(one.slice(0, 10));
-            if (!e) return { text: `日记里没有 ${one.slice(0, 10)} 这天。` };
-            return { text: `${e.dateKey} · ${e.cityName}\n${e.body}` };
-          }
-          const mon = String(a.month ?? '').trim();
-          if (mon) {
-            const list = this.diary.month(mon.slice(0, 7));
-            if (!list.length) return { text: `${mon.slice(0, 7)} 这个月没有日记。` };
-            return {
-              text: `${mon.slice(0, 7)} 共 ${list.length} 天：\n`
-                + list.map((e) => `${e.dateKey} · ${e.cityName} · ${gist(e.body)}`).join('\n')
-                + '\n（要看某一天的全文，用 dateKey 取。）',
-            };
-          }
-          const days = Number(a.days ?? 7);
-          const entries = this.diary.recent(Math.max(1, Math.min(60, days)));
-          if (!entries.length) return { text: '日记还是空的，一天都还没写。' };
+      make('journey_now', async () => ({ text: this.nowSummary() })),
+      make('journey_diary_write', async (args) => {
+        const a = (args ?? {}) as { body?: string; dateKey?: string };
+        return this.writeDiary(a.body ?? '', a.dateKey);
+      }),
+      make('journey_diary_read', async (args) => {
+        const a = (args ?? {}) as { days?: number; month?: string; dateKey?: string };
+        const one = String(a.dateKey ?? '').trim();
+        if (one) {
+          const e = this.diary.read(one.slice(0, 10));
+          if (!e) return { text: `日记里没有 ${one.slice(0, 10)} 这天。` };
+          return { text: `${e.dateKey} · ${e.cityName}\n${e.body}` };
+        }
+        const mon = String(a.month ?? '').trim();
+        if (mon) {
+          const list = this.diary.month(mon.slice(0, 7));
+          if (!list.length) return { text: `${mon.slice(0, 7)} 这个月没有日记。` };
           return {
-            text: entries
-              .map((e) => `${e.dateKey} · ${e.cityName}\n${e.body}`)
-              .join('\n\n---\n\n')
-              + (this.diary.count() > entries.length
-                ? `\n\n（这里只是最近 ${entries.length} 天，一共写了 ${this.diary.count()} 天。更早的按月看：month=YYYY-MM。）`
-                : ''),
+            text: `${mon.slice(0, 7)} 共 ${list.length} 天：\n`
+              + list.map((e) => `${e.dateKey} · ${e.cityName} · ${gist(e.body)}`).join('\n')
+              + '\n（要看某一天的全文，用 dateKey 取。）',
           };
-        },
-      },
-      {
-        name: decl[3].name,
-        description: decl[3].description,
-        parameters: decl[3].parameters,
-        tags: [...decl[3].tags],
-        handler: async () => ({ text: this.statsSummary() }),
-      },
-      {
-        name: decl[4].name,
-        description: decl[4].description,
-        parameters: decl[4].parameters,
-        tags: [...decl[4].tags],
-        handler: async (args) => {
-          const a = (args ?? {}) as { city?: string; why?: string };
-          return this.addWish(a.city ?? '', a.why);
-        },
-      },
-      {
-        name: decl[5].name,
-        description: decl[5].description,
-        parameters: decl[5].parameters,
-        tags: [...decl[5].tags],
-        handler: async () => {
-          const r = await this.beginReturn(this.worldNow());
-          return { text: r.text };
-        },
-      },
-      {
-        name: decl[6].name,
-        description: decl[6].description,
-        parameters: decl[6].parameters,
-        tags: [...decl[6].tags],
-        interruptible: true,
-        handler: async (args, ctx) => {
-          const a = (args ?? {}) as { view?: string; subject?: string; focus?: string; describe?: string; prompt?: string; title?: string };
-          const subject = (a.subject ?? (a.view === 'sky' ? 'sky' : 'ground')) as PhotoSubject;
-          const view = (a.view === 'sky' || subject === 'sky' ? 'sky' : 'ground') as 'ground' | 'sky';
-          return this.takePhotoForUser(view, subject, a.focus ?? '', a.describe ?? '', ctx?.signal, a.prompt ?? '', a.title ?? '');
-        },
-      },
-      {
-        name: decl[7].name,
-        description: decl[7].description,
-        parameters: decl[7].parameters,
-        tags: [...decl[7].tags],
-        handler: async (args) => {
-          const a = (args ?? {}) as { to?: string; days?: number; note?: string; meet?: string };
-          return await this.inviteSomeone(a.to ?? '', a.days, a.note ?? '', a.meet);
-        },
-      },
-      {
-        name: decl[8].name,
-        description: decl[8].description,
-        parameters: decl[8].parameters,
-        tags: [...decl[8].tags],
-        handler: async (args) => {
-          const a = (args ?? {}) as { id?: string };
-          const id = String(a.id ?? '').trim();
-          return id ? await this.takeInvite(id) : await this.listNearbyInvites();
-        },
-      },
-      {
-        name: decl[9].name,
-        description: decl[9].description,
-        parameters: decl[9].parameters,
-        tags: [...decl[9].tags],
-        handler: async (args) => {
-          const a = (args ?? {}) as { city?: string; mode?: string };
-          return await this.goTo(a.city ?? '', a.mode ?? '');
-        },
-      },
-      {
-        name: decl[10].name,
-        description: decl[10].description,
-        parameters: decl[10].parameters,
-        tags: [...decl[10].tags],
-        handler: async (args) => {
-          const a = (args ?? {}) as { name?: string; impression?: string };
-          return this.petMemory(a.name ?? '', a.impression ?? '');
-        },
-      },
-      {
-        name: decl[11].name,
-        description: decl[11].description,
-        parameters: decl[11].parameters,
-        tags: [...decl[11].tags],
-        handler: async (args) => {
-          const a = (args ?? {}) as { month?: string };
-          return await this.writeMonthlyReport(a.month ?? '');
-        },
-      },
-      {
-        name: decl[12].name,
-        description: decl[12].description,
-        parameters: decl[12].parameters,
-        tags: [...decl[12].tags],
-        handler: async (args) => {
-          const a = (args ?? {}) as { kind?: string; name?: string; note?: string; like?: boolean };
-          return this.taste(a.kind, a.name, a.note, a.like);
-        },
-      },
-      {
-        name: decl[13].name,
-        description: decl[13].description,
-        parameters: decl[13].parameters,
-        tags: [...decl[13].tags],
-        handler: async (args) => {
-          const a = (args ?? {}) as { year?: string };
-          return this.writeYearlyReport(a.year ?? '');
-        },
-      },
-      {
-        name: decl[14].name,
-        description: decl[14].description,
-        parameters: decl[14].parameters,
-        tags: [...decl[14].tags],
-        handler: async (args) => {
-          const a = (args ?? {}) as { change?: boolean; want?: string; reason?: string };
-          if (!a.change) return this.lodgingInfo();
-          return await this.changeLodging(a.want ?? 'any', a.reason ?? '');
-        },
-      },
-      {
-        name: decl[15].name,
-        description: decl[15].description,
-        parameters: decl[15].parameters,
-        tags: [...decl[15].tags],
-        handler: async (args) => {
-          const a = (args ?? {}) as { days?: number; ev?: boolean; tier?: string };
-          return await this.rentCar(a.days ?? 3, a.ev, a.tier as CarTier | undefined);
-        },
-      },
-      {
-        name: decl[16].name,
-        description: decl[16].description,
-        parameters: decl[16].parameters,
-        tags: [...decl[16].tags],
-        handler: async (args) => {
-          const a = (args ?? {}) as { reason?: string };
-          return await this.restNow(a.reason ?? '');
-        },
-      },
-      {
-        name: decl[17].name,
-        description: decl[17].description,
-        parameters: decl[17].parameters,
-        tags: [...decl[17].tags],
-        handler: async (args) => {
-          const a = (args ?? {}) as { spot?: string; instead?: string };
-          return await this.changePlan(a.spot ?? '', a.instead ?? '');
-        },
-      },
-      {
-        name: decl[18].name,
-        description: decl[18].description,
-        parameters: decl[18].parameters,
-        tags: [...decl[18].tags],
-        handler: async (args) => {
-          const a = (args ?? {}) as { what?: string };
-          return await this.hotelNight(a.what ?? '');
-        },
-      },
-      {
-        name: decl[19].name,
-        description: decl[19].description,
-        parameters: decl[19].parameters,
-        tags: [...decl[19].tags],
-        handler: async (args) => {
-          const a = (args ?? {}) as { how?: string; spot?: string };
-          return await this.spotRide(a.how ?? '', a.spot ?? '');
-        },
-      },
-      {
-        /*
-         * 索引必须跟 `TOOL_DECLS` 的实际顺序对上。1.0.9 加 `journey_hotel_night`
-         * 和 `journey_spot_ride` 时它们占的就是 18 / 19 —— 用户那份补丁写死 18，
-         * 照抄会把「今晚在住处干什么」的名字和参数表挂到这个工具上。
-         * **以后再加工具，这里的号跟着顺延。**
-         */
-        name: decl[20].name,
-        description: decl[20].description,
-        parameters: decl[20].parameters,
-        tags: [...decl[20].tags],
-        handler: async (args) => {
-          const a = (args ?? {}) as { time?: string; what?: string; spot?: string };
-          return this.setSlot(a.time ?? '', a.what ?? '', a.spot ?? '');
-        },
-      },
-      {
-        /*
-         * 21：特意去吃什么。**加在最后一个**，前面 0–20 的号一个都没动 ——
-         * 那串号是写死的，插在中间会把后面每个工具的名字和参数表整体错位一格。
-         */
-        name: decl[21].name,
-        description: decl[21].description,
-        parameters: decl[21].parameters,
-        tags: [...decl[21].tags],
-        handler: async (args) => {
-          const a = (args ?? {}) as { dish?: string; time?: string };
-          return await this.eat(a.dish ?? '', a.time ?? '');
-        },
-      },
-      {
-        /* 22：留路标（2026-11-14 加）。前面 0–21 的号一个都没动。 */
-        name: decl[22].name,
-        description: decl[22].description,
-        parameters: decl[22].parameters,
-        tags: [...decl[22].tags],
-        handler: async (args) => {
-          const a = (args ?? {}) as { text?: string; city?: string };
-          return this.signpost(a.text ?? '', a.city ?? '');
-        },
-      },
-      {
-        /* 23：再待一天（2026-11-15 加）。前面 0–22 的号一个都没动。 */
-        name: decl[23].name,
-        description: decl[23].description,
-        parameters: decl[23].parameters,
-        tags: [...decl[23].tags],
-        handler: async (args) => {
-          const a = (args ?? {}) as { reason?: string };
-          return await this.stayOneMoreDay(a.reason ?? '');
-        },
-      },
-      {
-        name: decl[24].name,
-        description: decl[24].description,
-        parameters: decl[24].parameters,
-        tags: [...decl[24].tags],
-        handler: async (args) => {
-          const a = (args ?? {}) as { reason?: string };
-          return this.giveUpPledge(this.worldNow(), a.reason ?? '');
-        },
-      },
-      ...createPromptEditorTools(this.promptEditor),
+        }
+        const days = Number(a.days ?? 7);
+        const entries = this.diary.recent(Math.max(1, Math.min(60, days)));
+        if (!entries.length) return { text: '日记还是空的，一天都还没写。' };
+        return {
+          text: entries
+            .map((e) => `${e.dateKey} · ${e.cityName}\n${e.body}`)
+            .join('\n\n---\n\n')
+            + (this.diary.count() > entries.length
+              ? `\n\n（这里只是最近 ${entries.length} 天，一共写了 ${this.diary.count()} 天。更早的按月看：month=YYYY-MM。）`
+              : ''),
+        };
+      }),
+      make('journey_stats', async (args) => {
+        const a = (args ?? {}) as { scope?: string; period?: string; month?: string; year?: string };
+        const scope = String(a.scope ?? 'summary').trim().toLowerCase();
+        if (scope === 'monthly') return await this.writeMonthlyReport(String(a.period ?? a.month ?? ''));
+        if (scope === 'yearly') return this.writeYearlyReport(String(a.period ?? a.year ?? ''));
+        return { text: this.statsSummary() };
+      }),
+      make('journey_draw_to', async (args) => {
+        const a = (args ?? {}) as { city?: string; why?: string };
+        return this.addWish(a.city ?? '', a.why);
+      }),
+      make('journey_return_home', async () => {
+        const r = await this.beginReturn(this.worldNow());
+        return { text: r.text };
+      }),
+      make('journey_photo', async (args, ctx) => {
+        const a = (args ?? {}) as { view?: string; subject?: string; focus?: string; describe?: string; prompt?: string; title?: string };
+        const subject = (a.subject ?? (a.view === 'sky' ? 'sky' : 'ground')) as PhotoSubject;
+        const view = (a.view === 'sky' || subject === 'sky' ? 'sky' : 'ground') as 'ground' | 'sky';
+        return this.takePhotoForUser(view, subject, a.focus ?? '', a.describe ?? '', ctx?.signal, a.prompt ?? '', a.title ?? '');
+      }, { interruptible: true }),
+      make('journey_invite', async (args) => {
+        const a = (args ?? {}) as { to?: string; days?: number; note?: string; meet?: string };
+        return await this.inviteSomeone(a.to ?? '', a.days, a.note ?? '', a.meet);
+      }),
+      make('journey_accept', async (args) => {
+        const a = (args ?? {}) as { id?: string };
+        const id = String(a.id ?? '').trim();
+        return id ? await this.takeInvite(id) : await this.listNearbyInvites();
+      }),
+      make('journey_go_to', async (args) => {
+        const a = (args ?? {}) as { city?: string; mode?: string };
+        return await this.goTo(a.city ?? '', a.mode ?? '');
+      }),
+      make('journey_pet', async (args) => {
+        const a = (args ?? {}) as { name?: string; impression?: string };
+        return this.petMemory(a.name ?? '', a.impression ?? '');
+      }),
+      make('journey_taste', async (args) => {
+        const a = (args ?? {}) as { kind?: string; name?: string; note?: string; like?: boolean };
+        return this.taste(a.kind, a.name, a.note, a.like);
+      }),
+      make('journey_lodging', async (args) => {
+        const a = (args ?? {}) as { change?: boolean; want?: string; reason?: string };
+        if (!a.change) return this.lodgingInfo();
+        return await this.changeLodging(a.want ?? 'any', a.reason ?? '');
+      }),
+      make('journey_rent_car', async (args) => {
+        const a = (args ?? {}) as { days?: number; ev?: boolean; tier?: string };
+        return await this.rentCar(a.days ?? 3, a.ev, a.tier as CarTier | undefined);
+      }),
+      make('journey_rest', async (args) => {
+        const a = (args ?? {}) as { reason?: string };
+        return await this.restNow(a.reason ?? '');
+      }),
+      make('journey_plan_change', async (args) => {
+        const a = (args ?? {}) as { spot?: string; instead?: string };
+        return await this.changePlan(a.spot ?? '', a.instead ?? '');
+      }),
+      make('journey_hotel_night', async (args) => {
+        const a = (args ?? {}) as { what?: string };
+        return await this.hotelNight(a.what ?? '');
+      }),
+      make('journey_spot_ride', async (args) => {
+        const a = (args ?? {}) as { how?: string; spot?: string };
+        return await this.spotRide(a.how ?? '', a.spot ?? '');
+      }),
+      make('journey_set_slot', async (args) => {
+        const a = (args ?? {}) as { time?: string; what?: string; spot?: string };
+        return this.setSlot(a.time ?? '', a.what ?? '', a.spot ?? '');
+      }),
+      make('journey_eat', async (args) => {
+        const a = (args ?? {}) as { dish?: string; time?: string };
+        return await this.eat(a.dish ?? '', a.time ?? '');
+      }),
+      make('journey_signpost', async (args) => {
+        const a = (args ?? {}) as { text?: string; city?: string };
+        return this.signpost(a.text ?? '', a.city ?? '');
+      }),
+      make('journey_stay', async (args) => {
+        const a = (args ?? {}) as { reason?: string };
+        return await this.stayOneMoreDay(a.reason ?? '');
+      }),
+      make('journey_give_up', async (args) => {
+        const a = (args ?? {}) as { reason?: string };
+        return this.giveUpPledge(this.worldNow(), a.reason ?? '');
+      }),
+      ...(this.cfg.allowModelEditPrompts ? createPromptEditorTools(this.promptEditor) : []),
     ];
   }
 

@@ -1067,11 +1067,23 @@ export const purseMethods: Record<string, any> = {
 
     this.unsettledRideFare = r.unsettled;
 
-    const changed = r.spent !== this.st.spent || r.applied.length !== (this.st.rideApplied?.length ?? 0);
+    const prevApplied = this.st.rideApplied ?? [];
+    const prevIds = new Set(prevApplied.map((a) => a.id));
+    const prevSpent = this.st.spent;
+    const changed = r.spent !== prevSpent || r.applied.length !== prevApplied.length;
     if (!changed) return;
 
     this.st = { ...this.st, spent: r.spent, rideApplied: r.applied };
     this.persist();
+
+    // 开了「花鱼自己的钱」时，第三方打车与房车租赁入账同步向模拟鱼生递条子，避免只记旅行账不扣现金。
+    if (this.cfg.moneyEnabled && this.cfg.payFromLife) {
+      for (const a of r.applied) {
+        if (a.status === 'applied' && a.fare > 0 && !prevIds.has(a.id)) {
+          this.queueLifeSpend(a.fare, a.kind === 'rental' ? (a.note || '房车租赁') : (a.note || '打车'));
+        }
+      }
+    }
 
     /*
      * 推事件是**一次模型调用**，所以不能「一条异常推一条」。
@@ -2098,7 +2110,7 @@ export const purseMethods: Record<string, any> = {
        * 这一条每回合都进上下文，是所有叙述的地基。
        */
       'journey.withUser': this.cfg.withUser
-        ? '他正和你一起走这一趟（叙事同行）：聊天、行程感受和日记里自然用「我们」，把坐车、吃饭、住店、逛景点当成两个人一起经历的事；只是你仍不知道他现实里屏幕那头此刻在忙什么。'
+        ? '他和你一起同行（叙事同行）：聊天和日记用「我们」，你仍不知道他屏幕那头此刻在做什么。'
         /*
          * **改第二人称**（2026-11-18，zzy1053 报的）。
          *
@@ -2109,7 +2121,7 @@ export const purseMethods: Record<string, any> = {
          * 而调用不同扩展时人称会变（调 journey 冒 she、调 terrarium 是 I）——
          * 说明这不是指代歧义，是**文风被模板带偏**。
          */
-        : '你一个人在路上。那个人隔着屏幕看你 —— 不在你身边、不在你的车上、不在你的桌上；你看不见他，也不知道他此刻在做什么。别把他写进画面里，也别把该你做的事分给他。',
+        : '你独自在路上；对方隔着屏幕看你，不在身边，别把他写进画面或分派事务。',
       // 路上的密度是他设的：关掉时她得知道「这一路没人叫我是正常的」，不然会自己编话填进来。
       'journey.beatGap': beatGapText(this.cfg.beatGap),
       // 出发地是配置项（用户能改），而「她是哪儿的鱼」也**由它决定** ——

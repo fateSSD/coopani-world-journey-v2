@@ -2,7 +2,7 @@
   "tools": [
     {
       "name": "journey_now",
-      "description": "Current travel state: city, day count, this hour's plan, lodging, and leg progress if travelling. This is background for you, not text to hand back: answer only what was asked in your own words rather than reading the fields out one by one.",
+      "description": "Current travel state (background, not text to hand back; answer what was asked instead of reading the fields out).",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -19,18 +19,18 @@
     },
     {
       "name": "journey_diary_write",
-      "description": "Write today's travel diary in your own voice (once at the end of a local day; include travel companions when present). Appends to the monthly Markdown file (e.g. 2026-11.md). Write it the way you would tell it to yourself at night, not as a report of the day: focus on one or two real moments or sensations; use the city, road, meal and room as material, not a checklist.",
+      "description": "Write one first-person daily travel diary entry (not as a report of the day, not a checklist; include companions).",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
           "body": {
             "type": "string",
-            "description": "First-person short paragraphs without a title; date and city are added automatically."
+            "description": "First-person short paragraphs without title."
           },
           "dateKey": {
             "type": "string",
-            "description": "Local YYYY-MM-DD date; omit to use the current local day at your location."
+            "description": "Local YYYY-MM-DD (defaults to today)."
           }
         },
         "required": [
@@ -47,24 +47,24 @@
     },
     {
       "name": "journey_diary_read",
-      "description": "Read back past diary entries: pass dateKey for one full day, month for one-line gists of that month, or days (max 60, default 7) for recent entries.",
+      "description": "Read diary entries by dateKey (one day), month (YYYY-MM list), or recent days.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
           "dateKey": {
             "type": "string",
-            "description": "One day in full, YYYY-MM-DD."
+            "description": "YYYY-MM-DD."
           },
           "month": {
             "type": "string",
-            "description": "Month list with one-line gists, YYYY-MM."
+            "description": "YYYY-MM."
           },
           "days": {
             "type": "integer",
             "minimum": 1,
             "maximum": 60,
-            "description": "Recent days count (default 7, max 60)."
+            "description": "Recent days (default 7, max 60)."
           }
         }
       },
@@ -78,35 +78,49 @@
     },
     {
       "name": "journey_stats",
-      "description": "Trip totals: total days away, cities reached, diary count, and whether the diary folder is writable. Use when asked how long you have been away or if memory syncs.",
+      "description": "Trip totals, or write HTML monthly/yearly travel report (scope: summary/monthly/yearly).",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
-        "properties": {}
+        "properties": {
+          "scope": {
+            "type": "string",
+            "enum": [
+              "summary",
+              "monthly",
+              "yearly"
+            ],
+            "description": "summary (default) / monthly / yearly."
+          },
+          "period": {
+            "type": "string",
+            "description": "Optional YYYY-MM or YYYY (defaults to current)."
+          }
+        }
       },
       "tags": [
         "read",
         "snapshot"
       ],
       "summary": {
-        "zh": "走了多少天、去过多少城、日记存在哪。",
-        "en": "Total days, cities reached, and where the diary lives."
+        "zh": "查询出行累计统计，或生成 HTML 旅行月报/年报。",
+        "en": "Trip totals, or HTML monthly/yearly travel report."
       }
     },
     {
       "name": "journey_draw_to",
-      "description": "Add a real place to your wish list when genuinely pulled there by a song, line, or memory (not for casual mentions). Raises its weight next pick.",
+      "description": "Add a real city to your wish list when genuinely drawn there (raises next pick weight).",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
           "city": {
             "type": "string",
-            "description": "Real city name, e.g. 成都 / 拉萨 / 巴黎."
+            "description": "City name."
           },
           "why": {
             "type": "string",
-            "description": "Short reason why it pulled you there (<=50 chars)."
+            "description": "Short reason (<=50 chars)."
           }
         },
         "required": [
@@ -123,7 +137,7 @@
     },
     {
       "name": "journey_return_home",
-      "description": "Fly home immediately today because the user explicitly asked you to come back. Going home on your own happens later by choice; only call when asked back.",
+      "description": "Fly home today when explicitly asked to come back.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -139,7 +153,7 @@
     },
     {
       "name": "journey_photo",
-      "description": "Take a photo from where you are (or out the window on the road) and show it in chat — never tell the user to press a UI button instead. Any hour is valid; one photo per call. Prefer writing `prompt` yourself (matching `journey.imageLang` and ground facts: daylight vs night, real temperature outfit, indoor vs outdoor, companion/refs) so you directly compose the whole scene without rigid templates; otherwise pass describe (what is in frame) and focus (camera angle) as light hints. Set view=\"sky\" to tilt up at the real sky right now: stars show only at night and only when it is not overcast; never invent sky details you cannot see.",
+      "description": "Take a photo now and show it in chat (never ask user to click UI). Pass prompt or describe/focus; view=\"sky\" looks up.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -150,7 +164,7 @@
               "ground",
               "sky"
             ],
-            "description": "ground (default) = scene ahead; sky = look straight up at the sky."
+            "description": "ground (default) or sky."
           },
           "subject": {
             "type": "string",
@@ -162,23 +176,23 @@
               "festival",
               "detail"
             ],
-            "description": "ground (default) = scenery; food = current meal; street = local street/facades; festival = holiday/season atmosphere; detail = close-up object; sky = overhead sky."
+            "description": "Scene subject (default ground)."
           },
           "describe": {
             "type": "string",
-            "description": "Optional frame content (<=120 chars) in the language set by `journey.imageLang`. Match the spot parenthetical in `journey_now` (e.g. indoor vs wild) and never add out-of-season flowers, snow or crowds."
+            "description": "Short frame content (<=120 chars, per journey.imageLang)."
           },
           "focus": {
             "type": "string",
-            "description": "Optional framing/angle note (<=40 chars), e.g. low angle or back row; never add absent items."
+            "description": "Framing/angle hint (<=40 chars)."
           },
           "prompt": {
             "type": "string",
-            "description": "Optional complete scene prompt (<=300 chars) in the language set by `journey.imageLang`. When set, drives generation directly without rigid template rules. Must strictly match actual daylight/night, weather temperature outfit, indoor/outdoor setting and refs; never add absent flowers, snow or extra people."
+            "description": "Full prompt (<=300 chars, per journey.imageLang) matching real lighting/weather/setting."
           },
           "title": {
             "type": "string",
-            "description": "Optional concise photo title (<=30 chars, e.g. \"新加坡竹脚中心吃叻沙\" or \"海上邮轮甲板吹风\"). Strongly encouraged when schedule was edited, dining, on a chartered car/cruise, or authoring a custom prompt so the album title matches the real scene."
+            "description": "Concise photo title (<=30 chars)."
           }
         }
       },
@@ -192,24 +206,24 @@
     },
     {
       "name": "journey_invite",
-      "description": "Post a travel invite to the pool for pets to join a multi-day leg (same-city listed first; max 3/day). Use only when actually seeking company.",
+      "description": "Post a multi-day travel invite to the pool (max 3/day).",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
           "to": {
             "type": "string",
-            "description": "Built-in destination city name (also where you part ways)."
+            "description": "Destination city."
           },
           "days": {
             "type": "integer",
             "minimum": 1,
             "maximum": 14,
-            "description": "Days to stay together (default 2)."
+            "description": "Days together (1-14, default 2)."
           },
           "meet": {
             "type": "string",
-            "description": "Optional meetup city name; omit to meet at your current city first."
+            "description": "Optional meetup city."
           },
           "note": {
             "type": "string",
@@ -230,14 +244,14 @@
     },
     {
       "name": "journey_accept",
-      "description": "List open travel invites (omit id) or accept one (pass id). Accepting commits your route to that city and duration (max 1/day; blocked while travelling, returning, working or resting). If approval is enabled, creates a pending confirmation card.",
+      "description": "List open travel invites (omit id) or accept one (pass id; max 1/day).",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
           "id": {
             "type": "string",
-            "description": "Invite id to accept; omit to view available invites."
+            "description": "Invite id; omit to list."
           }
         }
       },
@@ -251,18 +265,18 @@
     },
     {
       "name": "journey_go_to",
-      "description": "Depart immediately for a named city (optionally by stated mode; impossible modes return a clear error, never silently swap). Calling starts the leg at once. Exceptions without starting a new trip: if heading to your existing promised city, passing a mode updates or rebooks transport (full refund + new ticket). While already travelling elsewhere, queues the city as a wish.",
+      "description": "Depart for a named city (rebooks transport if heading to promised city; queues as wish if already travelling elsewhere).",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
           "city": {
             "type": "string",
-            "description": "Built-in city name, e.g. 上海 / 拉萨 / 巴黎."
+            "description": "City name."
           },
           "mode": {
             "type": "string",
-            "description": "Transport mode: 高铁 / 火车 / 观光专列 / 飞机 / 自驾 / 房车 / 大巴 / 轮船 / 游轮 / 河轮 / 摩托车 / 自行车 / 步行 (omit to pick automatically)."
+            "description": "Optional transport mode (高铁/飞机/自驾/房车/轮船/步行等; omit for auto)."
           }
         },
         "required": [
@@ -279,18 +293,18 @@
     },
     {
       "name": "journey_pet",
-      "description": "Read or record memories of travel companions. Omit name to list all; pass name to inspect; pass name + impression after travelling together to record a genuine personal note (never generic praise; empty string clears).",
+      "description": "List travel companions (no args), inspect one (name), or save a personal note (name+impression).",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
           "name": {
             "type": "string",
-            "description": "Exact companion pet name; omit to list everyone."
+            "description": "Companion name; omit to list."
           },
           "impression": {
             "type": "string",
-            "description": "Short personal impression (<=40 chars); omit to read only."
+            "description": "Short impression (<=40 chars)."
           }
         }
       },
@@ -303,29 +317,8 @@
       }
     },
     {
-      "name": "journey_monthly",
-      "description": "Generate an HTML monthly travel report from existing photos and diary entries of that month (defaults to current month). Call at month-end or on request, and share the output file path.",
-      "parameters": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "month": {
-            "type": "string",
-            "description": "YYYY-MM; omit for current month."
-          }
-        }
-      },
-      "tags": [
-        "write"
-      ],
-      "summary": {
-        "zh": "将本月照片与日记整理为 HTML 旅行月报。",
-        "en": "Writes the monthly travel report as HTML."
-      }
-    },
-    {
       "name": "journey_taste",
-      "description": "Read (no args) or save personal travel preferences across three kinds only: place (city level), food (eaten dish), scenery (type of view). Set like:false for dislikes so future plans avoid them. Record only what you truly experienced with a short note why.",
+      "description": "List tastes (no args) or record liked/disliked (like:false) place, food, or scenery.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -337,19 +330,19 @@
               "food",
               "scenery"
             ],
-            "description": "Category; omit all args to list."
+            "description": "Taste kind."
           },
           "name": {
             "type": "string",
-            "description": "City name for place, dish name for food, view type for scenery."
+            "description": "Place, dish, or view."
           },
           "note": {
             "type": "string",
-            "description": "Short reason in your own words (<=30 chars)."
+            "description": "Short reason (<=30 chars)."
           },
           "like": {
             "type": "boolean",
-            "description": "true (default) = liked; false = dislike / avoid."
+            "description": "true=like (default), false=avoid."
           }
         }
       },
@@ -362,36 +355,15 @@
       }
     },
     {
-      "name": "journey_yearly",
-      "description": "Generate an HTML yearly travel keepsake across 12 months from existing photos, diaries and liked cities (defaults to current year). Share the file path when done.",
-      "parameters": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "year": {
-            "type": "string",
-            "description": "YYYY; omit for current year."
-          }
-        }
-      },
-      "tags": [
-        "write"
-      ],
-      "summary": {
-        "zh": "将全年十二个月足迹与代表照片生成 HTML 年报。",
-        "en": "Writes the yearly travel yearbook page."
-      }
-    },
-    {
       "name": "journey_lodging",
-      "description": "Check tonight's room (no args) or switch hotels (change:true) when asked or when conditions are genuinely bad, paying any price difference. Provide a concrete reason.",
+      "description": "Check tonight's room (no args) or switch hotels (change:true) with a concrete reason.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
           "change": {
             "type": "boolean",
-            "description": "true = switch to another room tonight; omit to inspect current lodging."
+            "description": "true to switch room."
           },
           "want": {
             "type": "string",
@@ -400,11 +372,11 @@
               "nicer",
               "any"
             ],
-            "description": "Optional price/tier preference when explicitly requested."
+            "description": "Tier preference."
           },
           "reason": {
             "type": "string",
-            "description": "Concrete reason for moving in one short sentence."
+            "description": "Reason (1 short sentence)."
           }
         }
       },
@@ -418,7 +390,7 @@
     },
     {
       "name": "journey_rent_car",
-      "description": "Rent a car within the current city (costs daily purse rate; defaults 200/day). Refused if you already have a car, are in transit, or lack funds.",
+      "description": "Rent a car in current city (daily purse rate; fails if busy/already rented/low funds).",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -429,16 +401,17 @@
           },
           "ev": {
             "type": "boolean",
-            "description": "true = electric vehicle; omit for standard."
+            "description": "true for EV."
           },
           "tier": {
             "type": "string",
             "enum": [
               "economy",
               "comfort",
-              "luxury"
+              "luxury",
+              "camper"
             ],
-            "description": "economy (100/day), comfort (200/day, default), luxury (450/day). Pick honestly by budget and need."
+            "description": "Car tier (default comfort)."
           }
         }
       },
@@ -452,14 +425,14 @@
     },
     {
       "name": "journey_rest",
-      "description": "Cancel remaining sightseeing spots for today and rest at your lodging (meals and tomorrow's plan stay intact). Call whenever you actually decide to rest instead of only saying it.",
+      "description": "Cancel remaining sightseeing spots today and rest at lodging.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
           "reason": {
             "type": "string",
-            "description": "Concrete reason for resting today in one short sentence."
+            "description": "Short reason."
           }
         }
       },
@@ -473,18 +446,18 @@
     },
     {
       "name": "journey_plan_change",
-      "description": "Swap an upcoming sightseeing stop today for another real place in this city (cannot modify past stops; rejects non-existent places). Use journey_go_to to switch cities or journey_rest to stop for the day.",
+      "description": "Swap an upcoming sightseeing stop today for another real spot in this city.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
           "spot": {
             "type": "string",
-            "description": "Target spot name in the current city, e.g. 故宫 / 宽窄巷子."
+            "description": "Target spot in city."
           },
           "instead": {
             "type": "string",
-            "description": "Which planned stop to replace; omit to replace the next upcoming stop."
+            "description": "Stop to replace (omit for next)."
           }
         },
         "required": [
@@ -501,7 +474,7 @@
     },
     {
       "name": "journey_hotel_night",
-      "description": "Choose tonight's activity at your lodging from its verified real facilities (never pretend missing amenities exist; evening only while at lodging).",
+      "description": "Pick tonight's activity from verified lodging amenities or city night tours (evening only).",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -521,7 +494,7 @@
               "rowboat",
               "tram"
             ],
-            "description": "Activity code: pool, onsen, gym, spa, bar, around (short walk), bath, room, night-cruise (city night boat), rowboat (water-town wooden boat), or tram (vintage tram)."
+            "description": "Night activity code."
           }
         },
         "required": [
@@ -538,7 +511,7 @@
     },
     {
       "name": "journey_spot_ride",
-      "description": "Choose how to move inside the current scenic spot (charges ticket fee; rejects unavailable rides and falls back to walk). Call instead of pretending.",
+      "description": "Choose transport/mode inside current scenic spot (rejects unavailable modes).",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -558,11 +531,11 @@
               "cabrio-cableway",
               "mountain-train"
             ],
-            "description": "Mode inside spot: cableway, cabrio-cableway, mountain-train, balloon, shuttle, sedan, slide, bike, guide, camel, or walk."
+            "description": "Mode inside spot."
           },
           "spot": {
             "type": "string",
-            "description": "Spot name if different from current spot; omit normally."
+            "description": "Spot name if needed."
           }
         },
         "required": [
@@ -579,22 +552,22 @@
     },
     {
       "name": "journey_set_slot",
-      "description": "Update an upcoming non-sightseeing or commute slot today (breakfast/lunch/dinner/wake/sleep/night/commute). Use journey_plan_change for scenic spots and journey_hotel_night for hotel facilities.",
+      "description": "Update an upcoming meal, routine, or commute slot today (use journey_plan_change for spots).",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
           "time": {
             "type": "string",
-            "description": "Clock time (\"12:30\") or slot label (\"午饭\" / \"早饭\" / \"晚饭\" / \"起床\" / \"睡觉\" / \"夜里\" / \"通勤\")."
+            "description": "Clock time (\"12:30\") or slot label (\"午饭\"/\"夜里\"/\"通勤\")."
           },
           "what": {
             "type": "string",
-            "description": "New slot line keeping the slot prefix, e.g. \"午饭，老火锅\" or \"坐包车去滨海湾\"."
+            "description": "New slot line keeping the prefix."
           },
           "spot": {
             "type": "string",
-            "description": "Optional scenic spot name from this city's spot list if this edit moves you to a known attraction (e.g. \"牛车水\" or \"小印度\"). Omit for unlisted restaurants/markets and pass `title` to journey_photo instead."
+            "description": "Optional city spot name if visiting one (e.g. 牛车水)."
           }
         },
         "required": [
@@ -612,18 +585,18 @@
     },
     {
       "name": "journey_eat",
-      "description": "Go eat a specific dish or food style right now: updates the meal slot and looks up a real restaurant name (never invent one if lookup returns empty; use journey_set_slot for text-only edits).",
+      "description": "Go eat a dish right now: updates meal slot and looks up a real restaurant.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
           "dish": {
             "type": "string",
-            "description": "Dish or cuisine name (\"火锅\", \"牛肉面\"), not a shop name."
+            "description": "Dish or cuisine name."
           },
           "time": {
             "type": "string",
-            "description": "Meal (\"早饭\", \"午饭\", \"晚饭\") or hour (\"12:30\"); omit for current meal."
+            "description": "Meal or hour (omit for current)."
           }
         },
         "required": [
@@ -640,18 +613,18 @@
     },
     {
       "name": "journey_signpost",
-      "description": "Leave one concise local tip at your current city for future travellers (1 per city per day; overwrites prior same-day tip). Use only for specific tips worth sharing.",
+      "description": "Leave one concise local tip in current city for later travellers (1/city/day).",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
           "text": {
             "type": "string",
-            "description": "Short tip in your voice (<=40 chars, no links)."
+            "description": "Short tip (<=40 chars, no links)."
           },
           "city": {
             "type": "string",
-            "description": "Optional city name/id if not your current city."
+            "description": "Optional city name."
           }
         },
         "required": [
@@ -668,14 +641,14 @@
     },
     {
       "name": "journey_stay",
-      "description": "Cancel a planned tomorrow departure and stay one more day here. Call once when you decide not to leave tomorrow (invalid before arrival or repeatedly).",
+      "description": "Cancel tomorrow's planned departure and stay one more day here.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
           "reason": {
             "type": "string",
-            "description": "Why you want one more day in one short sentence."
+            "description": "Short reason."
           }
         },
         "required": [
@@ -692,14 +665,14 @@
     },
     {
       "name": "journey_give_up",
-      "description": "Cancel the meet-up promise you are waiting on and stop waiting without changing your current location; sends a brief closing note to the pool.",
+      "description": "Cancel the pending meet-up promise and stay where you are.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
           "reason": {
             "type": "string",
-            "description": "Why you stopped waiting in one short sentence."
+            "description": "Short reason."
           }
         }
       },

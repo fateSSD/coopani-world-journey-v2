@@ -1,5 +1,26 @@
 # 更新日志
 
+## 2.15.7 — 2026-12-04（第一轮零损 Token 瘦身 & 对接「鱼鱼出行」房车租赁文件桥 v2、单源记账联动与独立日记渲染）
+
+- **第一轮零损 Token 瘦身（默认常驻基线 `9,093 → 3,482 tok`，降幅 `61.71%`）**：
+  - 新增静态配置项 `allowModelEditPrompts`（默认 `false`）：默认不向模型注册全部 11 个低频提示词/方案管理类工具（`journey_prompt_*`），前端「提示词模块」与提示词配置面板读写完全不受影响；开启该开关并重载后恢复注册（`src/config.ts`、`src/world.ts`）。
+  - 将 `journey_monthly`、`journey_yearly` 与 `journey_stats` 三个低频统计工具合并为统一入口 `journey_stats({ scope?: "summary" | "monthly" | "yearly", period?: string })`（默认注册工具数 `36 → 23`）。
+  - 全面压实 23 个核心工具的 Schema 描述（`src/describe.ts`、`describe.json`），精简 `ENV_PROMPT.md`（移除重复的工具速查段与冗余拍照规则）并精简 `src/pet-vocab.ts` 与 `envPromptVars()` 重复字段。
+  - 新增 `test/token-budget.test.mjs`，守护默认工具数、Token 上限及 `allowModelEditPrompts` 开关正反态与面板解耦。
+- **新增「鱼鱼出行」房车租赁跨扩展文件桥（`src/rv-bridge.ts`、`docs/RV_RENTAL_BRIDGE.md`）**：
+  - 支持 `<dataDir>/rv-rental/{ready.json,requests/,responses/}` 原子文件桥与 `quote → book → return` 全状态机；
+  - 前置探测 `rv-rental/ready.json` 真实时钟心跳，未装鱼鱼出行或未就绪时零延迟回退内置租车；
+  - 严格分离真实时钟（超时与 `requestExpiresAt` 防双扣竞态）与世界时钟（`pickupAt / returnAt / returnedAt`），适配 4x/24x/240x 倍速；
+  - `book` 采用单一幂等 ID + `requestExpiresAt`（7.5s）+ 宽限期（0.5s）封死 7.9s 双扣竞态，超时记日志并平滑回退内置租车。
+- **接入配置项、当地租房车档位与跨城发车/还车全链路（`src/config.ts`、`src/state.ts`、`src/plan/dayplan.ts`、`src/world-plan.ts`、`src/world.ts`、`src/describe.ts`、`describe.json`）**：
+  - 新增热配置 `worlds.journey.rvRentalSource`（`fish-ride` / `builtin`，默认 `fish-ride`）；
+  - `journey_rent_car` 新增 `camper`（房车）档位；跨城房车自驾与当地租房车成交后跳过内置租车费及跨城 `1.5x` 房车溢价，由鱼鱼出行单源入账；
+  - 租期到期、换乘非自驾离开/抵达或回家收尾时自动发送带 `rentalId` 与 `returnCityId` 的 `return` 请求并清空 `st.car`。
+- **升级车费桥白名单、模拟鱼生同步扣款与日记渲染（`src/bridge.ts`、`src/world-purse.ts`）**：
+  - `validateRide()` 放行 `kind: "rental"`；
+  - `rideParagraph()` 将租赁账单单独渲染为 `**特殊事件**：...`，不再混入「今天叫了 N 次车」且重写幂等只出现一次；
+  - `settleRides()` 结算新增入账时，若开启「花鱼自己的钱（`payFromLife`）」同步向 `life-spend/` 递条子扣款。
+
 ## 2.15.6 — 2026-12-04（城内通勤分钟级耗时与实时进度条、旅行日记热开关与 Gemini 原生出图协议）
 
 - **修复城内通勤「瞬移」并补齐实时通勤进度条（`src/plan/dayplan.ts`、`src/ui.ts`、`src/bridge.ts`、`src/world.ts`、`dist/webui.js`）**：

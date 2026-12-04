@@ -76,7 +76,7 @@ export const PENDING_STALE_MS = 30 * 86_400_000;
 /** 目录里堆了多少个就开始告警（不自动清 —— 不是我们的文件）。 */
 export const PENDING_WARN_FILES = 500;
 
-export type RideKind = 'normal' | 'rare' | 'special';
+export type RideKind = 'normal' | 'rare' | 'special' | 'rental';
 
 /** 白名单后的七个字段。多的一律不认。 */
 export interface RideRecord {
@@ -105,6 +105,8 @@ export interface RideApplied {
   readonly reason?: string;
   /** `at` 跑到未来 5 分钟以外，被当前世界时刻覆盖过。 */
   readonly atClamped?: boolean;
+  /** `rental` 表示房车等租赁账单，日记独立渲染不混入「叫了 N 次车」。 */
+  readonly kind?: RideKind;
   /** 通过校验的记录才有；被拒的留着也没人能引用。 */
   readonly note?: string;
 }
@@ -133,7 +135,7 @@ const REASON_TEXT: Record<string, string> = {
   stale: '在目录里放了太久',
   city: 'cityId 不存在',
   fare: 'fare 超出合理区间',
-  kind: 'kind 不是 normal/rare/special',
+  kind: 'kind 不是 normal/rare/special/rental',
 };
 
 /** 给人看的拒收原因。 */
@@ -226,7 +228,9 @@ export function validateRide(pf: PendingFile, ctx: ValidateContext): ValidateRes
   if (!Number.isInteger(fare) || fare <= 0 || fare > FARE_MAX) return { ok: false, reason: 'fare' };
 
   const kind = o.kind;
-  if (kind !== 'normal' && kind !== 'rare' && kind !== 'special') return { ok: false, reason: 'kind' };
+  if (kind !== 'normal' && kind !== 'rare' && kind !== 'special' && kind !== 'rental') {
+    return { ok: false, reason: 'kind' };
+  }
 
   /*
    * `at` 跑到未来：用**当前世界时刻**盖掉。
@@ -340,6 +344,7 @@ export function settle(input: SettleInput): SettleResult {
       fare: rec.fare,
       dateKey,
       status: 'applied',
+      ...(rec.kind === 'rental' ? { kind: 'rental' as const } : {}),
       ...(atClamped ? { atClamped: true } : {}),
       ...(rec.note ? { note: rec.note } : {}),
     });
@@ -529,20 +534,35 @@ export function rideParagraph(applied: readonly RideApplied[], dateKey: string):
   const rows = applied.filter((a) => a.status === 'applied' && a.dateKey === dateKey && a.note);
   if (!rows.length) return '';
 
-  /*
-   * 车费另起一句，不套在括号里。
-   *
-   * 第一版写成「龙门石窟，9.7 公里。（54 块）」—— 两对括号挨着，读起来像
-   * 排版坏了；而且对方的 `note` 大多自带句号，硬接上去还会出现「。）。
-   */
-  const part = (a: RideApplied): string => {
-    const n = (a.note ?? '').trim();
+  const rentals = rows.filter((a) => a.kind === 'rental');
+  const rides = rows.filter((a) => a.kind !== 'rental');
+  const chunks: string[] = [];
+
+  for (const r of rentals) {
+    const n = (r.note ?? '').trim();
     const tail = /[。．.！!？?]$/u.test(n) ? n : `${n}。`;
-    return `${tail}车费 ${a.fare} 块。`;
-  };
-  const head = rows.slice(0, 3).map(part).join('');
-  const more = rows.length > 3 ? `还有 ${rows.length - 3} 次没说。` : '';
-  return `\n\n（今天叫了 ${rows.length} 次车：${head}${more}）`;
+    const line = n.includes(String(r.fare)) ? tail : `${tail}租金 ${r.fare} 元。`;
+    chunks.push(`\n\n**特殊事件**：${line}`);
+  }
+
+  if (rides.length) {
+    /*
+     * 车费另起一句，不套在括号里。
+     *
+     * 第一版写成「龙门石窟，9.7 公里。（54 块）」—— 两对括号挨着，读起来像
+     * 排版坏了；而且对方的 `note` 大多自带句号，硬接上去还会出现「。）。
+     */
+    const part = (a: RideApplied): string => {
+      const n = (a.note ?? '').trim();
+      const tail = /[。．.！!？?]$/u.test(n) ? n : `${n}。`;
+      return `${tail}车费 ${a.fare} 块。`;
+    };
+    const head = rides.slice(0, 3).map(part).join('');
+    const more = rides.length > 3 ? `还有 ${rides.length - 3} 次没说。` : '';
+    chunks.push(`\n\n（今天叫了 ${rides.length} 次车：${head}${more}）`);
+  }
+
+  return chunks.join('');
 }
 
 /** 首页卡。只留要画的那几个，别把对方整个文件原样透给前端。 */

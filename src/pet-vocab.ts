@@ -52,11 +52,8 @@ const BY_OCCASION: readonly { readonly when: string; readonly want: string }[] =
  * 她永远学不会。给个「会被记下来」的说法，至少让她愿意试。
  */
 export function actionsPrompt(): string {
-  const lines = BY_OCCASION.map((o) => `${o.when} ${o.want}`);
   return [
-    '动作写在方括号里，跟表情并列：`【平静, 坐下】`。只写表情等于没动。',
-    '**名字只用你手上那份词表里真有的**（见「当前形象的词表」）。写表外的会被静默丢掉 —— 人站着不动，还不报错。用中文名，别写英文 id。',
-    `场合对动作：${lines.join('；')}。`,
-    '**词表里没有的动作也可以写。** 会被忽略，但会被记下来 —— 攒到一定次数，就有人把它做出来。',
+    '动作写在方括号内（如 `【平静, 坐下】`），仅写表情等于没动。',
+    '中文名须来自「当前形象的词表」（勿写英文 id）；表外动作也可以写，会被记下。',
   ].join('\n');
 }

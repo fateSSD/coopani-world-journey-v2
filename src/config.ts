@@ -126,6 +126,12 @@ export interface JourneyConfigSection extends WorldSection {
   bridgeDiary: boolean;
   bridgeLive: boolean;
   /**
+   * 房车租赁来源（2026-12-04，对接「鱼鱼出行」v2 契约）。
+   * 默认 `fish-ride`：检测到 `rv-rental/ready.json` 在线时由鱼鱼出行报价、下单、单源记账，
+   * 未装或未就绪时零延迟回退内置；设为 `builtin` 则强制只走内置房车逻辑。
+   */
+  rvRentalSource: 'fish-ride' | 'builtin';
+  /**
    * 她有驾照吗。
    *
    * 2026-11-06 Mr.Q 问「驾照怎么获得」。答案是不获得 —— **默认她有**。
@@ -388,6 +394,8 @@ export interface JourneyConfigSection extends WorldSection {
   promptAutoSwitch: boolean;
   /** 生图提示词历史备份保留条数（5–200）。 */
   promptMaxSnapshots: number;
+  /** 允许模型通过工具直接修改生图提示词与多模型方案（默认关闭以省 Token，面板编辑器始终可用）。 */
+  allowModelEditPrompts: boolean;
 }
 
 export const JOURNEY_DEFAULTS = (): JourneyConfigSection => ({
@@ -426,6 +434,7 @@ export const JOURNEY_DEFAULTS = (): JourneyConfigSection => ({
   bridgeSpend: true,
   bridgeDiary: true,
   bridgeLive: true,
+  rvRentalSource: 'fish-ride',
   hasLicense: true,
   photoDir: '',
   comfyNegative: '',
@@ -476,6 +485,7 @@ export const JOURNEY_DEFAULTS = (): JourneyConfigSection => ({
   feedbackEmail: '623263325@qq.com',
   promptAutoSwitch: true,
   promptMaxSnapshots: 30,
+  allowModelEditPrompts: false,
 });
 
 /**
@@ -616,6 +626,14 @@ export function journeyConfigGroups(): ConfigGroup[] {
             title: '首页显示「正在打车」',
             description: '她上了车，首页顶上多一张进度卡；车到了自己消失。',
           },
+          'worlds.journey.rvRentalSource': {
+            type: 'string',
+            title: '房车租赁来源',
+            enum: ['fish-ride', 'builtin'],
+            default: 'fish-ride',
+            'x-hot': true,
+            description: '鱼鱼出行（fish-ride，默认）：检测到鱼鱼出行房车服务在线时由其报价下单并单源记账，不重复扣费；未装或超时自动回退内置。选 builtin 则强制使用环游世界内置租车。',
+          },
           'worlds.journey.hubUrl': {
             type: 'string',
             title: 'Hub 总服地址（二期联机 · 推荐）',
@@ -735,6 +753,12 @@ export function journeyConfigGroups(): ConfigGroup[] {
             maximum: 200,
             default: 30,
             'x-hot': true,
+          },
+          'worlds.journey.allowModelEditPrompts': {
+            type: 'boolean',
+            title: '允许模型在对话中直接管理生图提示词与多模型方案',
+            description: '开启后允许她通过工具直接读取、修改或切换生图提示词与多模型方案；默认关闭，你仍可在面板「提示词」页签自由编辑，每轮可节省约 2,700 token。',
+            default: false,
           },
         },
       },

@@ -38,6 +38,7 @@ test('提示词管理：preview 暂存草稿、save 热更新与防并发校验�
     const cfg = {
       ...JOURNEY_DEFAULTS(),
       enabled: true,
+      allowModelEditPrompts: true,
       imageProtocol: 'openai',
       imagePreset: 'doubao',
       imageModel: 'doubao-seedream-5-0-260128',
@@ -126,6 +127,7 @@ test('多模型提示词方案：切模型自动热切换+备份，同模型微�
     const cfg = {
       ...JOURNEY_DEFAULTS(),
       enabled: true,
+      allowModelEditPrompts: true,
       imageProtocol: 'openai',
       imagePreset: 'qwen',
       imageModel: 'qwen-image-3.0-pro',

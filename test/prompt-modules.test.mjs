@@ -122,7 +122,7 @@ test('模块引擎纯函数：20 模块校验、SCENE_FALLBACKS、migrateLegacy�
 test('模块工具与面板审阅：read/stage 乐观锁、save previous 备份与模板上限', async () => {
   const dir = mkDir();
   try {
-    const cfg = { ...JOURNEY_DEFAULTS(), enabled: true, imageStyle: 'base-style', imageCast: 'heroine' };
+    const cfg = { ...JOURNEY_DEFAULTS(), enabled: true, allowModelEditPrompts: true, imageStyle: 'base-style', imageCast: 'heroine' };
     const world = new JourneyWorld({ cfg, dataDir: dir, botName: '大肥鱼', persist: (p) => Object.assign(cfg, p) });
     await world.start(makeHost());
 

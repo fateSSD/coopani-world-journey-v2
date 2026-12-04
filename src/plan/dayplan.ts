@@ -125,6 +125,7 @@ export const CAR_TIERS: Record<CarTier, {
   economy: { name: '小型车', price: 100, per: { oil: 0.5, ev: 0.1 }, feel: '排量小，市区代步够，上坡有点肉' },
   comfort: { name: '紧凑型轿车', price: 200, per: { oil: 0.7, ev: 0.15 }, feel: '空间够用，跑一天不累' },
   luxury: { name: '大一点的 SUV', price: 450, per: { oil: 1.1, ev: 0.25 }, feel: '坐姿高、视野好，停车费劲' },
+  camper: { name: '房车', price: 680, per: { oil: 1.2, ev: 0.3 }, feel: '车住合一的旅居房车，车内自带便携灶台和星空卧铺，晚上可驻营地过夜省房费' },
 };
 
 export interface DayCommute {

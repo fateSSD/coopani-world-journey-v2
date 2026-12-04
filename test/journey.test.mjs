@@ -1343,7 +1343,6 @@ test('身份按出发地渲染，不写死某座城市', () => {
 
   const p = readFileSync(new URL('../ENV_PROMPT.md', import.meta.url), 'utf8');
   assert.match(p, /\{\{journey\.home\}\}/, '身份段没用出发地变量');
-  assert.match(p, /\{\{journey\.homeFeel\}\}/, '家那边的体感没有变量可用，只能硬写');
   assert.equal(p.includes('兰州'), false, '提示词里还写死了某个城市');
   /*
    * 2026-11-24 读者报告：「没设置从哪里出发，经常出现 coo 谎报出生地……
