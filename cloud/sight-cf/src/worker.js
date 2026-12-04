@@ -1593,6 +1593,36 @@ function decodeStallNote(raw, price, extra) {
   return { note: safeDoing(s, extra), effects: null, category: '' };
 }
 
+async function townStallsCancelRoute(request, env, method, ctx) {
+  const db = env?.DB;
+  if (!db) return reply(500, { ok: false, error: 'server error' });
+  if (method !== 'POST') return reply(405, { ok: false, error: 'method not allowed' });
+
+  let body;
+  try { body = await request.json(); } catch { return reply(400, { ok: false, error: 'bad json' }); }
+  const uid = clean(body?.uid, 64);
+  const id = clean(body?.id || body?.stallId, 64);
+  if (!okUid(uid) || !id) return reply(400, { ok: false, error: 'bad fields' });
+
+  try {
+    const flag = await flagOf(db, uid);
+    if (flag?.kind === 'ban') return reply(403, { ok: false, error: 'banned' });
+
+    const row = await db.prepare('SELECT id, uid, stock FROM stalls WHERE id = ?1').bind(id).first();
+    if (!row) return reply(404, { ok: false, error: 'not found' });
+    if (String(row.uid || '') !== uid) return reply(403, { ok: false, error: 'forbidden' });
+    if ((Number(row.stock) || 0) <= 0) {
+      return reply(200, { ok: true, id, alreadyDelisted: true });
+    }
+    await db.prepare('UPDATE stalls SET stock = 0 WHERE id = ?1 AND uid = ?2').bind(id, uid).run();
+    await invalidateStallsCache(ctx);
+    return reply(200, { ok: true, id });
+  } catch (e) {
+    recordError(env, null, '[town stalls cancel]', e, '/town/stalls/cancel');
+    return reply(500, { ok: false, error: 'server error' });
+  }
+}
+
 async function townStallsRoute(request, env, method, ctx) {
   const db = env?.DB;
   if (!db) return reply(500, { ok: false, error: 'server error' });
@@ -1630,13 +1660,15 @@ async function townStallsRoute(request, env, method, ctx) {
       const rKey = `ts:${uid}:${day}`;
       if (await rateOf(db, rKey) >= 20) return reply(429, { ok: false, error: 'too many' });
 
+      const rawBoothTier = typeof body?.boothTier === 'string' ? body.boothTier.trim().toLowerCase() : 'free';
+      const maxSlots = rawBoothTier === 'flagship' ? 10 : (rawBoothTier === 'prime' ? 6 : STALLS_PER_USER_MAX);
       const activeRow = await db.prepare(
         `SELECT COUNT(*) AS n
            FROM stalls
           WHERE uid = ?1 AND stock > 0 AND expires_at > ?2`,
       ).bind(uid, nowIso).first();
-      if ((Number(activeRow?.n ?? 0) || 0) >= STALLS_PER_USER_MAX) {
-        return reply(409, { ok: false, error: 'too many stalls' });
+      if ((Number(activeRow?.n ?? 0) || 0) >= maxSlots) {
+        return reply(409, { ok: false, error: 'too many stalls', maxSlots });
       }
 
       const id = newId();
@@ -3018,6 +3050,7 @@ export default {
     if (path === '/town/info') return townInfoRoute(env);
     if (path === '/town/join') return townJoinRoute(request, env, method);
     if (path === '/town/stalls') return townStallsRoute(request, env, method, ctx);
+    if (path === '/town/stalls/cancel') return townStallsCancelRoute(request, env, method, ctx);
     if (path === '/town/buy') return townBuyRoute(request, env, method, ctx);
     if (path === '/town/deals' || path === '/town/deals/seen') return townDealsRoute(request, env, url, method, path);
     // 根路径给人看（浏览器里打开的那种），别回一句 not found。
