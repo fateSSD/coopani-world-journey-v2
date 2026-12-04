@@ -1,5 +1,16 @@
 # 更新日志
 
+## 2.15.6 — 2026-12-04（城内通勤分钟级耗时与实时进度条、旅行日记热开关与 Gemini 原生出图协议）
+
+- **修复城内通勤「瞬移」并补齐实时通勤进度条（`src/plan/dayplan.ts`、`src/ui.ts`、`src/bridge.ts`、`src/world.ts`、`dist/webui.js`）**：
+  - 城内步行、骑行、公交、地铁、打车统一按真实分钟耗时建档，不再出现前一秒上车下一秒到达的瞬移；
+  - `onWay` 补齐 `from / to / mode / departAt / arriveAt / totalMin / leftMin / progress`，面板顶部实时渲染通勤进度条并向 `journey-public.json` 透出（仅在通勤起止或路段变更时落盘，避免每分钟无意义刷盘，由 `life` 端按流逝时间动态推演剩余分钟）。
+- **新增旅行日记热开关（`src/config.ts`、`src/world.ts`、`src/world-webui.ts`、`dist/webui.js`）**：
+  - 新增 `worlds.journey.diaryEnabled`（默认开启，热生效）及面板快速切换按钮，关闭后不再提醒或写入旅行日记，避免多插件日记重叠，既有日记照常可读。
+- **接入 Gemini 原生出图协议（`src/image-backend.ts`、`src/photo.ts`、`src/world-photo.ts`、`src/world-webui.ts`、`dist/webui.js`）**：
+  - 新增 `gemini` 协议与云端预设（默认 `https://generativelanguage.googleapis.com` / `gemini-2.5-flash-image`，支持港台/海外兼容中转站与直填 `:generateContent`），走 `v1beta/models/{model}:generateContent` + `x-goog-api-key`、`inlineData` 参考图、`aspectRatio` 映射、400 降级，放行参考图且默认不裁底边水印；
+  - `saveImageSettings` 协议白名单同步放行 `gemini`。
+
 ## 2.15.5 — 2026-12-03（修复酒店夜间活动与跨节拍联动 `life` 清爽/五维反哺缺失 + 及时清理已结条子）
 
 - **酒店夜间具体活动直通真实五维与心情（`src/plan/leisure.ts`、`src/plan/dayplan.ts`、`src/world-plan.ts`）**：

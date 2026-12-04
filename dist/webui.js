@@ -30,6 +30,10 @@ const TEXT = {
     rideFare: '车费',
     ridePickup: '约 {n} 分钟后到',
     rideDropoff: '还有 {n}',
+    commuteTitle: '城内出行',
+    commuteLeft: '还有 {n} 分钟',
+    commuteTotal: '全程约 {n} 分钟',
+    commuteEta: '预计 {t} 到',
     tripDays: '第 {n} 天',
     visited: '去过 {n} 个地方',
     spent: '花销 {n}',
@@ -203,6 +207,8 @@ const TEXT = {
     diaryHint: '她每天写的那几段。左边选一天，右边读。',
     diaryEmpty: '还没有日记。她出门之后每天会写一段。',
     diaryFail: '读不出日记。看下面那个目录是不是还在。',
+    diaryOn: '旅行日记：已开启',
+    diaryOff: '旅行日记：已关闭',
     photoDir: '原图在这',
     copyPath: '复制路径',
     copied: '已复制',
@@ -294,6 +300,10 @@ const TEXT = {
     rideFare: 'fare',
     ridePickup: 'pickup in {n} min',
     rideDropoff: '{n} min to go',
+    commuteTitle: 'In-city transit',
+    commuteLeft: '{n} min left',
+    commuteTotal: '~{n} min trip',
+    commuteEta: 'ETA {t}',
     tripDays: 'Day {n}',
     visited: '{n} places visited',
     spent: 'spent {n}',
@@ -441,6 +451,8 @@ const TEXT = {
     diaryHint: 'What she wrote, day by day. Pick a day on the left.',
     diaryEmpty: 'No entries yet — she starts writing once she is out there.',
     diaryFail: 'Could not read the diary. Check the folder below.',
+    diaryOn: 'Travel diary: On',
+    diaryOff: 'Travel diary: Off',
     photoDir: 'Full-size files in',
     copyPath: 'Copy path',
     copied: 'Copied',
@@ -602,16 +614,18 @@ const SET = {
     cloudHint: '贴一把密钥就能用。豆包已把地址、模型、合规尺寸预设好，填个密钥就完事。',
     localHint: '要先开着 ComfyUI，并选一份「Save (API Format)」导出的 workflow。',
     preset: '服务商',
-    presets: { doubao: '豆包 Seedream', qwen: '千问 Qwen-Image', openai: 'OpenAI', custom: '自定义' },
+    presets: { doubao: '豆包 Seedream', qwen: '千问 Qwen-Image', gemini: 'Gemini 图像', openai: 'OpenAI', custom: '自定义' },
     presetHint: '下面三格留空就用这一档自带的值；手填的永远优先。',
     api: '服务地址',
     apiCloud: '填到 /v1 或 /api/v3 为止，别带后面的路径',
     apiQwen: '千问只填域名：百炼 https://dashscope.aliyuncs.com，Token Plan https://token-plan.maas.qianwenaiapi.com；后面的 /api/v1/… 由程序自己补',
+    apiGemini: '填 Google 官方 https://generativelanguage.googleapis.com 或兼容 Gemini 原生协议的中转站根地址；/v1beta/models/…:generateContent 由程序自动补全',
     apiLocal: '默认 http://127.0.0.1:8188',
     model: '模型名',
     size: '出图尺寸',
     sizeHint: '「宽x高」。留空＝服务商默认。豆包低于 2560×1440 会被自动放大。',
     sizeHintQwen: '「宽x高」，总像素要在 512×512 – 2048×2048 之间。留空＝1024x1024。',
+    sizeHintGemini: '「宽x高」或「16:9 / 3:4」，程序会自动映射为 Gemini 支持的 aspectRatio。留空＝1:1。',
     key: '密钥',
     keySaved: '已存好',
     keyInEnv: '已存好 · 在 .env 里',
@@ -666,16 +680,18 @@ const SET = {
     cloudHint: 'One API key is enough. Doubao already has its URL, model and compliant size preset.',
     localHint: 'ComfyUI must be running, and you need a workflow exported with “Save (API Format)”.',
     preset: 'Provider',
-    presets: { doubao: 'Doubao Seedream', qwen: 'Qwen-Image', openai: 'OpenAI', custom: 'Custom' },
+    presets: { doubao: 'Doubao Seedream', qwen: 'Qwen-Image', gemini: 'Gemini Image', openai: 'OpenAI', custom: 'Custom' },
     presetHint: 'Leave the three fields below empty to use this preset; anything you type wins.',
     api: 'Endpoint',
     apiCloud: 'Up to /v1 or /api/v3 — no path after that',
     apiQwen: 'Qwen wants the bare host: https://dashscope.aliyuncs.com, or https://token-plan.maas.qianwenaiapi.com for Token Plan. The /api/v1/… path is added for you.',
+    apiGemini: 'Enter https://generativelanguage.googleapis.com or a Gemini-native relay base URL; /v1beta/models/…:generateContent is appended automatically.',
     apiLocal: 'Default http://127.0.0.1:8188',
     model: 'Model',
     size: 'Size',
     sizeHint: '“WxH”. Empty = provider default.',
     sizeHintQwen: '“WxH”, total pixels must be within 512×512 – 2048×2048. Empty = 1024x1024.',
+    sizeHintGemini: '“WxH” or “16:9 / 3:4”, mapped automatically to Gemini aspectRatio. Empty = 1:1.',
     key: 'API key',
     keySaved: 'Saved',
     keyInEnv: 'Saved · in .env',
@@ -962,6 +978,7 @@ export default {
          * 后者更急。没叫车时整块不占位（`hidden`），不留一个空框。
          */
         const rideBox = el('section', 'jr-ride');
+        const commuteBox = el('section', 'jr-commute jr-ride');
         const facts = el('section', 'jr-facts');
         const nextBox = el('section', 'jr-next');
         // 碰面：没配服务器时才出现的引导块。配了就只剩上面那排事实，不再解释功能。
@@ -973,7 +990,7 @@ export default {
         /* 灯说明放在最底下 —— 用户是「看到灰点、滚下来找答案」才需要它。 */
         const helpBox = lampsHelp(T);
 
-        app.append(head, alertBox, askBox, homeBox, rideBox, guide, legBox, facts, meetBox, nextBox, helpBox, foot, fbSlot);
+        app.append(head, alertBox, askBox, homeBox, rideBox, commuteBox, guide, legBox, facts, meetBox, nextBox, helpBox, foot, fbSlot);
 
         const render = (s) => {
           app.dataset.mode = s.mode;
@@ -1253,6 +1270,34 @@ export default {
                 ? `${r.service === 'charter' ? T.rideCharterTitle : T.rideTitle} · ${r.cityName}`
                 : `${r.service === 'charter' ? T.rideCharterTitle : T.rideTitle}`));
             rideBox.append(title, top, bar, meta);
+          }
+
+          /* ---- 城内通勤进度（走路 / 骑自行车 / 电瓶车 / 公交 / 地铁 / 打车 / 自驾 / 包车 / 渡船） ---- */
+          commuteBox.replaceChildren();
+          const showCommute = Boolean(s.onWay && !s.ride);
+          commuteBox.hidden = !showCommute;
+          if (showCommute) {
+            const w = s.onWay;
+            const pct = Math.max(0, Math.min(100, Math.round(Number(w.progress ?? 0))));
+            const title = el('div', 'jr-leg-top');
+            title.append(el('span', 'jr-leg-mode', w.mode ? `${T.commuteTitle} · ${w.mode}` : T.commuteTitle));
+            if (w.departAt && w.arriveAt) {
+              title.append(el('span', 'jr-leg-mode', `${w.departAt} → ${w.arriveAt}`));
+            }
+            const top = el('div', 'jr-leg-top');
+            const routeText = (w.from && w.to) ? `${w.from} → ${w.to}` : (w.what || '');
+            if (routeText) top.append(el('span', 'jr-leg-route', routeText));
+            const bar = el('div', 'jr-bar');
+            const barFill = el('div', 'jr-bar-fill');
+            barFill.style.width = `${pct}%`;
+            bar.append(barFill);
+            const meta = el('div', 'jr-leg-meta');
+            meta.append(el('span', null, `${pct}%`));
+            const leftPart = fmt(T.commuteLeft, Math.max(1, Math.round(Number(w.leftMin || 1))));
+            const totalPart = Number(w.totalMin) > 0 ? ` · ${fmt(T.commuteTotal, Math.round(Number(w.totalMin)))}` : '';
+            meta.append(el('span', null, `${leftPart}${totalPart}`));
+            if (w.arriveAt) meta.append(el('span', null, fill(T.commuteEta, { t: w.arriveAt })));
+            commuteBox.append(title, top, bar, meta);
           }
 
           /* ---- 在路上 ---- */
@@ -1989,7 +2034,23 @@ export default {
         left.append(el('p', 'jr-eyebrow', T.diaryTitle));
         left.append(el('h1', 'jr-city', T.diaryTitle));
         left.append(el('p', 'jr-sub', T.diaryHint));
-        head.append(left);
+        const right = el('div', 'jr-head-right');
+        const toggleBtn = el('button', 'jr-btn jr-btn-ghost', T.diaryOn);
+        toggleBtn.type = 'button';
+        let diaryOn = true;
+        const paintToggle = () => {
+          toggleBtn.textContent = diaryOn ? T.diaryOn : T.diaryOff;
+        };
+        toggleBtn.addEventListener('click', () => {
+          if (!ctx.setConfig) return;
+          toggleBtn.disabled = true;
+          const next = !diaryOn;
+          ctx.setConfig('journey.life', { 'worlds.journey.diaryEnabled': next })
+            .then(() => { diaryOn = next; paintToggle(); })
+            .finally(() => { toggleBtn.disabled = false; });
+        });
+        right.append(toggleBtn);
+        head.append(left, right);
         app.append(head);
 
         const listBox = el('div', 'jr-dlist');
@@ -2012,6 +2073,8 @@ export default {
 
         try {
           const r = await ctx.invoke('list');
+          diaryOn = !(r && r.diaryEnabled === false);
+          paintToggle();
           const days = (r && r.days) || [];
           listBox.replaceChildren();
           if (!days.length) {
@@ -2718,7 +2781,7 @@ export default {
           const row = el('div', 'jr-set-row');
           row.append(el('span', 'jr-set-k', S.preset));
           const box = el('div', 'jr-set-chips');
-          for (const id of ['doubao', 'qwen', 'openai', 'custom']) {
+          for (const id of ['doubao', 'qwen', 'gemini', 'openai', 'custom']) {
             const chip = el('button', 'jr-set-chip', S.presets[id]);
             chip.type = 'button';
             if (draft.preset === id) chip.classList.add('on');
@@ -2811,8 +2874,9 @@ export default {
              * 且限制总像素）—— 提示文字跟着当前这一档换，别让人拿豆包的规矩去填。
              */
             const qwenNow = draft.preset === 'qwen';
+            const geminiNow = draft.preset === 'gemini';
             bodyBox.append(field(
-              S.api, qwenNow ? S.apiQwen : S.apiCloud, draft.api.openai,
+              S.api, qwenNow ? S.apiQwen : (geminiNow ? S.apiGemini : S.apiCloud), draft.api.openai,
               (v) => { draft.api.openai = v; }, (pv && pv.api) || '',
             ));
             bodyBox.append(field(
@@ -2820,7 +2884,7 @@ export default {
               (v) => { draft.model = v; }, (pv && pv.model) || '',
             ));
             bodyBox.append(field(
-              S.size, qwenNow ? S.sizeHintQwen : S.sizeHint, draft.size,
+              S.size, qwenNow ? S.sizeHintQwen : (geminiNow ? S.sizeHintGemini : S.sizeHint), draft.size,
               (v) => { draft.size = v; }, (pv && pv.size) || '',
             ));
             bodyBox.append(keyRow());

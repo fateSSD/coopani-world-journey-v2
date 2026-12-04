@@ -2919,12 +2919,14 @@ export class JourneyWorld implements World {
 
     if (!this.plan || this.plan.dateKey !== moment.dateKey) await this.rebuildPlan(now, 'full', 0, here);
     const prevSpot = this.atSpotNow()?.name ?? '';
-    const prevWay = this.onWayNow()?.what ?? '';
+    const prevWayObj = this.onWayNow();
+    const prevWay = prevWayObj ? `${prevWayObj.what}|${prevWayObj.from ?? ''}|${prevWayObj.to ?? ''}|${prevWayObj.arriveAt}` : '';
     const adjusted = await this.syncPlanWithLife(now, here, lifeSch);
     await this.advanceBeats(now, here, moment.decimal, moment.dateKey);
     this.cleanupSpendTickets?.();
     const curSpot = this.atSpotNow()?.name ?? '';
-    const curWay = this.onWayNow()?.what ?? '';
+    const curWayObj = this.onWayNow();
+    const curWay = curWayObj ? `${curWayObj.what}|${curWayObj.from ?? ''}|${curWayObj.to ?? ''}|${curWayObj.arriveAt}` : '';
     if (adjusted || curSpot !== prevSpot || curWay !== prevWay) {
       this.writePublic();
     }

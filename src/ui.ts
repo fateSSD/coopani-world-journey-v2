@@ -165,6 +165,7 @@ export interface UiSnapshot {
     /** 有没有指到同步盘。true 时面板底部显示路径，让用户能确认设置生效。 */
     readonly shared: boolean;
     readonly dir: string; readonly days: number; readonly problem: string | null;
+    readonly enabled?: boolean;
   };
   /**
    * 正在打的短工。`null` = 没在打工。
@@ -313,7 +314,17 @@ export interface UiSnapshot {
    * `leftMin + 已经过去的分钟` 反推，或者直接读 `arriveAt`。
    * 后端只搬事实：格式化（「还有 21 分钟」「21 min left」）是调用方的事。
    */
-  readonly onWay: { readonly what: string; readonly leftMin: number; readonly arriveAt: string } | null;
+  readonly onWay: {
+    readonly what: string;
+    readonly from: string;
+    readonly to: string;
+    readonly mode: string;
+    readonly departAt: string;
+    readonly arriveAt: string;
+    readonly totalMin: number;
+    readonly leftMin: number;
+    readonly progress: number;
+  } | null;
   /**
    * 这几天没有天气，是因为她的日期跑出了预报窗口。
    *

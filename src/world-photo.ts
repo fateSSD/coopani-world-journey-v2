@@ -2099,7 +2099,7 @@ export const photoMethods: Record<string, any> = {
    */
   openaiImageBackend(backend: { api?: string; model?: string; protocol?: string }): boolean {
     const proto = String(backend.protocol ?? '');
-    if (/^qwen/i.test(proto) || /^comfy/i.test(proto)) return false;
+    if (/^qwen/i.test(proto) || /^gemini/i.test(proto) || /^comfy/i.test(proto)) return false;
     if (photoMethods.arkBackend.call(this, backend)) return false;
     const mdl = String(backend.model ?? '').trim();
     if (/dall-e/i.test(mdl)) return false;
@@ -2109,17 +2109,19 @@ export const photoMethods: Record<string, any> = {
   },
 
   refsAllowedBackend(backend: { api?: string; model?: string; protocol?: string }): boolean {
-    if (/^qwen/i.test(String(backend.protocol ?? ''))) return true;
+    const proto = String(backend.protocol ?? '');
+    if (/^qwen/i.test(proto) || /^gemini/i.test(proto)) return true;
     if (photoMethods.arkBackend.call(this, backend)) return true;
     return photoMethods.openaiImageBackend.call(this, backend);
   },
 
   /**
    * 这个后端**本来就不会在图上盖水印** —— 那就别裁。
-   * OpenAI GPT 图像模型同样不加平台水印，仅保留明确支持关水印的三支不裁。
+   * OpenAI GPT / Gemini 图像模型同样不加平台水印，仅保留明确支持关水印的分支不裁。
    */
   noWatermarkBackend(backend: { api?: string; model?: string; protocol?: string }): boolean {
-    if (/^qwen/i.test(String(backend.protocol ?? ''))) return true;
+    const proto = String(backend.protocol ?? '');
+    if (/^qwen/i.test(proto) || /^gemini/i.test(proto)) return true;
     if (photoMethods.arkBackend.call(this, backend)) return true;
     return photoMethods.openaiImageBackend.call(this, backend);
   },

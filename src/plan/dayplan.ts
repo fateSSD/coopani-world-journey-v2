@@ -799,6 +799,8 @@ const NOT_BREAKFAST =
   /宴|火锅|水席|啤酒|葡萄酒|威士忌|伏特加|清酒|烧酒|白酒|烤鸭|烤全羊|烤肉|烧鹅|烧腊|叉烧|刺身|生蚝|牛排|steak|猪肘|拼盘|青口锅|干锅|焖锅|地锅|石锅|汤锅|三下锅|一品锅|浑锅|大盘鸡|锅包肉/i;
 
 const round15 = (h: number): number => Math.round(h * 4) / 4;
+/** 分钟级取整（用于城内通勤起止时刻，避免短途出行被 15 分钟分桶吞成 0 分钟瞬移）。 */
+const roundMin = (h: number): number => Math.round(h * 60) / 60;
 
 /**
  * 白天去哪儿。
@@ -1015,7 +1017,7 @@ export function planDay(args: {
     until?: number,
   ): void => {
     beats.push({
-      at: round15(at), kind, what,
+      at: kind === 'commute' ? roundMin(at) : round15(at), kind, what,
       ...(pilgrim ? { pilgrim } : {}),
       ...(spot ? { spot } : {}),
       ...(until ? { until: round15(until) } : {}),
@@ -1364,20 +1366,26 @@ export function planDay(args: {
      * 距离那一套（`km` 是种子生成的假数）在这条路上完全用不上 —— 航程由档位给。
      * 船票也不看「今天舍不舍得花钱」：没有别的走法，省不下来。
      */
+    const actAt = round15(at);
+    const pushCommuteBefore = (travelMin: number, text: string): void => {
+      const safeMin = Math.max(6, Math.round(travelMin));
+      const startAt = Math.max(0, roundMin(actAt - safeMin / 60));
+      const finalAt = startAt < actAt ? startAt : Math.max(0, roundMin(actAt - 5 / 60));
+      push(finalAt, 'commute', text);
+    };
     const ferry = ferryTo(city.id, spot);
     if (ferry) {
       trips += 1;
       tripCost += ferry.price;
       modes.add('渡船');
-      push(
-        Math.max(0, at - ferry.min / 60),
-        'commute',
+      pushCommuteBefore(
+        Math.max(10, ferry.min),
         `坐渡船去${spot}（往返 ${ferry.price} 元，单程约 ${ferry.min} 分钟）`,
       );
     } else if (args.charter) {
       trips += 1;
       modes.add('包车');
-      push(Math.max(0, at - (km * 1.6 + 5) / 60), 'commute', `坐包车去${spot}`);
+      pushCommuteBefore(Math.max(8, km * 1.6 + 5), `坐包车去${spot}`);
     } else if (args.car) {
       /*
        * 有车就开车。油钱按公里算，**停车只在景点收**（2026-11-06 Mr.Q 指出的）：
@@ -1394,16 +1402,14 @@ export function planDay(args: {
       tripCost += fuel + park;
       parkCost += park;
       modes.add(`自驾（${CAR_TIERS[args.car.tier ?? 'comfort'].name}）`);
-      push(Math.max(0, at - (km * 1.6 + 5) / 60), 'commute', `开车去${spot}`);
+      pushCommuteBefore(Math.max(8, km * 1.6 + 5), `开车去${spot}`);
     } else {
       const ride = inCityMode(km, hasMetro, rnd, !args.noTaxi);
       trips += 1;
       tripCost += ride.price;
-      if (ride.name !== '走路') {
-        modes.add(ride.name);
-        // 在路上那一段：时刻 = 到达时刻减去路上花的时间，读起来才「先走再玩」。
-        push(Math.max(0, at - ride.min / 60), 'commute', `${ride.verb}${spot}`);
-      }
+      modes.add(ride.name);
+      // 走路、骑车、公交、地铁、打车一律落真实分钟级通勤段，绝不跳过或压成 0 分钟瞬移。
+      pushCommuteBefore(ride.min, `${ride.verb}${spot}`);
     }
     /*
      * ## 交通三选一之后，一律走到这儿 —— 不许 return（2026-11-12）
@@ -1730,25 +1736,25 @@ function inCityMode(
   /** 允许自己叫出租。第三方打车扩展在场时传 false —— 城里只能有一套车。 */
   allowTaxi = true,
 ): { name: string; price: number; min: number; verb: string } {
-  if (km <= 1.2) return { name: '走路', price: 0, min: km * 13, verb: '' };
+  if (km <= 1.2) return { name: '走路', price: 0, min: Math.max(6, Math.round(km * 13)), verb: '走着去' };
   if (km <= 3) {
     return rnd() < 0.5
-      ? { name: '共享单车', price: 1.5, min: km * 6, verb: '骑共享单车去' }
-      : { name: '电瓶车', price: 3, min: km * 4, verb: '扫了辆电瓶车去' };
+      ? { name: '共享单车', price: 1.5, min: Math.max(8, Math.round(km * 6)), verb: '骑共享单车去' }
+      : { name: '电瓶车', price: 3, min: Math.max(6, Math.round(km * 4)), verb: '扫了辆电瓶车去' };
   }
   if (km <= 9) {
     // 有地铁的城市，短途多半选地铁 —— 准点，不堵。
-    if (metro && rnd() < 0.45) return { name: '地铁', price: 4, min: km * 3 + 8, verb: '坐地铁去' };
-    return { name: '公交', price: 2, min: km * 4 + 10, verb: '坐公交去' };
+    if (metro && rnd() < 0.45) return { name: '地铁', price: 4, min: Math.max(12, Math.round(km * 3 + 8)), verb: '坐地铁去' };
+    return { name: '公交', price: 2, min: Math.max(12, Math.round(km * 4 + 10)), verb: '坐公交去' };
   }
   /*
    * 远途本来是「四成打车、六成公交」。不让自己叫车时只剩公交 ——
    * 不能拿「走路」顶上：十几公里走过去，作息表整段是假的。
    */
-  if (!allowTaxi) return { name: '公交', price: 2, min: km * 4 + 10, verb: '坐公交去' };
+  if (!allowTaxi) return { name: '公交', price: 2, min: Math.max(12, Math.round(km * 4 + 10)), verb: '坐公交去' };
   return rnd() < 0.4
-    ? { name: '出租', price: Math.round(12 + km * 2.4), min: km * 2.2 + 3, verb: '打车去' }
-    : { name: '公交', price: 2, min: km * 4 + 10, verb: '坐公交去' };
+    ? { name: '出租', price: Math.round(12 + km * 2.4), min: Math.max(8, Math.round(km * 2.2 + 3)), verb: '打车去' }
+    : { name: '公交', price: 2, min: Math.max(12, Math.round(km * 4 + 10)), verb: '坐公交去' };
 }
 
 /**

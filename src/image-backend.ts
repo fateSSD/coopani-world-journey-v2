@@ -33,10 +33,10 @@
  * （云端 / 本地），换一家云端服务商不该动这一层，否则用户在两个下拉之间
  * 来回试的时候，「本地 + 千问」这种自相矛盾的组合会真的被保存下来。
  */
-export type ImageProtocol = 'openai' | 'qwen' | 'comfyui';
+export type ImageProtocol = 'openai' | 'qwen' | 'gemini' | 'comfyui';
 
 /** 云端服务商预设。`custom` = 自己填地址和模型。 */
-export type ImagePreset = 'doubao' | 'openai' | 'qwen' | 'custom';
+export type ImagePreset = 'doubao' | 'openai' | 'qwen' | 'gemini' | 'custom';
 
 export interface ImageBackend {
   readonly protocol: ImageProtocol;
@@ -114,6 +114,13 @@ const PRESETS: Readonly<Record<Exclude<ImagePreset, 'custom'>, Preset>> = {
     size: '1024x1024',
     minPixels: 0,
   },
+  gemini: {
+    label: 'Gemini 图像（Google / 兼容中转）',
+    api: 'https://generativelanguage.googleapis.com',
+    model: 'gemini-2.5-flash-image',
+    size: '1024x1024',
+    minPixels: 0,
+  },
 };
 
 /**
@@ -177,7 +184,7 @@ function hostOf(api: string): string {
 
 /** 给配置面板和日志用：预设的中文名。 */
 export function presetLabel(preset: string | undefined): string {
-  if (preset === 'doubao' || preset === 'openai' || preset === 'qwen') return PRESETS[preset].label;
+  if (preset === 'doubao' || preset === 'openai' || preset === 'qwen' || preset === 'gemini') return PRESETS[preset].label;
   return '自定义';
 }
 
@@ -195,7 +202,7 @@ export function presetDefaults(preset: string): {
   minPixels: number;
 } | null {
   const raw = (preset ?? '').trim();
-  if (raw !== 'doubao' && raw !== 'openai' && raw !== 'qwen') return null;
+  if (raw !== 'doubao' && raw !== 'openai' && raw !== 'qwen' && raw !== 'gemini') return null;
   const p = PRESETS[raw];
   return { api: p.api, model: p.model, size: p.size, minPixels: p.minPixels };
 }
@@ -259,7 +266,7 @@ export function resolveImageBackend(cfg: {
   }
 
   const presetName = (cfg.imagePreset ?? '').trim() as ImagePreset;
-  const preset = presetName === 'doubao' || presetName === 'openai' || presetName === 'qwen'
+  const preset = presetName === 'doubao' || presetName === 'openai' || presetName === 'qwen' || presetName === 'gemini'
     ? PRESETS[presetName]
     : null;
   const typedApi = (cfg.imageApi ?? '').trim();
@@ -273,6 +280,18 @@ export function resolveImageBackend(cfg: {
    */
   const isQwen = presetName === 'qwen'
     || (presetName === 'custom' && /\/services\/aigc\/multimodal-generation\/generation\/?$/i.test(typedApi));
+  /*
+   * Gemini 原生出图协议（`POST {base}/v1beta/models/{model}:generateContent`）：
+   * Google 官方与港台/海外兼容中转通用，支持 inlineData 参考图且原生无水印。
+   */
+  const isGemini = !isQwen && (
+    /^gemini/i.test(raw)
+    || presetName === 'gemini'
+    || (presetName === 'custom' && (
+      /:generateContent\/?$/i.test(typedApi)
+      || /generativelanguage\.googleapis\.com/i.test(typedApi)
+    ))
+  );
 
   /*
    * 手填优先 —— 但**别家预设写进去的旧值不算手填**（2026-11-23）。
@@ -306,7 +325,7 @@ export function resolveImageBackend(cfg: {
     : `云端 · ${who} —— 服务地址没填，拍不了`;
 
   return {
-    protocol: isQwen ? 'qwen' : 'openai',
+    protocol: isQwen ? 'qwen' : (isGemini ? 'gemini' : 'openai'),
     api,
     model,
     size: fixed.size,

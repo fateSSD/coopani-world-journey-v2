@@ -3042,6 +3042,62 @@ function extractImageUsage(payload: unknown): PhotoBytes['usage'] | undefined {
 const QWEN_PATH = '/api/v1/services/aigc/multimodal-generation/generation';
 /** 千问没填模型时用它（官方同步图像生成的默认示例模型）。 */
 const QWEN_MODEL = 'qwen-image-3.0-pro';
+/** Gemini 原生图像生成默认模型。 */
+const GEMINI_MODEL = 'gemini-2.5-flash-image';
+
+const GEMINI_ASPECT_RATIOS: ReadonlyArray<readonly [string, number]> = [
+  ['1:1', 1],
+  ['16:9', 16 / 9],
+  ['9:16', 9 / 16],
+  ['4:3', 4 / 3],
+  ['3:4', 3 / 4],
+  ['3:2', 3 / 2],
+  ['2:3', 2 / 3],
+  ['5:4', 5 / 4],
+  ['4:5', 4 / 5],
+  ['21:9', 21 / 9],
+];
+
+/** 将 `宽x高` 或 `宽:高` 映射为 Gemini `imageConfig.aspectRatio` 支持的最近比例。 */
+export function geminiAspectRatioOf(size: string | undefined): string {
+  const s = (size ?? '').trim();
+  if (!s) return '1:1';
+  const ratioMatch = /^(\d{1,2})\s*:\s*(\d{1,2})$/.exec(s);
+  if (ratioMatch) {
+    const exact = `${Number(ratioMatch[1])}:${Number(ratioMatch[2])}`;
+    if (GEMINI_ASPECT_RATIOS.some(([k]) => k === exact)) return exact;
+  }
+  const wh = /^(\d{2,5})\s*[x×*]\s*(\d{2,5})$/i.exec(s);
+  if (!wh) return '1:1';
+  const w = Number(wh[1]);
+  const h = Number(wh[2]);
+  if (!(w > 0 && h > 0)) return '1:1';
+  const target = w / h;
+  let best = '1:1';
+  let bestDiff = Number.POSITIVE_INFINITY;
+  for (const [label, r] of GEMINI_ASPECT_RATIOS) {
+    const diff = Math.abs(Math.log(target / r));
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      best = label;
+    }
+  }
+  return best;
+}
+
+function buildGeminiGenerateUrl(base: string, model: string): string {
+  if (/:generateContent$/i.test(base)) return base;
+  const cleanModel = model.replace(/^models\//i, '').trim() || GEMINI_MODEL;
+  const encoded = encodeURIComponent(cleanModel);
+  if (/\/v1(beta)?$/i.test(base)) return `${base}/models/${encoded}:generateContent`;
+  return `${base}/v1beta/models/${encoded}:generateContent`;
+}
+
+function parseDataUriInline(dataUri: string): { mimeType: string; data: string } | null {
+  const m = /^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i.exec(dataUri);
+  if (!m) return null;
+  return { mimeType: m[1].toLowerCase(), data: m[2] };
+}
 
 export async function shootPhoto(req: PhotoRequest): Promise<PhotoBytes> {
   if (req.signal?.aborted) throw new Error('生图已取消');
@@ -3078,11 +3134,12 @@ function dataUriToBlob(dataUri: string, idx: number): { blob: Blob; filename: st
 }
 
   const isQwen = /^qwen/i.test(req.protocol ?? '');
+  const isGemini = /^gemini/i.test(req.protocol ?? '');
   const explicitModel = req.model?.trim() ?? '';
-  const modelName = explicitModel || (isQwen ? QWEN_MODEL : PHOTO_MODEL);
+  const modelName = explicitModel || (isQwen ? QWEN_MODEL : (isGemini ? GEMINI_MODEL : PHOTO_MODEL));
   const url = isQwen
     ? (/multimodal-generation\/generation$/.test(base) ? base : `${base}${QWEN_PATH}`)
-    : `${base}/images/generations`;
+    : (isGemini ? buildGeminiGenerateUrl(base, modelName) : `${base}/images/generations`);
 
   const body: Record<string, unknown> = {
     model: modelName,
@@ -3095,15 +3152,19 @@ function dataUriToBlob(dataUri: string, idx: number): { blob: Blob; filename: st
    *
    * 千问（`qwen-image-3.0-pro` 等生成/编辑一体模型）直接在 `input.messages[0].content`
    * 数组里并列传 `{"image": dataUri}`（最多 3 张）与 `{"text": prompt}`。
+   * Gemini 原生协议在 `contents[0].parts` 中以 `inlineData` 携带参考图（最多 6 张）。
    * OpenAI GPT 图像模型（`gpt-image-*` / `chatgpt-image-*`）改走 `POST /images/edits` multipart FormData；
    * 若遇到不支持图生图的中转站/老模型报 400/404，自动去掉 `image` 重发纯文生图并标记 `refsDropped`。
    */
   const refs = (req.refs ?? []).filter((u) => typeof u === 'string' && u.startsWith('data:image/'));
-  const useOpenAiEdits = refs.length > 0 && isOpenAiEditsBackend(base, explicitModel, isQwen);
+  const useOpenAiEdits = refs.length > 0 && !isGemini && isOpenAiEditsBackend(base, explicitModel, isQwen);
   let withRefs = refs.length > 0;
-  if (withRefs && !isQwen && !useOpenAiEdits) body.image = refs;
+  if (withRefs && !isQwen && !isGemini && !useOpenAiEdits) body.image = refs;
   const authHeaders: Record<string, string> = {};
-  if (req.key.trim()) authHeaders.authorization = `Bearer ${req.key.trim()}`;
+  if (req.key.trim()) {
+    if (isGemini) authHeaders['x-goog-api-key'] = req.key.trim();
+    else authHeaders.authorization = `Bearer ${req.key.trim()}`;
+  }
   const headers: Record<string, string> = { 'content-type': 'application/json', ...authHeaders };
   const timeout = req.timeoutMs ?? PHOTO_TIMEOUT_MS;
 
@@ -3125,7 +3186,29 @@ function dataUriToBlob(dataUri: string, idx: number): { blob: Blob; filename: st
   let withWatermark = true;
   /** 千问的尺寸在 `parameters.size` 里，格式是 `宽*高`（星号）。被拒就不带。 */
   let withQwenSize = true;
+  /** Gemini 原生图像比例 `generationConfig.imageConfig.aspectRatio`；旧模型/旧中转拒收时自动剥掉重试。 */
+  let withGeminiAspect = true;
   const build = (): Record<string, unknown> => {
+    if (isGemini) {
+      const parts: Record<string, unknown>[] = [];
+      if (withRefs) {
+        for (const u of refs.slice(0, 6)) {
+          const inline = parseDataUriInline(u);
+          if (inline) parts.push({ inlineData: inline });
+        }
+      }
+      parts.push({ text: req.prompt });
+      const generationConfig: Record<string, unknown> = {
+        responseModalities: ['TEXT', 'IMAGE'],
+      };
+      if (withGeminiAspect) {
+        generationConfig.imageConfig = { aspectRatio: geminiAspectRatioOf(sizeValue) };
+      }
+      return {
+        contents: [{ role: 'user', parts }],
+        generationConfig,
+      };
+    }
     if (isQwen) {
       const parameters: Record<string, unknown> = {};
       if (withQwenSize) parameters.size = sizeValue.replace(/[×xX]/g, '*');
@@ -3208,8 +3291,16 @@ function dataUriToBlob(dataUri: string, idx: number): { blob: Blob; filename: st
        */
       for (let i = 0; i < 3 && res.status === 400; i++) {
         const peek = (await res.clone().text()).slice(0, 400);
-        const before = `${sizeField}|${withFormat}|${withWatermark}|${withN}|${sizeValue}|${withRefs}|${withQwenSize}`;
-        if (isQwen) {
+        const before = `${sizeField}|${withFormat}|${withWatermark}|${withN}|${sizeValue}|${withRefs}|${withQwenSize}|${withGeminiAspect}`;
+        if (isGemini) {
+          if (withGeminiAspect && /imageConfig|image_config|aspectRatio|aspect_ratio|unknown name|invalid json|generationConfig/i.test(peek)) {
+            withGeminiAspect = false;
+          } else if (withRefs) {
+            withRefs = false;
+          } else if (withGeminiAspect) {
+            withGeminiAspect = false;
+          }
+        } else if (isQwen) {
           if (withQwenSize && /must be one of/i.test(peek)) {
             const alt = nearestSize(peek, sizeValue);
             if (alt) sizeValue = alt;
@@ -3241,7 +3332,7 @@ function dataUriToBlob(dataUri: string, idx: number): { blob: Blob; filename: st
         } else if (/size|尺寸|分辨率/i.test(peek) && sizeField !== null) {
           sizeField = null;
         }
-        if (`${sizeField}|${withFormat}|${withWatermark}|${withN}|${sizeValue}|${withRefs}|${withQwenSize}` === before) break;
+        if (`${sizeField}|${withFormat}|${withWatermark}|${withN}|${sizeValue}|${withRefs}|${withQwenSize}|${withGeminiAspect}` === before) break;
         res = await send(build());
       }
     }
@@ -3265,7 +3356,7 @@ function dataUriToBlob(dataUri: string, idx: number): { blob: Blob; filename: st
      * 然后一个个试。既然是模型名的问题，就把**能用的名字列出来**，
      * 再按他填的那截做一次模糊匹配，直接指到该填哪一个。
      */
-    if (/model.*(not exist|not found|does not)/i.test(detail) && !isQwen) {
+    if (/model.*(not exist|not found|does not)/i.test(detail) && !isQwen && !isGemini) {
       const hint = await modelNameHint(base, req.key, req.model ?? '');
       if (hint) throw new Error(hint);
     }
@@ -3422,6 +3513,21 @@ export function firstImage(payload: unknown): { b64_json?: unknown; url?: unknow
    *
    * `content` 里可能不止一项（图像编辑时还会带文字），逐项找第一个带图的。
    */
+  // Gemini 原生 generateContent：candidates[0].content.parts[].inlineData / inline_data
+  if (Array.isArray(o.candidates)) {
+    for (const cand of o.candidates) {
+      const parts = (cand as { content?: { parts?: unknown } } | null)?.content?.parts;
+      if (!Array.isArray(parts)) continue;
+      for (const part of parts) {
+        if (!part || typeof part !== 'object') continue;
+        const p = part as Record<string, unknown>;
+        const inline = (p.inlineData ?? p.inline_data) as Record<string, unknown> | undefined;
+        if (inline && typeof inline.data === 'string' && inline.data) {
+          return { b64_json: inline.data };
+        }
+      }
+    }
+  }
   const out = o.output;
   if (out && typeof out === 'object' && !Array.isArray(out)) {
     const choices = (out as Record<string, unknown>).choices;

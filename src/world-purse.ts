@@ -1317,7 +1317,17 @@ export const purseMethods: Record<string, any> = {
    * 和 `uiSnapshot`（面板 + 别的扩展读）。**同一个判断，不许分两份写** ——
    * 分开写迟早会出现「她说的」和「面板写的」对不上。
    */
-  onWayNow(): { what: string; leftMin: number; arriveAt: string } | null {
+  onWayNow(): {
+    what: string;
+    from: string;
+    to: string;
+    mode: string;
+    departAt: string;
+    arriveAt: string;
+    totalMin: number;
+    leftMin: number;
+    progress: number;
+  } | null {
     if (this.st.work) return null;
     const here = this.cityOrNull(this.st.hereId);
     const plan = this.plan;
@@ -1330,16 +1340,68 @@ export const purseMethods: Record<string, any> = {
     // 到达时刻 = 这一段之后第一个非通勤节点。`planDay` 正是照这个关系排的。
     const end = plan.beats.find((b) => b.at > c.at && b.kind !== 'commute');
     if (!end || moment.decimal >= end.at) return null;
-    /*
-     * `arriveAt` 用 `HH:MM` 而不是 `fmtHour` 的「十点三十四分」：
-     * 这个字段是给**别的扩展**读的（用户原话：「不然 sub 扩展没法搞了」），
-     * 中文时刻它得再解析一遍。给人的那句话在 `nowSummary` 里，那里才用中文。
-     */
-    const totalMin = Math.round(end.at * 60);
+
+    const fmtHHMM = (h: number): string => {
+      const m = Math.round(h * 60);
+      return `${String(Math.floor(m / 60) % 24).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+    };
+    const spanMin = Math.max(1, Math.round((end.at - c.at) * 60));
+    const leftMin = Math.max(1, Math.round((end.at - moment.decimal) * 60));
+    const progress = Math.round(
+      Math.max(0, Math.min(1, (moment.decimal - c.at) / Math.max(1 / 60, end.at - c.at))) * 100,
+    );
+
+    const mode = /渡船|轮渡/.test(c.what)
+      ? '渡船'
+      : /包车/.test(c.what)
+        ? '包车'
+        : /开车|自驾/.test(c.what)
+          ? '自驾'
+          : /打车|出租|网约车/.test(c.what)
+            ? '打车'
+            : /地铁/.test(c.what)
+              ? '地铁'
+              : /公交|大巴/.test(c.what)
+                ? '坐公交'
+                : /共享单车|自行车|骑车|单车/.test(c.what)
+                  ? '骑自行车'
+                  : /电瓶车|电动车/.test(c.what)
+                    ? '骑电瓶车'
+                    : /走着|步行|走路/.test(c.what)
+                      ? '走路'
+                      : '出行';
+
+    const destFromText = c.what
+      .replace(/^.*?(?:坐渡船去|坐包车去|开车去|打车去|坐地铁去|坐公交去|骑共享单车去|扫了辆电瓶车去|走着去|步行去|去)/, '')
+      .replace(/（.*?）$/g, '')
+      .trim();
+    const to = (end.spot && end.spot.trim()) || destFromText || end.what;
+
+    // 起点：优先取此前最近的活动景点（若刚回过酒店或当天首段出门则从住处出发）。
+    let from = plan.lodging?.name?.trim() || '住处';
+    for (let i = plan.beats.length - 1; i >= 0; i--) {
+      const b = plan.beats[i]!;
+      if (b.at >= c.at) continue;
+      if (b.kind === 'hotel' || b.kind === 'wake' || b.kind === 'breakfast') {
+        from = plan.lodging?.name?.trim() || '住处';
+        break;
+      }
+      if (b.kind === 'activity' && b.spot && b.spot.trim()) {
+        from = b.spot.trim();
+        break;
+      }
+    }
+
     return {
       what: c.what,
-      leftMin: Math.max(1, Math.round((end.at - moment.decimal) * 60)),
-      arriveAt: `${String(Math.floor(totalMin / 60) % 24).padStart(2, '0')}:${String(totalMin % 60).padStart(2, '0')}`,
+      from,
+      to,
+      mode,
+      departAt: fmtHHMM(c.at),
+      arriveAt: fmtHHMM(end.at),
+      totalMin: spanMin,
+      leftMin,
+      progress,
     };
   },
 
@@ -1614,7 +1676,7 @@ export const purseMethods: Record<string, any> = {
        * **正在路上**。这一条要给出「还要几分钟」—— 只说「在路上」，
        * 她还是答不出用户最想知道的那个数。
        */
-      onWay ? `此刻在路上：${onWay.what}，还要 ${onWay.leftMin} 分钟才到。` : '',
+      onWay ? `此刻在路上：${onWay.what}（${onWay.from} → ${onWay.to}，进度 ${onWay.progress}%，还要 ${onWay.leftMin} 分钟，预计 ${onWay.arriveAt} 到）。` : '',
       /*
        * **这趟有车**（2026-11-06 补）。
        *
@@ -1792,6 +1854,7 @@ export const purseMethods: Record<string, any> = {
   },
 
   diaryLine(now: Date, here: City): string {
+    if (this.cfg.diaryEnabled === false) return '';
     if (this.st.phase === 'home' && this.lifeActive()) {
       return '日记：这会儿在家过日子，日记写到生活那边去（life_diary_write）。';
     }
@@ -1888,6 +1951,12 @@ export const purseMethods: Record<string, any> = {
 
 
   writeDiary(body: string, dateKey?: string): { text: string; isError?: boolean } {
+    if (this.cfg.diaryEnabled === false) {
+      return {
+        text: '旅行日记功能已在设置中关闭，暂不写入新日记（如需恢复可在设置或日记面板重新打开「启用旅行日记」）。',
+        isError: true,
+      };
+    }
     if (this.st.phase === 'home' && this.lifeActive()) {
       return {
         text: '你现在在家过日子，生活和旅行两个扩展都开着时，在家期间请用 life_diary_write 写生活日记；出门旅行再用旅行日记。',

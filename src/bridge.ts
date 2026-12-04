@@ -417,7 +417,17 @@ export interface PublicInput {
    * 交给 `leg` 那一段说，不在这里重复。
    */
   readonly nextStop: { readonly name: string; readonly at: string } | null;
-  readonly onWay?: { readonly what: string; readonly arriveAt: string; readonly leftMin: number } | null;
+  readonly onWay?: {
+    readonly what: string;
+    readonly from?: string;
+    readonly to?: string;
+    readonly mode?: string;
+    readonly departAt?: string;
+    readonly arriveAt: string;
+    readonly totalMin?: number;
+    readonly leftMin: number;
+    readonly progress?: number;
+  } | null;
   readonly atSpot?: { readonly name: string; readonly until: string } | null;
   readonly wishes?: readonly string[];
   readonly destinationCity?: string | null;

@@ -114,5 +114,157 @@ test('面板快照里能读到 onWay —— 别的扩展靠这个字段做「在
   assert.ok('onWay' in snap, '快照里没有 onWay 字段');
   assert.ok(snap.onWay, `快照里 onWay 是空的：${JSON.stringify(snap.onWay)}`);
   assert.equal(snap.onWay.what, '打车去兵马俑');
+  assert.equal(snap.onWay.from, '某某宾馆');
+  assert.equal(snap.onWay.to, '兵马俑');
+  assert.equal(snap.onWay.mode, '打车');
+  assert.equal(snap.onWay.departAt, '10:00');
+  assert.equal(snap.onWay.totalMin, 34);
+  assert.equal(snap.onWay.progress, Math.round((20 / 34) * 100));
   assert.equal(typeof snap.onWay.leftMin, 'number');
+});
+
+test('2.15.6：走路/骑车/公交/打车均生成分钟级通勤段，不再被 round15 吞成 0 分钟瞬移', async () => {
+  const { planDay } = await import('../src/plan/dayplan.ts');
+  const { cityById } = await import('../src/geo/cities.ts');
+
+  const city = cityById('xian');
+  assert.ok(city);
+  const lodging = { kind: '连锁商务酒店', price: 200, feel: '', tier: 'comfort', name: '钟楼宾馆' };
+  let sawWalk = false;
+  let sawBike = false;
+  let sawBus = false;
+  let sawTaxi = false;
+  let totalCommutes = 0;
+
+  for (let seed = 1; seed <= 80; seed++) {
+    let x = seed >>> 0;
+    const rnd = () => {
+      x = (Math.imul(x, 1664525) + 1013904223) >>> 0;
+      return x / 0x100000000;
+    };
+    const p = planDay({
+      city,
+      dateKey: `2026-12-${String((seed % 28) + 1).padStart(2, '0')}`,
+      shape: 'full',
+      lodging,
+      dayIndex: seed,
+      rnd,
+    });
+    for (let i = 0; i < p.beats.length; i++) {
+      const b = p.beats[i];
+      if (b.kind !== 'commute') continue;
+      totalCommutes += 1;
+      const nextAct = p.beats.find((nb, idx) => idx > i && nb.kind !== 'commute');
+      assert.ok(nextAct, `通勤节点「${b.what}」后缺少目的地节点`);
+      const mins = Math.round((nextAct.at - b.at) * 60);
+      assert.ok(mins >= 5, `通勤「${b.what}」时长不应压成瞬移（实际 ${mins} 分钟）`);
+      if (b.what.startsWith('走着去')) sawWalk = true;
+      if (/骑共享单车|扫了辆电瓶车/.test(b.what)) sawBike = true;
+      if (/坐公交|坐地铁/.test(b.what)) sawBus = true;
+      if (b.what.startsWith('打车去')) sawTaxi = true;
+    }
+  }
+  assert.ok(totalCommutes > 50, '应覆盖充足的城内通勤样本');
+  assert.ok(sawBus, '应覆盖公交/地铁通勤');
+  assert.ok(sawTaxi, '应覆盖打车通勤');
+  assert.ok(sawWalk || sawBike, '应覆盖短途步行/骑车通勤');
+});
+
+test('2.15.6：面板 dist/webui.js 渲染城内通勤进度条（.jr-commute），且有第三方打车卡时不重复渲染', async () => {
+  const w = withPlan(makeWorld(seedStaying()));
+  const snap = w.uiSnapshot();
+
+  class FakeEl {
+    constructor(tag) {
+      this.tagName = String(tag).toUpperCase();
+      this.children = [];
+      this.className = '';
+      this.textContent = '';
+      this.dataset = {};
+      this.style = {};
+      this.hidden = false;
+      this.handlers = {};
+    }
+    append(...nodes) { for (const n of nodes) if (n != null) this.children.push(typeof n === 'string' ? Object.assign(new FakeEl('#text'), { textContent: n }) : n); }
+    appendChild(n) { this.append(n); return n; }
+    replaceChildren(...nodes) { this.children = []; this.append(...nodes); }
+    setAttribute(k, v) { this[k] = v; }
+    addEventListener(t, fn) { (this.handlers[t] ||= []).push(fn); }
+    get text() { return this.children.length ? this.children.map((c) => c.text).join('') : this.textContent; }
+    find(pred) {
+      if (pred(this)) return this;
+      for (const c of this.children) { const h = c.find?.(pred); if (h) return h; }
+      return null;
+    }
+  }
+
+  const prevDoc = globalThis.document;
+  globalThis.document = { createElement: (t) => new FakeEl(t), createTextNode: (s) => Object.assign(new FakeEl('#text'), { textContent: String(s) }) };
+  try {
+    const mod = await import(`../dist/webui.js?commute=${Date.now()}`);
+    const root = new FakeEl('div');
+    const panel = mod.default.panels.now;
+    const unmount = await panel.mount({
+      pageId: 'world:journey',
+      panelId: 'now',
+      root,
+      language: 'zh',
+      signal: { aborted: false, addEventListener() {} },
+      invoke: async () => snap,
+      interval: () => ({ dispose() {} }),
+      timeout: () => ({ dispose() {} }),
+      frame: () => ({ dispose() {} }),
+      own: (d) => d,
+    });
+    await new Promise((r) => setImmediate(r));
+    const cBox = root.find((n) => String(n.className).includes('jr-commute'));
+    assert.ok(cBox, '面板中应存在 .jr-commute 城内出行进度卡');
+    assert.equal(cBox.hidden, false, '有 onWay 时应显示城内出行进度卡');
+    assert.match(cBox.text, /城内出行 · 打车/);
+    assert.match(cBox.text, /某某宾馆 → 兵马俑/);
+    assert.match(cBox.text, /59%/);
+    const fill = cBox.find((n) => String(n.className).includes('jr-bar-fill'));
+    assert.ok(fill && fill.style.width === '59%', `进度条宽度应为 59%，实际 ${fill?.style?.width}`);
+
+    // 有第三方打车卡 s.ride 时，.jr-commute 隐藏不重复渲染
+    const root2 = new FakeEl('div');
+    const snapWithRide = {
+      ...snap,
+      ride: { id: 'r1', service: 'hailing', status: 'in_trip', car: '快车', plate: '陕A12345', from: '某某宾馆', to: '兵马俑', cityName: '西安', fare: 35, progress: 40, secondsToPickup: 0, secondsToDropoff: 900 },
+    };
+    const unmount2 = await panel.mount({
+      pageId: 'world:journey',
+      panelId: 'now',
+      root: root2,
+      language: 'zh',
+      signal: { aborted: false, addEventListener() {} },
+      invoke: async () => snapWithRide,
+      interval: () => ({ dispose() {} }),
+      timeout: () => ({ dispose() {} }),
+      frame: () => ({ dispose() {} }),
+      own: (d) => d,
+    });
+    await new Promise((r) => setImmediate(r));
+    const cBox2 = root2.find((n) => String(n.className).includes('jr-commute'));
+    assert.ok(cBox2 && cBox2.hidden === true, '已有第三方打车卡时应隐藏 .jr-commute 防重复');
+    unmount2?.();
+    unmount?.();
+  } finally {
+    globalThis.document = prevDoc;
+  }
+});
+
+test('2.15.6：journey diaryEnabled=false 关闭旅行日记提醒与写入', () => {
+  const dir = seedStaying();
+  const w = new JourneyWorld({
+    cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '兰州', diaryEnabled: false },
+    dataDir: dir,
+    botName: '大肥鱼',
+    now: () => new Date(LOCAL_1020),
+  });
+  const snap = w.uiSnapshot();
+  assert.equal(snap.diary.enabled, false);
+  const res = w.writeDiary('测试日记关闭');
+  assert.equal(res.isError, true);
+  assert.match(res.text, /已.*关闭/);
 });

@@ -543,6 +543,8 @@ export const webUiMethods: Record<string, any> = {
         openai: presetDefaults('openai'),
         /* 千问（2026-11-23）：地址填纯域名，模型 qwen-image-3.0-pro。 */
         qwen: presetDefaults('qwen'),
+        /* Gemini 原生出图协议：Google 官方与港台/海外兼容中转通用。 */
+        gemini: presetDefaults('gemini'),
       },
     };
   },
@@ -626,12 +628,12 @@ export const webUiMethods: Record<string, any> = {
      * 错了就静默走错。在这里挡掉，比让她在路上悄悄失败便宜得多。
      */
     const proto = clean.imageProtocol;
-    if (typeof proto === 'string' && proto !== 'openai' && proto !== 'comfyui') {
-      throw new Error(`生图后端只能是 openai 或 comfyui，收到的是「${proto}」`);
+    if (typeof proto === 'string' && !['openai', 'gemini', 'comfyui'].includes(proto)) {
+      throw new Error(`生图后端只能是 openai / gemini / comfyui，收到的是「${proto}」`);
     }
     const preset = clean.imagePreset;
-    if (typeof preset === 'string' && !['custom', 'doubao', 'openai', 'qwen'].includes(preset)) {
-      throw new Error(`云端服务商只能是 custom / doubao / openai / qwen，收到的是「${preset}」`);
+    if (typeof preset === 'string' && !['custom', 'doubao', 'openai', 'qwen', 'gemini'].includes(preset)) {
+      throw new Error(`云端服务商只能是 custom / doubao / openai / qwen / gemini，收到的是「${preset}」`);
     }
     const mark = clean.imageWatermark;
     if (typeof mark === 'string' && !['auto', 'off', 'crop'].includes(mark)) {
@@ -924,7 +926,12 @@ export const webUiMethods: Record<string, any> = {
           lodging: d.lodging ?? '',
           body: d.body,
         }));
-        return { days, dir: this.diary.current.dir, problem: this.diary.current.problem };
+        return {
+          days,
+          dir: this.diary.current.dir,
+          problem: this.diary.current.problem,
+          diaryEnabled: this.cfg.diaryEnabled !== false,
+        };
       }
       if (method === 'read') {
         const want = String((args?.[0] as string) ?? '').trim();
@@ -1340,6 +1347,7 @@ export const webUiMethods: Record<string, any> = {
         dir: this.diary.current.dir,
         days: this.diary.count(),
         problem: this.diary.current.problem,
+        enabled: this.cfg.diaryEnabled !== false,
       },
       /** 正在往回走。面板据此把按钮换成「正在回来」，不让连点。 */
       returning: this.st.returning,
