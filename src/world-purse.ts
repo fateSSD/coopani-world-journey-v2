@@ -224,11 +224,12 @@ export const purseMethods: Record<string, any> = {
    * 迟早写坏一次，而那次一定是她的账 —— 所以这里只递条子（`life-spend/<id>.json`），
    * 由 life 下次 tick 消费、去重、落盘。见 `references/20-跨扩展联动.md`。
    */
-  addSpent(n: number, note = ''): void {
-    if (!(n > 0)) return;
+  addSpent(n: number, note = '', meta?: { dateKey?: string; ref?: string }): string | null {
+    if (!(n > 0)) return null;
     const amount = Math.round(n);
     if (this.cfg.moneyEnabled) this.st = { ...this.st, spent: this.st.spent + amount };
-    if (this.cfg.moneyEnabled && this.cfg.payFromLife) this.queueLifeSpend(amount, note);
+    if (this.cfg.moneyEnabled && this.cfg.payFromLife) return this.queueLifeSpend(amount, note, undefined, 'spend', meta);
+    return null;
   },
 
 
@@ -248,10 +249,12 @@ export const purseMethods: Record<string, any> = {
       fitnessDelta?: number;
       moodlet?: { text: string; kind: 'good' | 'bad'; hours: number };
     },
-  ): void {
-    if (amount > 0 && (!this.cfg.moneyEnabled || this.cfg.payFromLife === false)) return;
+    kind: 'spend' | 'refund' = 'spend',
+    meta?: { dateKey?: string; ref?: string },
+  ): string | null {
+    if (amount > 0 && (!this.cfg.moneyEnabled || this.cfg.payFromLife === false)) return null;
     try {
-      if (!existsSync(join(this.opts.dataDir, 'life-state.json'))) return;
+      if (!existsSync(join(this.opts.dataDir, 'life-state.json'))) return null;
       /*
        * 递条子之前顺手清一次旧的 —— **不另起一个轮询**。
        * 她那边处理完会把 id 写进 `life-spend-settled.json`；这份回执是我们读的、
@@ -267,6 +270,9 @@ export const purseMethods: Record<string, any> = {
         JSON.stringify({
           id,
           at: this.realNow().toISOString(),
+          ...(kind === 'refund' ? { kind: 'refund' } : {}),
+          ...(meta?.dateKey ? { dateKey: String(meta.dateKey).slice(0, 16) } : {}),
+          ...(meta?.ref ? { ref: String(meta.ref).slice(0, 64) } : {}),
           amount,
           note: String(note || '').slice(0, 60),
           ...(effect?.vitalsDelta ? { vitalsDelta: effect.vitalsDelta } : {}),
@@ -274,8 +280,10 @@ export const purseMethods: Record<string, any> = {
           ...(effect?.moodlet ? { moodlet: effect.moodlet } : {}),
         }, null, 2),
       );
+      return id;
     } catch (e) {
       this.log?.warn(`这一笔没能递给她那边：${(e as Error)?.message ?? e}`);
+      return null;
     }
   },
 
@@ -369,6 +377,61 @@ export const purseMethods: Record<string, any> = {
       } catch { /* 坏文件不动，留给既有清理逻辑 */ }
     }
     return removed;
+  },
+
+  /**
+   * 换便宜房时撤回/冲减尚未结算的同日换房扣款条子；若已结算则递交带 `dateKey`/`ref` 的 `kind: 'refund'` 退差价条子。
+   */
+  refundLifeSpend(amount: number, note: string, opts?: { dateKey?: string; ref?: string }): void {
+    if (!this.cfg.moneyEnabled || this.cfg.payFromLife === false || !(amount > 0)) return;
+    if (!existsSync(join(this.opts.dataDir, 'life-state.json'))) return;
+    let rem = Math.round(amount);
+    const dir = join(this.opts.dataDir, 'life-spend');
+    const done = new Set<string>();
+    try {
+      const settledRaw = JSON.parse(readFileSync(join(this.opts.dataDir, 'life-spend-settled.json'), 'utf8'));
+      for (const x of (settledRaw?.settled ?? []) as { id?: string }[]) {
+        if (x?.id) done.add(String(x.id));
+      }
+    } catch { /* ignore */ }
+    const targetDate = opts?.dateKey ? String(opts.dateKey).slice(0, 16) : '';
+    let settledRef = '';
+    const cancelledIds = new Set<string>();
+    try {
+      const names = readdirSync(dir).filter((n) => n.endsWith('.json')).sort().reverse();
+      for (const name of names) {
+        const id = name.replace(/\.json$/, '');
+        const full = join(dir, name);
+        try {
+          const raw = JSON.parse(readFileSync(full, 'utf8')) as Record<string, unknown>;
+          const amt = Math.round(Number(raw?.amount ?? 0));
+          const ticketNote = String(raw?.note ?? '');
+          if (raw?.kind === 'refund' || !(amt > 0) || !/换酒店差价/.test(ticketNote)) continue;
+          if (targetDate && typeof raw?.dateKey === 'string' && raw.dateKey && raw.dateKey.slice(0, 16) !== targetDate) continue;
+          if (done.has(id)) {
+            if (!settledRef) settledRef = id;
+            continue;
+          }
+          if (rem <= 0) continue;
+          if (amt <= rem) {
+            unlinkSync(full);
+            cancelledIds.add(id);
+            rem -= amt;
+          } else {
+            writeFileSync(full, JSON.stringify({ ...raw, amount: amt - rem }, null, 2));
+            rem = 0;
+          }
+        } catch { /* ignore */ }
+      }
+    } catch { /* dir may not exist yet */ }
+    this.cleanupSpendTickets();
+    if (rem > 0) {
+      const useRef = (opts?.ref && !cancelledIds.has(opts.ref)) ? opts.ref : settledRef;
+      this.queueLifeSpend(rem, note, undefined, 'refund', {
+        ...(targetDate ? { dateKey: targetDate } : {}),
+        ...(useRef ? { ref: useRef } : {}),
+      });
+    }
   },
 
 

@@ -1,5 +1,13 @@
 # 更新日志
 
+## 2.15.8 — 2026-12-05（换酒店防暴涨/防透支/退差价四重修补与跨日条子隔离）
+
+- **换酒店价格上限与权重抽取防失控（`src/plan/lodging.ts`、`src/world-plan.ts`）**：
+  - 修复 `rerollLodging('nicer')` 忽略 `weight` 等概率抽高价行政套房（¥1350）以及 `withHotel()` 对国内酒店按 `base.price` 二次放大（最高突破 ¥2300）的隐患；现按真实权重抽取，仅对国内将酒店倍率上限收紧为 1.5x（海外维持 2.5x 上限）并叠加国内实价 `max(hotel.cost * 2.2, base.price)` 护栏。
+  - `changeLodging` 换更贵房型前先核验「模拟鱼生」可用余额（`purseLeft()`），超额时尝试在预算内挑选最舒适的升级档位（`pickAffordableNicerLodging`），仍不足时直接礼貌回绝并保留原住处，不再透支清零与触发应急借款。
+- **先贵后便宜双向平账、跨日隔离与重启保留 `ref`（`src/state.ts`、`src/world-purse.ts`、`src/world-plan.ts`、`test/lodging-refund.test.mjs`）**：
+  - 加价换房写入明确备注 `换酒店差价（...）`、携带 `dateKey` 并将 `lastLodgingSpend` 持久化进 `TripState`（跨 Core 重启不丢 `ref`）；同日未结算前换便宜房优先撤回/冲减未结扣款条子；若已结算或跨日换便宜房，发出带 `dateKey` 与 `ref` 的 `kind: 'refund'` 退差价条子交给 `life` 原路退回，严防昨日未结算条子被次日降级误吃。
+
 ## 2.15.7 — 2026-12-04（第一轮零损 Token 瘦身 & 对接「鱼鱼出行」房车租赁文件桥 v2、单源记账联动与独立日记渲染）
 
 - **第一轮零损 Token 瘦身（默认常驻基线 `9,093 → 3,482 tok`，降幅 `61.71%`）**：

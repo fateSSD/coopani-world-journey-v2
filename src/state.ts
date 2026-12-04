@@ -412,6 +412,8 @@ export interface TripState {
   spent: number;
   /** 打工挣的（元）。和花销分开记，判断钱够不够时用 `spent - earned`。 */
   earned: number;
+  /** 最近一次同日换酒店扣款条子（用于跨重启后同日退差价时关联 `ref`）。 */
+  lastLodgingSpend?: { readonly id: string; readonly dateKey: string } | null;
   /**
    * 第三方打车扩展交上来的车费（2026-11-10，车费桥）。
    *
@@ -676,6 +678,7 @@ export function initialState(homeId: string): TripState {
     pledge: null,
     spent: 0,
     earned: 0,
+    lastLodgingSpend: null,
     // 没装打车扩展时它永远是空的，不占地方。
     rideApplied: [],
     pets: {},
@@ -882,6 +885,12 @@ export class StateStore {
       earned: Number.isFinite(Number(r.earned)) && Number(r.earned) >= 0
         ? Math.round(Number(r.earned))
         : 0,
+      lastLodgingSpend: (() => {
+        const ls = r.lastLodgingSpend as { id?: unknown; dateKey?: unknown } | null | undefined;
+        return ls && typeof ls === 'object' && typeof ls.id === 'string' && ls.id && typeof ls.dateKey === 'string' && ls.dateKey
+          ? { id: ls.id, dateKey: ls.dateKey }
+          : null;
+      })(),
       /*
        * 车费桥的判重表（2026-11-10）。老状态里没有这一段 —— 读成空数组，不是「坏了」。
        *

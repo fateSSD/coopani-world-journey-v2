@@ -30,7 +30,7 @@ import { actionsPrompt } from './pet-vocab.ts';
 import { VersionCheck } from './version-check.ts';
 import { AMAP_KEY_NAME, IMAGE_KEY_NAME, adoptKey, readKey, type KeyPorts } from './secrets.ts';
 import {
-  rollLodging, rerollLodging, withHotel, lodgingLabel, camperLodging,
+  rollLodging, rerollLodging, pickAffordableNicerLodging, withHotel, lodgingLabel, camperLodging,
   type Lodging, type LodgingWant,
 } from './plan/lodging.ts';
 import { HotelDirectory } from './geo/hotels.ts';
@@ -1555,12 +1555,33 @@ export const planMethods: Record<string, any> = {
      */
     const facts = factsFor(here.id).filter((f) => f.name !== cur.name);
     const pois = base.name ? null : (facts.length ? facts : await this.hotels.hotels(here).catch(() => null));
-    const next = withHotel(base, pois, Math.random, here.priceIdx);
+    const abroad = here.country !== 'CN';
+    let next = withHotel(base, pois, Math.random, here.priceIdx, abroad);
+
+    const left = this.cfg.moneyEnabled ? this.purseLeft() : null;
+    if (w !== 'cheaper' && left !== null && next.price - cur.price > left) {
+      const affordableBase = pickAffordableNicerLodging(cur, Math.random, here.priceIdx, Math.max(0, left), abroad, terrainOf(here));
+      let fallbackNext = affordableBase ? withHotel(affordableBase, pois, Math.random, here.priceIdx, abroad) : null;
+      if (fallbackNext && fallbackNext.price > cur.price && fallbackNext.price - cur.price <= left) {
+        next = fallbackNext;
+      } else if (next.price > cur.price) {
+        return {
+          text: `换到更好的房型要补差价 ${next.price - cur.price} 块，你手头现在只有 ${left} 块不够，今晚先住 ${lodgingLabel(cur)}（${cur.price} 块）。`,
+        };
+      }
+    }
 
     const diff = next.price - cur.price;
-    if (this.cfg.moneyEnabled && diff > 0) this.addSpent(diff);
+    const dateKey = this.plan.dateKey;
+    if (this.cfg.moneyEnabled && diff > 0) {
+      const spendId = this.addSpent(diff, `换酒店差价（${lodgingLabel(next)}）`, { dateKey });
+      if (spendId) this.st = { ...this.st, lastLodgingSpend: { id: spendId, dateKey } };
+    }
     if (this.cfg.moneyEnabled && diff < 0) {
-      this.st = { ...this.st, spent: Math.max(0, this.st.spent + diff) };
+      const last = this.st.lastLodgingSpend;
+      const ref = last?.dateKey === dateKey ? last.id : undefined;
+      this.st = { ...this.st, spent: Math.max(0, this.st.spent + diff), lastLodgingSpend: null };
+      if (this.cfg.payFromLife) this.refundLifeSpend(-diff, `换酒店退差价（${lodgingLabel(next)}）`, { dateKey, ref });
     }
 
     /*

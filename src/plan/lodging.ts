@@ -531,12 +531,12 @@ export function rerollLodging(
      */
     const nicer = P.luxury.filter((x) => scaleNum(x.price, scale) > cur.price);
     if (nicer.length && (rich || cur.tier === 'view' || cur.tier === 'budget')) {
-      const raw = nicer[Math.floor(rnd() * nicer.length) % nicer.length]!;
+      const raw = pick(nicer, rnd);
       return { tier: 'luxury', ...raw, price: scaleNum(raw.price, scale) };
     }
     const view = P.view.filter((x) => scaleNum(x.price, scale) > cur.price);
     if (view.length) {
-      const raw = view[Math.floor(rnd() * view.length) % view.length]!;
+      const raw = pick(view, rnd);
       return { tier: 'view', ...raw, price: scaleNum(raw.price, scale) };
     }
     return sibling('view');
@@ -548,6 +548,33 @@ export function rerollLodging(
     if (next.kind !== cur.kind) return next;
   }
   return sibling(cur.tier === 'view' ? 'view' : 'budget');
+}
+
+/**
+ * 在预算上限（`cur.price + maxExtra`）内挑选更贵一档的候选房型（按权重抽取）。
+ */
+export function pickAffordableNicerLodging(
+  cur: Lodging,
+  rnd: () => number,
+  priceIdx: number,
+  maxExtra: number,
+  abroad = false,
+  terrain?: Terrain,
+): Lodging | null {
+  const P = poolsOf(abroad, terrain);
+  const scale = abroad ? abroadFactor(priceIdx) : priceIdx;
+  const canAfford = (raw: PoolItem) => {
+    const p = scaleNum(raw.price, scale);
+    return p > cur.price && p - cur.price <= maxExtra;
+  };
+  const candidates: (Lodging & { weight?: number })[] = [
+    ...P.view.filter(canAfford).map((raw) => ({ tier: 'view' as const, ...raw, price: scaleNum(raw.price, scale) })),
+    ...P.luxury.filter(canAfford).map((raw) => ({ tier: 'luxury' as const, ...raw, price: scaleNum(raw.price, scale) })),
+  ];
+  if (!candidates.length) return null;
+  const picked = pick(candidates, rnd);
+  const { weight: _w, ...lodging } = picked;
+  return lodging;
 }
 
 /*
@@ -825,8 +852,14 @@ export function withHotel(
     const median = mid(sameTier) ?? mid(costs(pois));
     if (!median || !(base.price > 0)) return Math.round(hotel.cost);
     const scaled = base.price * (hotel.cost / median);
-    /* 上下各夹一道：最贵不到这一档基准的 2.5 倍，最便宜不低于 0.5 倍 */
-    return Math.round(Math.min(Math.max(scaled, base.price * 0.5), base.price * 2.5));
+    /* 上下各夹一道：国内最贵不到这一档基准的 1.5 倍（国外维持 2.5 倍），最便宜不低于 0.5 倍；国内实价有兜底护栏防二次放大 */
+    const maxMult = abroad ? 2.5 : 1.5;
+    let capped = Math.min(Math.max(scaled, base.price * 0.5), base.price * maxMult);
+    if (!abroad && hotel.cost > 0) {
+      const realCeiling = Math.max(Math.round(hotel.cost * 2.2), Math.round(base.price));
+      capped = Math.min(capped, realCeiling);
+    }
+    return Math.round(capped);
   };
   if (semantic) {
     return {
