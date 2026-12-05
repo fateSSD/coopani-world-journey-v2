@@ -152,3 +152,28 @@ test('还在等的那几天不许编互动 —— 人还没露面', () => {
   assert.match(line, /等着|人还没露面/);
   assert.equal(line.split('\n').length, 1, `等人期间冒出了互动：${line}`);
 });
+
+test('超期了不许再说「最后一天」—— 她只是决定再待一天', () => {
+  /*
+   * 2026-12-05 读者 zzy1053：3 天的约，12-04 说「今天是第 3 天，这是最后一天」，
+   * 12-05 又说「今天是第 4 天，这是最后一天」—— 同一句话连播两天，
+   * 用户听到的是「昨天说散伙，今天还在一起」。
+   *
+   * 根因是 `n >= p.days` 两档写法，`n > p.days` 没有单独分支。
+   * 措辞按 `world-purse.ts` 的同款判据：待满了不是她的失约。
+   */
+  const w = bare();
+  const line = w.mateLine(PLEDGE, 'chengdu', 3); // 第 4 天（约好 3 天）
+  assert.match(line, /第 4 天/, line);
+  assert.doesNotMatch(line, /最后一天/, `昨天已经说过散伙，今天不许再说：${line}`);
+  assert.doesNotMatch(line, /还剩 0 天|还剩 -/, `不许出现负数或 0 天：${line}`);
+  assert.match(line, /待满|人还都在/, `要说清日子过了、人还在：${line}`);
+});
+
+test('第 3 天与第 4 天说的不是同一句话', () => {
+  const w = bare();
+  const d3 = w.mateLine(PLEDGE, 'chengdu', 2);
+  const d4 = w.mateLine(PLEDGE, 'chengdu', 3);
+  assert.match(d3, /最后一天/, d3);
+  assert.doesNotMatch(d4, /最后一天/, `第 4 天和第 3 天用同一句 = 连播两天：${d4}`);
+});
