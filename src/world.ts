@@ -93,7 +93,11 @@ import {
   type PromptFields,
 } from './prompt-editor.ts';
 import { cropBottom, WATERMARK_CROP_RATIO } from './png-crop.ts';
-import { PhotoBook, type PhotoRecord } from './photo-book.ts';
+import { PhotoBook, type PhotoRecord, type JourneyPhotoPromptMeta } from './photo-book.ts';
+import {
+  ImagePromptCenter, centerErrorText,
+  type CenterBackendCaps, type CenterCompileResult, type CenterReferencePolicy,
+} from './image-prompt-center/index.ts';
 import { PartyLog } from './party-log.ts';
 import { UiStore, hm, remainText, type UiSnapshot, type UiTimelineItem, type UiLeg } from './ui.ts';
 
@@ -208,6 +212,9 @@ export class JourneyWorld implements World {
 
   /** 照片簿：她拍过哪些张。只存句柄，字节在宿主媒体库。 */
   private readonly photos: PhotoBook;
+
+  /** 生图提示词中心（IPC/1）消费者：只读发布包 + 本 World 的 LKG。 */
+  public readonly imagePromptCenter: ImagePromptCenter;
 
   private readonly partyLog: PartyLog;
 
@@ -417,6 +424,12 @@ export class JourneyWorld implements World {
     this.diary = new DiaryStore(opts.dataDir);
     this.travelMemory = new TravelMemoryStore(opts.dataDir);
     this.photos = new PhotoBook(opts.dataDir);
+    this.imagePromptCenter = new ImagePromptCenter({
+      dataDir: opts.dataDir,
+      world: 'journey',
+      worldVersion: PKG_VERSION,
+      log: { warn: (msg: string) => this.log?.warn(msg), info: (msg: string) => this.log?.info(msg) },
+    });
     /*
      * 同行记录（2026-11-11）：只回答「我参与过哪几趟」，好让面板找回服务端那张卡。
      * 放在 dataDir 而不是 memoryDir —— uid 按机器分，卡也是按那个 uid 留的，
@@ -500,12 +513,24 @@ export class JourneyWorld implements World {
       onAfterWrite: (backend) => {
         this.lastObservedBackendSig = backend.signature;
       },
+      /*
+       * 写通道闸门（IPC/1）。来源是 center 时，本地正文/方案/模块一律不许写 ——
+       * 中心是唯一权威，这边再写就是两份真相，而用户只会看到「规则怎么不生效」。
+       */
+      guardWrite: () => {
+        if (this.imagePromptSource() === 'center') throw new Error(this.promptManagedText());
+      },
     });
     this.st = initialState('lanzhou');
   }
 
   private async maybeAutoSwitchPrompts(trigger: string): Promise<boolean> {
     if (this.promptAutoSwitching) return false;
+    /*
+     * 来源是中心时**连试都不试**。自动切换的本质是写正文，而正文现在归中心管；
+     * 放它跑一趟只会白读一次配置，然后在日志里留一句「切换失败」吓人。
+     */
+    if (this.imagePromptSource() === 'center') return false;
     this.promptAutoSwitching = true;
     try {
       const res = await this.promptEditor.checkModelSwitch(trigger);
@@ -524,8 +549,48 @@ export class JourneyWorld implements World {
   }
 
 
-  private get cfg(): JourneyConfigSection { return this.opts.cfg; }
+  /** 写通道被中心接管时给用户/模型看的那一句话（面板与工具共用）。 */
+  promptManagedText(): string {
+    return '提示词已切换到外部「生图提示词中心」管理，本地的正文/方案/模块/模板/回滚写入已关闭；'
+      + '切回 builtin 后原有内容仍在，不会丢。';
+  }
 
+  /**
+   * IPC/1 迁移导出（`imagePromptExportLegacy`）。
+   *
+   * 把本地这一摊提示词数据整包交给「生图提示词中心」，让用户不用一条条手抄。
+   * **纯读**：不写盘、不改配置、不动活对象。字段白名单由中心适配器统一加版本头 ——
+   * 导出的东西会进别人的仓库，多带一格 `imageKey` 就是事故。
+   */
+  promptLegacyExport(): Record<string, unknown> {
+    const store = this.promptEditorStore;
+    const draft = store.loadModuleDraft();
+    const history = store.loadHistory();
+    const profiles = store.loadProfiles();
+    return this.imagePromptCenter.exportLegacy({
+      fields: {
+        imagePromptSource: this.imagePromptSource(),
+        imageStyle: this.cfg.imageStyle || '',
+        imageCast: this.cfg.imageCast || '',
+        imageStyleCast: this.cfg.imageStyleCast || '',
+        imageCastChance: this.cfg.imageCastChance ?? 1,
+        imageUseRefs: this.cfg.imageUseRefs !== false,
+        imageRefs: this.cfg.imageRefs || '',
+        comfyNegative: this.cfg.comfyNegative || '',
+      },
+      modules: store.loadModuleDocument(),
+      profiles,
+      templates: store.loadModuleTemplates(),
+      drafts: draft ? [draft] : [],
+      historySummary: { count: history.length, latest: history[0]?.id ?? null },
+      negativeSources: (this.cfg.comfyNegative ?? '').trim() ? ['comfyNegative'] : [],
+      warnings: [
+        '模块化编译会在正文后追加场景/参考/脸参/方向包装，迁移到中心时需按旧版最终请求文本核对',
+      ],
+    });
+  }
+
+  private get cfg(): JourneyConfigSection { return this.opts.cfg; }
   /**
    * 房车文件桥轮询/超时参数：默认透传空对象，由 `rv-bridge.ts` 内部使用墙钟，
    * 既遵守 world 模块不直调墙钟的护栏，也避免被测试里冻结的 `this.opts.now` 锁死轮询。

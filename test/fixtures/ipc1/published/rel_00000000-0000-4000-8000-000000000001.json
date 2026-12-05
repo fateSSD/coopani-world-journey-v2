@@ -1,0 +1,133 @@
+{
+  "protocol": "coopanion.image-prompts",
+  "protocolVersion": 1,
+  "revision": "rel_00000000-0000-4000-8000-000000000001",
+  "publishedAt": "2026-12-05T00:00:00Z",
+  "engineId": "ipc-template/1",
+  "requiredFeatures": [],
+  "document": {
+    "schemaVersion": 2,
+    "commonModules": [
+      {
+        "id": "style",
+        "name": "style",
+        "category": "presentation",
+        "channel": "positive",
+        "scope": "all",
+        "mode": "fixed",
+        "enabled": true,
+        "priority": 0,
+        "prompt": "Natural photography.",
+        "candidates": []
+      },
+      {
+        "id": "compose",
+        "name": "compose",
+        "category": "presentation",
+        "channel": "positive",
+        "scope": "character",
+        "mode": "fixed",
+        "enabled": true,
+        "priority": 0,
+        "prompt": "Keep the composition clear.",
+        "candidates": []
+      }
+    ],
+    "profiles": [
+      {
+        "id": "life-photo",
+        "target": {
+          "world": "life",
+          "purpose": "photo"
+        },
+        "modules": [
+          {
+            "id": "scene",
+            "name": "scene",
+            "category": "presentation",
+            "channel": "positive",
+            "scope": "all",
+            "mode": "scene",
+            "enabled": true,
+            "priority": 0,
+            "prompt": "Room: {{life.room}}.",
+            "candidates": []
+          },
+          {
+            "id": "blur",
+            "name": "blur",
+            "category": "presentation",
+            "channel": "negative",
+            "scope": "all",
+            "mode": "fixed",
+            "enabled": true,
+            "priority": 0,
+            "prompt": "Avoid blur.",
+            "candidates": []
+          }
+        ],
+        "modelOverrides": [],
+        "referencePolicy": {
+          "character": "face-only",
+          "outfit": "auto",
+          "scene": "auto",
+          "props": "auto",
+          "maxImages": 4
+        },
+        "requiredFeatures": []
+      },
+      {
+        "id": "journey-photo",
+        "target": {
+          "world": "journey",
+          "purpose": "photo"
+        },
+        "modules": [
+          {
+            "id": "scene",
+            "name": "scene",
+            "category": "presentation",
+            "channel": "positive",
+            "scope": "all",
+            "mode": "scene",
+            "enabled": true,
+            "priority": 0,
+            "prompt": "Travel location: {{place}}.",
+            "candidates": []
+          }
+        ],
+        "modelOverrides": [
+          {
+            "id": "example",
+            "priority": 1,
+            "match": {
+              "model": "demo-model"
+            },
+            "modules": [
+              {
+                "id": "style",
+                "name": "style",
+                "category": "presentation",
+                "channel": "positive",
+                "scope": "all",
+                "mode": "fixed",
+                "enabled": true,
+                "priority": 0,
+                "prompt": "Watercolor illustration.",
+                "candidates": []
+              }
+            ]
+          }
+        ],
+        "referencePolicy": {
+          "character": "face-only",
+          "outfit": "auto",
+          "scene": "auto",
+          "props": "auto",
+          "maxImages": 4
+        },
+        "requiredFeatures": []
+      }
+    ]
+  }
+}

@@ -667,6 +667,13 @@ const SET = {
     timeoutHint: '0＝默认（本地 180、云端 90）。超时只是还没画完，不是坏了。',
     photoDir: '照片额外存一份到',
     photoDirHint: '这是备份，不是搬家 —— 主份永远在日记目录的 media/ 下（月报里嵌的是那边）。只对之后拍的照片起作用。',
+    promptSource: '提示词从哪儿来',
+    promptSourceHint: '内置＝用这个扩展自己的提示词模块与设置。提示词中心＝读「生图提示词中心」发布的规则；选了之后本地那套写入口会关掉，但内容不会丢，切回来还在。',
+    sources: { builtin: '内置', center: '提示词中心' },
+    centerCurrent: '已接入 · 当前版本',
+    centerCached: '已接入 · 上次验证的版本',
+    centerBlocked: '选了提示词中心，但没找到可用的发布包',
+    centerBuiltin: '没接中心，用扩展自己的提示词',
     pickDir: '选目录',
     more: '生图的全部设置都在这一页了 —— 「配置」页不再有生图条目。照片主份永远跟着日记目录走。',
     loadFail: '读不出当前设置：',
@@ -733,6 +740,13 @@ const SET = {
     timeoutHint: '0 = default (180 local, 90 cloud). A timeout means “not finished yet”, not “broken”.',
     photoDir: 'Also copy photos to',
     photoDirHint: 'This is a backup, not a move — the primary copy always lives in the diary folder’s media/. Applies to new photos only.',
+    promptSource: 'Where prompts come from',
+    promptSourceHint: 'Built-in uses this extension’s own prompt modules and settings. Prompt center reads the rules published by the image prompt center; the local write entry points are then closed, but nothing is deleted — switch back and it is all still there.',
+    sources: { builtin: 'Built-in', center: 'Prompt center' },
+    centerCurrent: 'Connected · current release',
+    centerCached: 'Connected · last verified release',
+    centerBlocked: 'Prompt center selected, but no usable release found',
+    centerBuiltin: 'Not connected; using the built-in prompts',
     pickDir: 'Choose folder',
     more: 'Every image setting now lives on this page — the Config page no longer has image entries.',
     loadFail: 'Cannot read current settings: ',
@@ -2650,6 +2664,8 @@ export default {
         ctx.root.append(app);
 
         let data = null;
+        /* 中心的可用状态（`imagePromptCapabilities` 的回执）。只用来渲染那一行小字。 */
+        let centerInfo = null;
         const draft = {
           protocol: 'openai',
           preset: 'custom',
@@ -2672,6 +2688,8 @@ export default {
           watermark: 'auto',
           timeoutSec: 0,
           photoDir: '',
+          /* 提示词来源（IPC/1）。默认内置 —— 磁盘上出现发布包也不自己切。 */
+          promptSource: 'builtin',
         };
 
         const seg = el('div', 'jr-set-seg');
@@ -2950,10 +2968,33 @@ export default {
          * 「配置」页少一屏的代价不是少一屏，是**这六项从此没有入口**。
          * 它们和协议无关（云端本地都吃），所以不随上面的切换重绘。
          */
+        /** 「提示词来源」那一行的小字：把中心的状态翻成人话。 */
+        const sourceHint = () => {
+          if (draft.promptSource !== 'center') return S.centerBuiltin;
+          const st = centerInfo && centerInfo.status;
+          const rev = (centerInfo && (centerInfo.activeRevision || centerInfo.lastGoodRevision)) || '';
+          if (st === 'current') return `${S.centerCurrent} ${rev}`.trim();
+          if (st === 'cached') return `${S.centerCached} ${rev}`.trim();
+          if (st === 'blocked') return S.centerBlocked;
+          return S.promptSourceHint;
+        };
+
         const drawOther = () => {
           otherBox.replaceChildren();
           if (!data) return;
           otherBox.append(el('h2', 'jr-set-h2', S.other));
+          /*
+           * 提示词来源（IPC/1）。**状态必须紧挨着开关**：
+           * 选了「提示词中心」但发布包坏了或者根本没装，照片是拍不出来的 ——
+           * 这一行要说清现在是「已接入」还是「找不到发布包」，
+           * 不能让人以为点一下就生效了。
+           */
+          otherBox.append(chipRow(
+            S.promptSource, sourceHint(),
+            [{ id: 'builtin', label: S.sources.builtin }, { id: 'center', label: S.sources.center }],
+            draft.promptSource,
+            (id) => { draft.promptSource = id; drawOther(); },
+          ));
           otherBox.append(checkRow(S.minimal, S.minimalHint, draft.minimal, (v) => { draft.minimal = v; }));
           otherBox.append(field(S.style, S.styleHint, draft.style, (v) => { draft.style = v; }, ''));
           otherBox.append(field(S.cast, S.castHint, draft.cast, (v) => { draft.cast = v; }, ''));
@@ -3056,6 +3097,7 @@ export default {
           draft.watermark = data.watermark || 'auto';
           draft.timeoutSec = Number(data.timeoutSec) || 0;
           draft.photoDir = data.photoDir || '';
+          draft.promptSource = data.promptSource === 'center' ? 'center' : 'builtin';
           draft.key = '';
           drawSeg();
           drawBody();
@@ -3063,9 +3105,23 @@ export default {
           drawNote();
         };
 
+        /*
+         * 中心状态单独问一次，**不阻塞首屏**：这一行小字只影响「现在到底连上了没有」，
+         * 读发布包要算 sha256，没道理让整页等它。
+         */
+        const loadCenter = async () => {
+          try {
+            centerInfo = await ctx.invoke('imagePromptCapabilities');
+          } catch {
+            centerInfo = null;
+          }
+          drawOther();
+        };
+
         const load = async () => {
           try {
             applySnapshot(await ctx.invoke('imageSettings'));
+            void loadCenter();
           } catch (e) {
             /*
              * **读不到当前值就不许写。** 这时草稿全是初始值（地址空、模型空），
@@ -3126,6 +3182,8 @@ export default {
           values.imageWatermark = draft.watermark;
           values.imageTimeoutSec = draft.timeoutSec;
           values.photoDir = draft.photoDir.trim();
+          /* 提示词来源：内置 / 中心。**每次保存都提交** —— 它是这一页唯一的全局开关。 */
+          values.imagePromptSource = draft.promptSource;
 
           saveBtn.disabled = true;
           status.textContent = S.saving;
@@ -3220,8 +3278,20 @@ export default {
 
         const statusLine = el('div', 'jpe-status-bar');
         statusLine.hidden = true;
+        /*
+         * 提示词由外部中心接管时的横幅（IPC/1）。
+         *
+         * 这一页的按钮**还在**，但后端一律会拒 —— 与其让人点一下再收到一句报错，
+         * 不如一进来就说清「这里现在只读，改规则去中心」。导出按钮仍然可用：
+         * 那是迁移用的，恰恰是切过去之后最需要的一个动作。
+         */
+        const centerBanner = el('div', 'jpe-status-bar is-warn');
+        centerBanner.hidden = true;
+        centerBanner.textContent = isZh
+          ? '提示词由「生图提示词中心」管理：本页的保存/方案/模块/回滚已关闭，只保留查看与导出。要改规则请到中心，或在「生图设置」页切回「内置」。'
+          : 'Prompts are managed by the image prompt center: saving, profiles, modules and rollback are closed here. Edit rules in the center, or switch back to Built-in on the Image Settings page.';
         const bodyHost = el('div', 'jpe-body-host');
-        app.append(navRow, statusLine, bodyHost);
+        app.append(navRow, centerBanner, statusLine, bodyHost);
 
         let activeTab = 'profiles';
         let expandedProfileId = null;
@@ -3273,7 +3343,8 @@ export default {
         const renderProfilesView = async () => {
           bodyHost.replaceChildren(el('div', 'jpe-empty', isZh ? '正在读取生图提示词配置…' : 'Loading prompt settings…'));
           try {
-            const { state, profiles } = await ctx.invoke('overview', []);
+            const { state, profiles, promptSource } = await ctx.invoke('overview', []);
+            centerBanner.hidden = promptSource !== 'center';
             const backend = state.activeBackend || {};
             const matched = state.matchedProfile;
 

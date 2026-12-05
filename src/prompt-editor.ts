@@ -1338,8 +1338,20 @@ export function createPromptEditorService(deps: {
   store: PromptEditorStore;
   getConfig?: () => { promptAutoSwitch?: boolean };
   onAfterWrite?: (backend: ImageBackendMeta) => void;
+  /**
+   * 写通道闸门（IPC/1）。
+   *
+   * 提示词来源切到外部「生图提示词中心」之后，正文/方案/模块这三条写通道
+   * **必须一起关掉** —— 中心才是唯一权威，这边再写就成了两份真相。
+   * 抛错而不是静默返回，是因为调用方（面板、工具、自动切换）都得知道
+   * 「这次没写成」，而不是以为写成功了。
+   *
+   * 挂在服务里而不是分别挂面板和工具：写入口有十来处，漏一处就是一个
+   * 悄悄覆盖中心规则的口子。
+   */
+  guardWrite?: () => void;
 }) {
-  const { bridge, store, getConfig = () => ({}), onAfterWrite } = deps;
+  const { bridge, store, getConfig = () => ({}), onAfterWrite, guardWrite } = deps;
   let checking = false;
 
   function isAutoSwitchEnabled(): boolean {
@@ -1525,6 +1537,7 @@ export function createPromptEditorService(deps: {
   }
 
   async function saveChanges(args: Record<string, unknown> = {}) {
+    guardWrite?.();
     assertOptionalString(args, 'reason');
     assertOptionalString(args, 'expectedBaseHash');
     assertOptionalBoolean(args, 'force');
@@ -1695,6 +1708,8 @@ export function createPromptEditorService(deps: {
   }
 
   async function rollbackPrompt(args: Record<string, unknown> = {}) {
+    /* 只看不写（`previewOnly`）不受闸门限制：那是用户在确认「回滚会变成什么样」。 */
+    if (args.previewOnly !== true) guardWrite?.();
     assertOptionalString(args, 'snapshotId');
     assertOptionalString(args, 'target');
     assertOptionalBoolean(args, 'previewOnly');
@@ -1855,6 +1870,7 @@ export function createPromptEditorService(deps: {
   }
 
   async function saveProfile(args: Record<string, unknown> = {}) {
+    guardWrite?.();
     assertOptionalString(args, 'profileId');
     assertOptionalString(args, 'name');
     assertOptionalString(args, 'matchModel');
@@ -1936,6 +1952,7 @@ export function createPromptEditorService(deps: {
   }
 
   async function applyProfile(args: Record<string, unknown> = {}) {
+    if (args.previewOnly !== true) guardWrite?.();
     assertOptionalString(args, 'profileId');
     assertOptionalBoolean(args, 'previewOnly');
     assertOptionalString(args, 'reason');
@@ -2043,6 +2060,7 @@ export function createPromptEditorService(deps: {
   }
 
   async function deleteProfile(args: Record<string, unknown> = {}) {
+    guardWrite?.();
     assertOptionalString(args, 'profileId');
     const id = typeof args.profileId === 'string' ? args.profileId.trim() : '';
     if (!id) throw new TypeError('profileId 不能为空');
@@ -2063,6 +2081,20 @@ export function createPromptEditorService(deps: {
    * 同一模型下手动微调提示词不会触发覆盖。
    */
   async function checkModelSwitch(trigger = 'manual') {
+    /*
+     * 随模型自动切换本质上是**写正文**。来源切到中心之后它必须停手，
+     * 否则换个模型就悄悄把中心发布的规则顶掉，而用户完全看不到这一步。
+     *
+     * 判据用 `guardWrite` 本身（试一下、接住），不另设一个「是否接管」的开关 ——
+     * 两处各写一份判断，迟早出现「闸门关了但自动切换还在写」。
+     */
+    if (guardWrite) {
+      try {
+        guardWrite();
+      } catch (e) {
+        return { status: 'managed-externally' as const, reason: (e as Error).message };
+      }
+    }
     if (checking) return { status: 'busy' as const };
     checking = true;
     try {
@@ -2247,6 +2279,7 @@ export function createPromptEditorService(deps: {
   }
 
   function discardPendingModules(args: Record<string, unknown> = {}) {
+    guardWrite?.();
     const pending = store.loadModuleDraft();
     if (!pending || args.revision !== moduleRevision(pending.document)) {
       throw new Error('草稿已变化，请刷新');
@@ -2260,6 +2293,7 @@ export function createPromptEditorService(deps: {
   }
 
   async function saveModules(args: Record<string, unknown> = {}) {
+    guardWrite?.();
     const document = validateModuleDocument(args.document);
     const previous = store.loadModuleDocument();
     if (args.pendingRevision) {
@@ -2284,6 +2318,7 @@ export function createPromptEditorService(deps: {
   }
 
   function manageModuleTemplate(args: Record<string, unknown> = {}) {
+    guardWrite?.();
     const name = typeof args.name === 'string' ? args.name.trim() : '';
     if (!name || name.length > 80 || Object.hasOwn(Object.prototype, name) || name === 'prototype') {
       throw new Error('模板名称无效');

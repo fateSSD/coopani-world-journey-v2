@@ -46,7 +46,14 @@ export interface LocalMoment {
 
 const WEEKDAYS: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
 
-function partOf(decimal: number): DayPart {
+/**
+ * 小数小时 → 时段。
+ *
+ * **导出**（2026-12-01）：IPC/1 的 `timePhase`（day/night/dawn/dusk）也要用这套分界。
+ * 两个地方各写一张表，迟早出现「提示词说天刚亮、发布规则按白天给」——
+ * 而那种错在照片上看不出来，只会觉得"这规则没用"。
+ */
+export function dayPartOf(decimal: number): DayPart {
   if (decimal < 4) return 'late';
   if (decimal < 6.5) return 'dawn';
   if (decimal < 11) return 'morning';
@@ -73,7 +80,7 @@ export function localMoment(at: Date, tz: string): LocalMoment {
     minute,
     decimal,
     weekday: WEEKDAYS[get('weekday')] ?? 0,
-    part: partOf(decimal),
+    part: dayPartOf(decimal),
   };
 }
 

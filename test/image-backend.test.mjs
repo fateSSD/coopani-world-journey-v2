@@ -178,6 +178,8 @@ test('defaults 里的键都能在 schema 里找到 —— 拼错了没人会发�
     /* 2026-11-20：补拍留不留当天那张，开关在相册页，同属面板白名单。 */
     'imageKeepAll',
     'imageTimeoutSec', 'imageKey',
+    /* 2026-12-01：提示词来源（builtin / center，IPC/1）。同样是面板自己读写的一项。 */
+    'imagePromptSource',
   ]);
   const declared = new Set();
   for (const g of journeyConfigGroups()) {

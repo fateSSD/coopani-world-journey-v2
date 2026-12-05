@@ -197,6 +197,12 @@ export interface JourneyConfigSection extends WorldSection {
    */
   imageProtocol: string;
   /**
+   * 生图提示词来源（IPC/1）：`builtin` = 本扩展原有模块/方案/经典提示词；
+   * `center` = 只读外部「生图提示词中心」发布包。升级默认 builtin，
+   * 只有用户显式切换才改变行为；v2 文件存在也不会自动切。
+   */
+  imagePromptSource: 'builtin' | 'center';
+  /**
    * 云端服务商预设（2026-11-14）。
    *
    * 选一个就把「接口地址 / 模型 ID / 合规尺寸」三样填好，用户只需要贴密钥。
@@ -446,6 +452,7 @@ export const JOURNEY_DEFAULTS = (): JourneyConfigSection => ({
    * 选 ComfyUI 是明确动作，不会因为地址长得像本地就被切成另一条协议。
    */
   imageProtocol: 'openai',
+  imagePromptSource: 'builtin',
   /*
    * 默认「自定义」：什么都不预设，地址模型全手填 —— 老配置升上来就是这一档。
    *

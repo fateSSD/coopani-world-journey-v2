@@ -1,5 +1,22 @@
 # 更新日志
 
+## 2.15.9 — 2026-12-05（接入「生图提示词中心」IPC/1：只读消费、执行回执与写通道闸门）
+
+- **接入外部「生图提示词中心」只读发布包（`src/image-prompt-center/`、`src/config.ts`、`src/world-photo.ts`、`src/world.ts`）**：
+  - 新增 `imagePromptSource`（`builtin` / `center`，默认 `builtin`）与随包分发的 IPC/1 运行时（`runtime/{schema,compile,store}.mjs`，与 life 同一份实现）。**磁盘上出现 v2 发布包不会自动切换** —— 切不切由用户在「生图设置」页决定。
+  - 新增消费者适配器 `ImagePromptCenter`：`active.json` 校验（协议/版本/引擎/sha256）、LKG 缓存（`<dataDir>/journey-prompt-center-cache/v2/last-good.json`，只在完整编译成功后更新）、`status` 四态（builtin / current / cached / blocked）。发布包损坏时退回上次验证成功的版本并记日志；连 LKG 都没有时**在调用图片接口之前**失败。
+  - `maybePhoto()` 增加 center 分支：正向/负向由发布规则编译，参考图按发布 `referencePolicy` × 后端实际上限收敛；照片记录新增 `promptMeta`（revision / releaseHash / engineId / sceneSnapshot / moduleSeed / usedModuleIds / positive / negative / negativeAction / referenceIds / referenceHashes / backendFingerprint / cfg / warnings），重载时按白名单归一不丢字段。
+- **重拍两种语义贯通（`src/world-photo.ts`、`src/world-webui.ts`）**：
+  - `regen` 新增第三参 `mode`：`current`（默认）用**历史场景快照 + 当前发布规则**重编译；`recorded` 用这张照片当初的正文与负向原样重试。老调用方（只传 handle + prompt）行为不变。
+  - 夜拍 `cfg` 判据收敛为单点 `comfyCfg`：重拍旧照片时跟着旧记录走，不再因为「现在是白天」把 3.3 丢回默认值。
+- **写通道闸门与迁移导出（`src/prompt-editor.ts`、`src/world.ts`、`src/world-webui.ts`）**：
+  - 新增 `guardWrite` 依赖并在服务层单点拦截正文/方案/模块/模板/回滚写入（面板与工具共用同一处闸门，不各写一份）；`checkModelSwitch` 在接管后直接返回 `managed-externally`，「随模型自动切换」不再悄悄顶掉中心规则。
+  - 新增 `imagePromptCapabilities`（跨面板，`testGenerate=false`，`coverage.cover=unavailable`）、`imagePromptPreview`（只读，不写相册/不调图片接口）、`imagePromptExportLegacy`（只给提示词白名单，不夹带密钥与工作流）。
+- **负向语义与时段口径修正（`src/comfy.ts`、`src/clock.ts`）**：
+  - ComfyUI 负向：**显式非空的负向找不到节点时明确报错**（原来静默跳过，用户填的字一个都没生效且看不出来）；空串（明确清空）与仅夜间补语仍不报错。
+  - `clock.ts` 导出 `dayPartOf()`，`centerTimePhase()` 改为由它派生 —— 一天的分界全仓只此一张表，不再有「提示词说天没亮、规则按白天挑模块」。
+- **面板（`dist/webui.js`）**：「生图设置」页新增「提示词从哪儿来」开关与状态行（已接入 / 上次验证的版本 / 找不到发布包）；「提示词」页在中心模式下顶部挂只读横幅，保存/方案/模块/回滚关闭而查看与导出仍可用。
+
 ## 2.15.8 — 2026-12-05（换酒店防暴涨/防透支/退差价四重修补与跨日条子隔离）
 
 - **换酒店价格上限与权重抽取防失控（`src/plan/lodging.ts`、`src/world-plan.ts`）**：

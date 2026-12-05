@@ -527,6 +527,12 @@ export const webUiMethods: Record<string, any> = {
       watermark: (c.imageWatermark ?? 'auto').trim() || 'auto',
       timeoutSec: Number(c.imageTimeoutSec) || 0,
       photoDir: (c.photoDir ?? '').trim(),
+      /*
+       * 提示词从哪儿来（IPC/1）。**只回一个字符串**，不回中心状态：
+       * 这份快照被 `bridge.readPrompts()` 每次读提示词都调一次，
+       * 而状态那一项要读发布包、算 sha256 —— 状态另有 `imagePromptCapabilities`。
+       */
+      promptSource: this.imagePromptSource(),
       hasKey: Boolean(this.imageKey()),
       keyInEnv: Boolean((this.opts.keys?.read?.(IMAGE_KEY_NAME) ?? '').trim()),
       note: backend.note,
@@ -581,6 +587,8 @@ export const webUiMethods: Record<string, any> = {
       /* 相册留不留当天的旧图（2026-11-20）。 */
       'imageKeepAll',
       'imageWatermark', 'imageTimeoutSec', 'photoDir',
+      /* 提示词来源（IPC/1）：builtin / center。默认 builtin，切过去要用户自己点。 */
+      'imagePromptSource',
     ]);
     /*
      * 三个类型分家。
@@ -638,6 +646,14 @@ export const webUiMethods: Record<string, any> = {
     const mark = clean.imageWatermark;
     if (typeof mark === 'string' && !['auto', 'off', 'crop'].includes(mark)) {
       throw new Error(`水印只能是 auto / off / crop，收到的是「${mark}」`);
+    }
+    /*
+     * 提示词来源只有两档，而且**不会因为磁盘上出现了 v2 发布包就自己切过去**。
+     * 写进来一个认不出的值，表现是「照片突然全按另一套规则出」—— 静默、且很难查。
+     */
+    const src = clean.imagePromptSource;
+    if (typeof src === 'string' && !['builtin', 'center'].includes(src)) {
+      throw new Error(`提示词来源只能是 builtin / center，收到的是「${src}」`);
     }
 
     if (this.opts.persist) {
@@ -697,6 +713,12 @@ export const webUiMethods: Record<string, any> = {
       }
       return snap;
     }
+    /*
+     * **`imagePromptCapabilities` 也跨面板**：来源下拉框在「生图设置」页，
+     * 状态文字（已接入 / 上次验证的版本 / 没找到发布包）也要在那儿显示。
+     * 放进 prompts 页签的话，设置页就得自己再拼一份同样的判断 —— 那是两份真相。
+     */
+    if (method === 'imagePromptCapabilities') return this.centerCapabilitiesPayload();
     if (panel === 'settings') {
       if (method === 'imageSettings') return this.imageSettingsSnapshot();
       throw new Error(`生图设置没有这个方法：${method}`);
@@ -710,9 +732,22 @@ export const webUiMethods: Record<string, any> = {
           this.promptEditor.readState(),
           this.promptEditor.listProfiles({}),
         ]);
-        return { state, profiles: listed.profiles };
+        /*
+         * `promptSource` 一起带回去，面板才能在顶上挂一条「这一页现在只读」的横幅。
+         * 不带的话，用户点保存会收到一句报错 —— 那是事后解释，不如事前说清。
+         */
+        return { state, profiles: listed.profiles, promptSource: this.imagePromptSource() };
       }
       if (method === 'profileDetail') return await this.promptEditor.listProfiles(first);
+      /*
+       * IPC/1：中心模式的只读预览与迁移导出。
+       *
+       * 放在写方法之前，是因为它们**在任何来源下都可用** ——
+       * builtin 用户也得能先把旧数据导出去看看，再决定切不切。
+       * `imagePromptPreview` 在 builtin 下会如实回 `PROMPT_MANAGED_EXTERNALLY`。
+       */
+      if (method === 'imagePromptPreview') return this.centerPromptPreview(first);
+      if (method === 'imagePromptExportLegacy') return this.promptLegacyExport();
       if (method === 'saveProfile') return await this.promptEditor.saveProfile(first);
       if (method === 'applyProfile') return await this.promptEditor.applyProfile(first);
       if (method === 'deleteProfile') return await this.promptEditor.deleteProfile(first);
@@ -725,6 +760,15 @@ export const webUiMethods: Record<string, any> = {
       if (method === 'moduleTemplate') return this.promptEditor.manageModuleTemplate(first);
       if (method === 'moduleValidate') return this.promptEditor.validateModules(first.document ?? first);
       if (method === 'modulePreview' || method === 'moduleTest') {
+        /*
+         * 来源是中心时，这两条必须**明确拒绝**，不能悄悄退回示例场景。
+         * 本地模块预览展示的是「按本地模块拼出来的正文」，而中心模式真正发出去的
+         * 是中心编译的结果 —— 让他看着一份不生效的预览点「测试生图」，
+         * 比直接说「这块现在不归这儿管」糟得多。
+         */
+        if (this.imagePromptSource() === 'center') {
+          throw new Error(`${this.promptManagedText()} 预览请用「生图提示词中心」的预览。`);
+        }
         const rawDoc = Object.hasOwn(first, 'document') ? first.document : (Array.isArray(args) ? args[0] : undefined);
         const cast = typeof first.cast === 'boolean' ? first.cast : (Array.isArray(args) ? args[1] : undefined);
         if (typeof cast !== 'boolean') throw new Error('请选择有人出镜或纯风景');
@@ -1224,11 +1268,39 @@ export const webUiMethods: Record<string, any> = {
         if (!city) throw new Error('现在不知道她在哪，等她落地说。');
         const onRoad = old.cityId === 'road';
         const hour = Math.round(localMoment(this.worldNow(), city.tz).decimal * 60) / 60;
+        /*
+         * 重拍有两种语义，面板与工具都按这个第三参选（IPC/1 的
+         * current repaint / recorded retry）：
+         *
+         * - `current`（默认）：**这张照片的场景 + 今天的规则**。传历史场景快照与
+         *   当时的随机种子，让发布规则重新编译一遍；正文为空，正好走「重新算」那条。
+         * - `recorded`：**当初那一段正文原样再拍一次**，负向、cfg 一起照抄。
+         *
+         * 老调用方（只传 handle + prompt）行为不变：给了正文就是 recorded，
+         * 没给就是 current。
+         */
+        const modeArg = String(args[2] ?? '').trim();
+        const mode = modeArg === 'recorded' || modeArg === 'current'
+          ? modeArg
+          : (prompt ? 'recorded' : 'current');
+        const meta = old.promptMeta;
         const res = await this.maybePhoto(
           city, hour, old.dateKey, old.spot, this.weatherForCity(city.id, old.dateKey),
           // 不判重：他要的就是「这一张再来一次」。
           true, onRoad, '', 'ground', 'ground', '', '',
-          { prompt, replaceHandle: handle, title: old.title, ...(old.refs?.length ? { refs: [...old.refs] } : {}) },
+          {
+            prompt: mode === 'recorded' ? (prompt || meta?.positive || '') : '',
+            replaceHandle: handle,
+            title: old.title,
+            ...(old.refs?.length ? { refs: [...old.refs] } : {}),
+            ...(mode === 'recorded' && meta?.negative !== undefined ? { negative: meta.negative } : {}),
+            ...(meta ? { promptMeta: meta } : {}),
+            ...(mode === 'current' && meta?.sceneSnapshot
+              && typeof meta.sceneSnapshot === 'object' && Object.keys(meta.sceneSnapshot).length
+              ? { sceneSnapshot: meta.sceneSnapshot }
+              : {}),
+            ...(mode === 'current' && meta?.moduleSeed ? { moduleSeed: meta.moduleSeed } : {}),
+          },
         );
         if (!res.ok) throw new Error(res.reason ?? '没拍成');
         return { photos: this.uiSnapshot().photos, dir: this.uiSnapshot().photoDir };

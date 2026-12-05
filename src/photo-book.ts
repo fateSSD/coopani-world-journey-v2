@@ -21,6 +21,33 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 
+/**
+ * 这张照片的提示词执行回执（IPC/1 P6）。
+ *
+ * `sceneSnapshot` 是重拍 `current` 的唯一事实来源：没有它就不能拿今天的
+ * 旅行状态冒充当时，只能明确走 `recorded` 或阻止重绘。
+ */
+export interface JourneyPhotoPromptMeta {
+  protocolVersion: number;
+  revision: string | null;
+  releaseHash: string | null;
+  engineId: string;
+  mode: 'center' | 'builtin' | 'recorded';
+  source: 'center' | 'cached' | 'builtin' | 'recorded';
+  sceneSnapshot: Record<string, unknown>;
+  moduleSeed: string;
+  usedModuleIds: string[];
+  positive: string;
+  negative: string;
+  negativeAction: 'replace' | 'clear' | 'unsupported' | 'builtin';
+  referenceIds: string[];
+  referenceHashes: string[];
+  backendFingerprint: string;
+  /** 夜拍 CFG 等会影响出图的执行参数，随计划一起留痕。 */
+  cfg?: number;
+  warnings: string[];
+}
+
 export interface PhotoRecord {
   /** 宿主给的附件句柄，形如 `log:ab12cd34.png`。UI 拿它换图。 */
   readonly handle: string;
@@ -54,6 +81,42 @@ export interface PhotoRecord {
    * 老记录没有这一格，读出来是 undefined —— 按「没有参考图」处理。
    */
   readonly refs?: string[];
+  /** 老记录没有这一格 —— 读出来是 undefined，不是损坏。 */
+  readonly promptMeta?: JourneyPhotoPromptMeta;
+}
+
+/** 读回 promptMeta：白名单只做类型归一，**不丢新字段**（P6）。 */
+function parsePromptMeta(raw: unknown): JourneyPhotoPromptMeta | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const o = raw as Record<string, unknown>;
+  const str = (v: unknown): string => (typeof v === 'string' ? v : '');
+  const list = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+  const mode = o.mode === 'center' || o.mode === 'recorded' || o.mode === 'builtin' ? o.mode : 'builtin';
+  const source = o.source === 'center' || o.source === 'cached' || o.source === 'recorded' ? o.source : 'builtin';
+  const action = o.negativeAction === 'replace' || o.negativeAction === 'clear' || o.negativeAction === 'unsupported'
+    ? o.negativeAction
+    : 'builtin';
+  return {
+    protocolVersion: Number.isFinite(Number(o.protocolVersion)) ? Number(o.protocolVersion) : 1,
+    revision: typeof o.revision === 'string' ? o.revision : null,
+    releaseHash: typeof o.releaseHash === 'string' ? o.releaseHash : null,
+    engineId: str(o.engineId),
+    mode,
+    source,
+    sceneSnapshot: o.sceneSnapshot && typeof o.sceneSnapshot === 'object' && !Array.isArray(o.sceneSnapshot)
+      ? (o.sceneSnapshot as Record<string, unknown>)
+      : {},
+    moduleSeed: str(o.moduleSeed),
+    usedModuleIds: list(o.usedModuleIds),
+    positive: str(o.positive),
+    negative: str(o.negative),
+    negativeAction: action,
+    referenceIds: list(o.referenceIds),
+    referenceHashes: list(o.referenceHashes),
+    backendFingerprint: str(o.backendFingerprint),
+    ...(Number.isFinite(Number(o.cfg)) ? { cfg: Number(o.cfg) } : {}),
+    warnings: list(o.warnings),
+  };
 }
 
 export class PhotoBook {
@@ -175,7 +238,9 @@ export class PhotoBook {
           return typeof r?.handle === 'string' && typeof r?.dateKey === 'string'
             && typeof r?.cityId === 'string' && typeof r?.at === 'string';
         })
-        .map((r) => ({
+        .map((r) => {
+          const promptMeta = parsePromptMeta(r.promptMeta);
+          return {
           handle: r.handle,
           cityId: r.cityId,
           cityName: typeof r.cityName === 'string' ? r.cityName : r.cityId,
@@ -196,7 +261,9 @@ export class PhotoBook {
            * 白名单重建的规矩：`PhotoRecord` 加一个字段，这里必须跟着加一行。
            */
           ...(Array.isArray(r.refs) ? { refs: r.refs.filter((x): x is string => typeof x === 'string') } : {}),
-        }));
+          ...(promptMeta ? { promptMeta } : {}),
+          };
+        });
     } catch {
       // 坏了就当没有。照片簿丢一张索引，比让 World 起不来轻得多。
       this.items = [];
