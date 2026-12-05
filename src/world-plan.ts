@@ -455,6 +455,45 @@ export const planMethods: Record<string, any> = {
   },
 
 
+  /**
+   * 在家时也要有一份「今天的日程」。（2026-12-05，Mr.Q 要本地一日游）
+   *
+   * 家在重庆，想约「下午去鹅岭、晚上吃火锅」—— 可这条链上的
+   * `journey_plan_change` / `journey_set_slot` / `journey_eat` 全都卡在两处：
+   * `this.plan` 是 null（它只在旅行时构建），或者 `phase !== 'staying'`。
+   * 于是当天来回的市内安排进不了 state、不出行程卡、不进日记相册。
+   *
+   * **为什么不复用 `rebuildPlan`**：那套会掷住宿、查酒店、拉邻居与邀约 ——
+   * 在家做这些会生成「今晚住进某某酒店」这种假事实，还白花一次联网查询。
+   * 所以住宿直接固定成「自己家」，其余一律不传。
+   *
+   * **影响面（这一条必须守住）**：`plan` 在 home 变非空之后，那二十多处
+   * `phase !== 'staying'` 的守卫仍然按 phase 挡住 —— 日记、照片、碰面、账本
+   * 不会因为这个字段出现就误触发。放开的口子只有三个入口。
+   */
+  ensureHomeDayPlan(now: Date): void {
+    if (this.st.phase !== 'home' || this.plan) return;
+    const c = this.cityOrNull(this.st.hereId);
+    if (!c) return;
+    const moment = localMoment(now, c.tz);
+    this.plan = planDay({
+      city: c,
+      dateKey: moment.dateKey,
+      shape: 'full',
+      startHour: 0,
+      lodging: {
+        tier: 'budget',
+        kind: '自己家',
+        price: 0,
+        feel: '回自己家，拖鞋一换就松下来',
+      },
+      weather: null,
+      dayIndex: 0,
+      noTaxi: true,
+      comfortable: this.purseRich(),
+    });
+  },
+
   async rebuildPlan(
     now: Date,
     shape: 'arrival' | 'full' | 'last' = 'full',
@@ -1945,6 +1984,8 @@ export const planMethods: Record<string, any> = {
     }
     const here = this.cityOrNull(this.st.hereId);
     if (!here) return { text: '她现在不在城里，改不了今天的行程。', isError: true };
+    /* 在家也要能改：本地一日游的入口就是这里（见 `ensureHomeDayPlan`）。 */
+    this.ensureHomeDayPlan(now);
     if (!this.plan) return { text: '今天的日程还没排出来。等一下再问。', isError: true };
 
     const want = wantRaw.trim();
@@ -2223,9 +2264,15 @@ export const planMethods: Record<string, any> = {
    * `night`（城里夜里那处）不拦：它没有对应的工具和候选表，拦了就是死路。
    */
   setSlot(timeRaw: string, whatRaw: string, spotRaw = ''): { text: string; isError?: boolean } {
-    if (this.st.phase !== 'staying') {
+    /*
+     * 在家也放行（2026-12-05）：她想把「晚上吃火锅」这种本地安排排进去，
+     * 卡在 `phase !== 'staying'` 上的话，本地一日游就永远排不了。
+     * 计划由 `ensureHomeDayPlan` 现建，不依赖旅行那套。
+     */
+    if (this.st.phase !== 'staying' && this.st.phase !== 'home') {
       return { text: '她这会儿不在城里待着 —— 改作息只在停留时有用。', isError: true };
     }
+    this.ensureHomeDayPlan(this.worldNow());
     const here = this.cityOrNull(this.st.hereId);
     if (!here) return { text: '连自己在哪都不知道，改不了。', isError: true };
     if (!this.plan) return { text: '今天的日程还没排出来，等一下再问。', isError: true };
@@ -2408,9 +2455,11 @@ export const planMethods: Record<string, any> = {
   async eat(dishRaw: string, timeRaw: string): Promise<{ text: string; isError?: boolean }> {
     const want = dishRaw.trim().slice(0, 20);
     if (!want) return { text: '要吃什么？给个菜名或品类就行（「火锅」「螺蛳粉」）。', isError: true };
-    if (this.st.phase !== 'staying') {
+    /* 在家也放行（2026-12-05）：本地一日游的「晚上吃火锅」走这里。 */
+    if (this.st.phase !== 'staying' && this.st.phase !== 'home') {
       return { text: '她这会儿不在城里待着 —— 找店只在停留时有用。', isError: true };
     }
+    this.ensureHomeDayPlan(this.worldNow());
     const here = this.cityOrNull(this.st.hereId);
     if (!here) return { text: '连自己在哪都不知道，查不了。', isError: true };
     if (!this.plan) return { text: '今天的日程还没排出来，等一下再问。', isError: true };
