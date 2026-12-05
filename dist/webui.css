@@ -1944,3 +1944,18 @@
 @media (max-width: 640px) {
   .jpe-mod-layout, .jpe-mod-grid { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* 共同行程（2026-12-05）：浅色，和面板其它卡片同调 */
+.jr-plan { margin-top: 14px; padding: 14px 16px; border: 1px solid #e5e7eb; border-radius: 12px; background: #fff; }
+.jr-plan-title { margin: 0 0 8px; font-size: 14px; font-weight: 600; color: #0f172a; }
+.jr-plan-empty { margin: 0 0 10px; font-size: 12px; color: #64748b; }
+.jr-plan-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 0; border-bottom: 1px dashed #f1f5f9; }
+.jr-plan-row:last-child { border-bottom: 0; }
+.jr-plan-text { font-size: 13px; color: #0f172a; }
+.jr-plan-del { font: inherit; font-size: 12px; padding: 2px 8px; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; color: #475569; cursor: pointer; }
+.jr-plan-form { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.jr-plan-in { font: inherit; font-size: 12px; padding: 5px 8px; border: 1px solid #cbd5e1; border-radius: 7px; background: #fff; color: #0f172a; min-width: 0; flex: 1 1 120px; }
+.jr-plan-num { flex: 0 0 76px; }
+.jr-plan-add { font: inherit; font-size: 12px; padding: 5px 12px; border: 1px solid #0f172a; border-radius: 7px; background: #0f172a; color: #fff; cursor: pointer; }
+.jr-plan-add:disabled { opacity: .5; cursor: default; }
+.jr-plan-msg { margin: 8px 0 0; font-size: 12px; color: #15803d; }

@@ -225,6 +225,26 @@ export type CarTier = 'economy' | 'comfort' | 'luxury' | 'camper';
  * `at` 是定位键 —— 同一份 `dateKey` + `cityId` 下，`at`（当地小数小时）就够唯一了：
  * 一天里不会有两个活动排在同一刻。
  */
+/**
+ * 一条「我们一起商量好想去」的行程。
+ *
+ * 只表达意向，不执行：她读到之后自己排进行程（判据见 `TripState.ownerPlans`）。
+ * 城市已经过 `cityById` 校验，写不进不存在的地名。
+ */
+export interface OwnerPlanSegment {
+  readonly id: string;
+  readonly cityId: string;
+  readonly cityName: string;
+  /** 想待几天；0 = 看她自己。 */
+  readonly days: number;
+  /** 想去的地方 / 想做的事（自由文字，比如「坐一次地中海邮轮」）。 */
+  readonly spot: string;
+  readonly note: string;
+  /** 谁提的：`owner` = 主人写的，`both` = 一起商量的。 */
+  readonly source: 'owner' | 'both';
+  readonly createdAt: string;
+}
+
 export interface PlanPatch {
   readonly dateKey: string;
   readonly cityId: string;
@@ -561,6 +581,16 @@ export interface TripState {
    * 只留当天：跨天没意义（第二天本来就要重排），每次写之前先清掉别的日期。
    */
   planPatches: PlanPatch[];
+  /**
+   * 主人和她一起商量的行程（2026-12-05，读者建议）。
+   *
+   * 只写「想去哪、待几天、想做什么」，**不是传送指令**：面板不给「立刻就送她去」，
+   * 她读到之后自己决定什么时候排进行程。判据见 `world-webui.ts` 面板注释 ——
+   * 没人在设置页点一下就能替她决定去哪。
+   *
+   * 城市必须是城里真实存在的那座（`cityById` 校验过）；凑不出真名字就不准写。
+   */
+  ownerPlans: OwnerPlanSegment[];
   /** 这次入住住的是哪家（2026-11-09）。空 = 还没定下来。 */
   lodging: StayLodging | null;
   /**
@@ -694,6 +724,7 @@ export function initialState(homeId: string): TripState {
     lastTickAt: null,
     lastSeenAt: null,
     planPatches: [],
+    ownerPlans: [],
     lodging: null,
     roadMarks: [],
     stayDateKey: null,
@@ -1026,6 +1057,26 @@ export class StateStore {
                  类型不对的补丁带进来会静默贴不上，比丢掉更难查。 */
               && (o.kind === undefined || typeof o.kind === 'string');
           })
+        : [],
+      ownerPlans: Array.isArray(r.ownerPlans)
+        ? (r.ownerPlans as unknown[])
+          .filter((x): x is OwnerPlanSegment => {
+            const o = x as Partial<OwnerPlanSegment> | null;
+            return !!o
+              && typeof o.id === 'string' && !!o.id
+              && typeof o.cityId === 'string' && !!o.cityId;
+          })
+          .map((o) => ({
+            id: o.id,
+            cityId: o.cityId,
+            cityName: typeof o.cityName === 'string' && o.cityName ? o.cityName : o.cityId,
+            days: Math.max(0, Math.min(90, Math.round(Number(o.days) || 0))),
+            spot: typeof o.spot === 'string' ? o.spot.slice(0, 60) : '',
+            note: typeof o.note === 'string' ? o.note.slice(0, 140) : '',
+            source: o.source === 'both' ? 'both' : 'owner',
+            createdAt: typeof o.createdAt === 'string' && o.createdAt ? o.createdAt : new Date(0).toISOString(),
+          }))
+          .slice(-12)
         : [],
       roadMarks: Array.isArray(r.roadMarks)
         ? (r.roadMarks as unknown[]).filter((x): x is string => typeof x === 'string')

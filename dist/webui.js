@@ -11,6 +11,17 @@
 const TEXT = {
   zh: {
     eyebrow: '她此刻',
+    planTitle: '我们一起定的行程',
+    planEmpty: '还没有一起商量好的行程。写一段，她自己决定什么时候走。',
+    planCityPh: '城市名（要真实存在）',
+    planDaysPh: '待几天',
+    planSpotPh: '想做什么（选填）',
+    planAdd: '加一段',
+    planDel: '删',
+    planNeedCity: '先写个城市名。',
+    planAdded: '记下了 —— 什么时候去由她自己定。',
+    planFail: '没加上。',
+    planDays: (n) => `${n} 天`,
     statusHome: '在家',
     statusRest: '在家歇着',
     statusTraveling: '在路上',
@@ -281,6 +292,17 @@ const TEXT = {
   },
   en: {
     eyebrow: 'Right now',
+    planTitle: 'The trip you planned together',
+    planEmpty: 'No shared plan yet. Add one — she decides when to go.',
+    planCityPh: 'City name (must be a real one)',
+    planDaysPh: 'Days',
+    planSpotPh: 'What to do (optional)',
+    planAdd: 'Add',
+    planDel: 'Remove',
+    planNeedCity: 'Type a city name first.',
+    planAdded: 'Saved — when to go is still up to her.',
+    planFail: 'Could not add it.',
+    planDays: (n) => `${n} day(s)`,
     statusHome: 'Home',
     statusRest: 'Resting at home',
     statusTraveling: 'On the road',
@@ -1004,7 +1026,52 @@ export default {
         /* 灯说明放在最底下 —— 用户是「看到灰点、滚下来找答案」才需要它。 */
         const helpBox = lampsHelp(T);
 
-        app.append(head, alertBox, askBox, homeBox, rideBox, commuteBox, guide, legBox, facts, meetBox, nextBox, helpBox, foot, fbSlot);
+        /*
+         * 我们一起定的行程（2026-12-05）。
+         *
+         * 只写意向，不给「立刻送她去」—— 那条判据在后端 panelInvoke 的注释里：
+         * 没人在设置页点一下就能替她决定去哪。城市名交给后端按城市表校验。
+         */
+        const planBox = el('div', 'jr-plan');
+        const planList = el('div', 'jr-plan-list');
+        const planForm = el('div', 'jr-plan-form');
+        const planCity = el('input', 'jr-plan-in');
+        planCity.type = 'text';
+        planCity.placeholder = T.planCityPh;
+        const planDays = el('input', 'jr-plan-in jr-plan-num');
+        planDays.type = 'number';
+        planDays.min = '0';
+        planDays.max = '90';
+        planDays.placeholder = T.planDaysPh;
+        const planSpot = el('input', 'jr-plan-in');
+        planSpot.type = 'text';
+        planSpot.placeholder = T.planSpotPh;
+        const planAdd = el('button', 'jr-plan-add', T.planAdd);
+        planAdd.type = 'button';
+        const planMsg = el('p', 'jr-plan-msg', '');
+        planForm.append(planCity, planDays, planSpot, planAdd);
+        planBox.append(el('h3', 'jr-plan-title', T.planTitle), planList, planForm, planMsg);
+
+        planAdd.addEventListener('click', () => {
+          const city = planCity.value.trim();
+          if (!city) {
+            planMsg.textContent = T.planNeedCity;
+            return;
+          }
+          planAdd.disabled = true;
+          ctx.invoke('ownerPlanAdd', [{ city, days: Number(planDays.value) || 0, spot: planSpot.value.trim() }])
+            .then((s) => {
+              planMsg.textContent = T.planAdded;
+              planCity.value = '';
+              planSpot.value = '';
+              planDays.value = '';
+              render(s);
+            })
+            .catch((e) => { planMsg.textContent = (e && e.message) || T.planFail; })
+            .finally(() => { planAdd.disabled = false; });
+        });
+
+        app.append(head, alertBox, askBox, homeBox, rideBox, commuteBox, guide, legBox, facts, planBox, meetBox, nextBox, helpBox, foot, fbSlot);
 
         const render = (s) => {
           app.dataset.mode = s.mode;
@@ -1039,6 +1106,33 @@ export default {
           sub.textContent = [s.place.region, fmt(T.homeAt, s.home), fmt(T.speed, s.speed)]
             .filter(Boolean).join(' · ');
           clock.textContent = s.clock;
+
+          /* 共同行程：只读展示 + 删除；「加」在上面那张表单里。 */
+          planList.innerHTML = '';
+          const plans = Array.isArray(s.ownerPlans) ? s.ownerPlans : [];
+          if (!plans.length) {
+            planList.append(el('p', 'jr-plan-empty', T.planEmpty));
+          } else {
+            for (const p of plans) {
+              const row = el('div', 'jr-plan-row');
+              const bits = [
+                p.cityName,
+                p.days > 0 ? T.planDays(p.days) : '',
+                p.spot || '',
+                p.note ? `「${p.note}」` : '',
+              ].filter(Boolean);
+              row.append(el('span', 'jr-plan-text', bits.join(' · ')));
+              const del = el('button', 'jr-plan-del', T.planDel);
+              del.type = 'button';
+              del.addEventListener('click', () => {
+                ctx.invoke('ownerPlanRemove', [{ id: p.id }])
+                  .then(render)
+                  .catch((e) => { planMsg.textContent = (e && e.message) || T.planFail; });
+              });
+              row.append(del);
+              planList.append(row);
+            }
+          }
 
           /*
            * 她那边的时区 +（真的跑偏了才说的）偏离量。

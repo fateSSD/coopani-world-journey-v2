@@ -2208,6 +2208,25 @@ export const purseMethods: Record<string, any> = {
       'journey.promptSnapshotCount': String(this.promptEditorStore?.loadHistory?.().length ?? 0),
       'journey.promptAutoSwitch': this.cfg.promptAutoSwitch !== false ? '已开启' : '已关闭',
       'journey.promptHasDraft': this.promptEditorStore?.loadDraft?.() ? '有待保存草稿' : '无',
+      /*
+       * 你们一起商量好的行程（2026-12-05）。**意向，不是命令** ——
+       * 写法上只说「想去哪、待几天、想做什么」，不写成待办清单，
+       * 免得她把它当 KPI 一项项去勾。
+       */
+      'journey.ownerPlan': (() => {
+        const rows = this.st.ownerPlans ?? [];
+        if (!rows.length) return '（还没有一起商量好的行程）';
+        const text = rows.slice(0, 6).map((s) => {
+          const bits = [
+            s.cityName,
+            s.days > 0 ? `${s.days} 天` : '',
+            s.spot ? `想做：${s.spot}` : '',
+            s.source === 'both' ? '一起定的' : '',
+          ].filter(Boolean);
+          return bits.join('，');
+        }).join('；');
+        return rows.length > 6 ? `${text}；等 ${rows.length - 6} 段更多` : text;
+      })(),
     };
   },
 

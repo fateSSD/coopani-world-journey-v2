@@ -53,7 +53,7 @@ import { factsFor } from './geo/hotel-facts.ts';
 import { nightIn } from './geo/cities.ts';
 import { playLine } from './geo/city-play.ts';
 import { hotelNightOptions, spotRideOptions } from './plan/leisure.ts';
-import { StateStore, initialState, type TripState, type HomeReason, type Pledge, type Ask, type CarTier, type PlanPatch } from './state.ts';
+import { StateStore, initialState, type TripState, type HomeReason, type Pledge, type Ask, type CarTier, type PlanPatch, type OwnerPlanSegment } from './state.ts';
 import {
   PENDING_DIR, PENDING_WARN_FILES, PUBLIC_FILE, LIVE_FILE,
   readPending, settle, publicSnapshot, rideParagraph, parseLive,
@@ -865,6 +865,45 @@ export const webUiMethods: Record<string, any> = {
         return this.uiSnapshot();
       }
       /**
+       * 共同行程的增删（2026-12-05）。
+       *
+       * **只写意向，不写「立刻去」** —— 见本文件上方那条判据：面板不给「让她现在就去某地」。
+       * 城市名按城市表校验，凑不出真名字就拒绝，别让她按一个编出来的地名去排。
+       */
+      if (method === 'ownerPlanAdd') {
+        const raw = (args[0] && typeof args[0] === 'object' ? args[0] : {}) as Record<string, unknown>;
+        const q = String(raw.city ?? '').trim();
+        if (!q) throw new Error('要加哪座城？');
+        const city = cityById(q) ?? cityByName(q);
+        if (!city) throw new Error(`城市表里没有「${q}」。换个真实存在的城市名；凑不出真名字就不写。`);
+        const list = this.st.ownerPlans ?? [];
+        if (list.length >= 12) throw new Error('共同计划最多 12 段，先删掉一段再添。');
+        const seg: OwnerPlanSegment = {
+          id: `op-${this.realNow().getTime().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+          cityId: city.id,
+          cityName: city.name,
+          days: Math.max(0, Math.min(90, Math.round(Number(raw.days) || 0))),
+          spot: String(raw.spot ?? '').trim().slice(0, 60),
+          note: String(raw.note ?? '').trim().slice(0, 140),
+          source: raw.source === 'owner' ? 'owner' : 'both',
+          createdAt: this.realNow().toISOString(),
+        };
+        this.st = { ...this.st, ownerPlans: [...list, seg] };
+        this.persist();
+        return this.uiSnapshot();
+      }
+      if (method === 'ownerPlanRemove') {
+        const raw = (args[0] && typeof args[0] === 'object' ? args[0] : {}) as Record<string, unknown>;
+        const id = String(raw.id ?? '').trim();
+        const list = this.st.ownerPlans ?? [];
+        if (!list.length) throw new Error('共同计划是空的，没什么可删。');
+        const idx = id ? list.findIndex((s) => s.id === id) : list.length - 1;
+        if (idx < 0) throw new Error(`没有这一段：${id}。`);
+        this.st = { ...this.st, ownerPlans: list.filter((_, i) => i !== idx) };
+        this.persist();
+        return this.uiSnapshot();
+      }
+      /**
        * 一键同步：把她的钟拉回到用户此刻。
        *
        * **倍速不动。** 按钮的语义只有「现在对齐」，不是「改回正常速度」——
@@ -1361,6 +1400,14 @@ export const webUiMethods: Record<string, any> = {
       clock: hm(moment.decimal),
       tzLabel: tzOffsetLabel(here.tz, now),
       mode,
+      ownerPlans: (this.st.ownerPlans ?? []).map((s) => ({
+        id: s.id,
+        cityName: s.cityName,
+        days: s.days,
+        spot: s.spot,
+        note: s.note,
+        source: s.source,
+      })),
       place: {
         id: here.id,
         name: here.name,

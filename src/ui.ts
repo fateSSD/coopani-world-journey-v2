@@ -120,6 +120,19 @@ export interface UiSnapshot {
    */
   readonly tzLabel: string;
   readonly mode: 'home' | 'traveling' | 'staying';
+  /**
+   * 你们一起商量好的行程（2026-12-05）。
+   *
+   * 面板只读展示 + 增删入口；**没有「立刻送她去」** —— 什么时候走由她定。
+   */
+  readonly ownerPlans?: readonly {
+    readonly id: string;
+    readonly cityName: string;
+    readonly days: number;
+    readonly spot: string;
+    readonly note: string;
+    readonly source: 'owner' | 'both';
+  }[];
   readonly place: {
     readonly id: string;
     readonly name: string;
