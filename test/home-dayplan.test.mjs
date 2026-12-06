@@ -100,6 +100,48 @@ test('在家：改作息与吃饭也不再被 phase 拒掉', async () => {
   }
 });
 
+test('在家说一句吃饭，日程里不许凭空冒出景点（2026-12-06 读者 donahuema）', async () => {
+  const { world, cleanup } = await bootHome();
+  try {
+    /*
+     * 现象：主人只说一句「走吧」，她调一次 `journey_eat`，
+     * 原来 `bare` 还没加，`planDay(shape:'full')` 会把兰州景点库一次排满，
+     * 回执里出现「14:30 下午、16:15 还在…」这种她跟本没说过的地方 ——
+     * 她读成「主人安排的」，还写进日记。
+     */
+    const r = await world.eat('牛肉面', '');
+    assert.equal(r.isError, undefined, `找馆子失败：${r.text}`);
+
+    const acts = (world.plan?.beats ?? []).filter((b) => b.kind === 'activity');
+    assert.equal(acts.length, 0, `凭空排了景点：${acts.map((b) => b.what).join('、')}`);
+    assert.doesNotMatch(r.text, /下午，|还在/, `回执里带了没发生过的行程：${r.text}`);
+
+    /* 三餐与回家睡觉要在 —— 这是骨架该有的。 */
+    const kinds = new Set((world.plan?.beats ?? []).map((b) => b.kind));
+    for (const k of ['breakfast', 'lunch', 'dinner', 'hotel', 'sleep']) {
+      assert.ok(kinds.has(k), `骨架缺了「${k}」：${[...kinds].join('、')}`);
+    }
+  } finally {
+    cleanup();
+  }
+});
+
+test('在家：骨架里的景点是她自己加的，回执里说清不是主人排的', async () => {
+  const { world, cleanup } = await bootHome();
+  try {
+    const lz = cityById('lanzhou');
+    const r = await world.changePlan(lz.slots[0], '');
+    assert.equal(r.isError, undefined, `加景点失败：${r.text}`);
+    assert.match(r.text, /你自己定的|原本没排/, `回执没交代来源：${r.text}`);
+
+    const acts = world.plan.beats.filter((b) => b.kind === 'activity');
+    assert.equal(acts.length, 1, `只该加一格，实际 ${acts.length} 格`);
+    assert.ok(acts[0].at >= 14 && acts[0].at <= 17.5, `时段不合理：${acts[0].at}`);
+  } finally {
+    cleanup();
+  }
+});
+
 test('在家：路上（traveling）仍然不许改城里行程', async () => {
   const { world, cleanup } = await bootHome();
   try {

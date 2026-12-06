@@ -480,6 +480,16 @@ export const planMethods: Record<string, any> = {
       city: c,
       dateKey: moment.dateKey,
       shape: 'full',
+      /*
+       * **在家不给默认行程**（2026-12-06，读者 donahuema 报的）：
+       * 原来这里不带 `bare`，于是 `planDay` 按城市景点库一次排满整天。
+       * 主人只说「走吧」+ 一次 `journey_eat`，回执里就多出「13:58 坐公交去夫子庙、
+       * 20:15 坐船在秦淮河上走一趟」—— 她当成主人安排的，在 QQ 上对质，
+       * 还写进了日记。`ownerPlans` 是空的，夫子庙哪来的？插件自己排的。
+       *
+       * 现在只放三餐与回家睡觉，景点由她自己一项项加。
+       */
+      bare: true,
       startHour: 0,
       lodging: {
         tier: 'budget',
@@ -2005,9 +2015,55 @@ export const planMethods: Record<string, any> = {
     const nowHour = localMoment(now, here.tz).decimal;
     const ahead = this.plan.beats.filter((b) => b.kind === 'activity' && b.at > nowHour);
     if (!ahead.length) {
+      /*
+       * 骨架日程里没有 activity 可换 —— 这不是「逛完了」，是「还没排」（2026-12-06）。
+       *
+       * 在家那天只放了三餐与回家睡觉（见 `ensureHomeDayPlan` 的 `bare: true`）。
+       * 原来这里一律回「今天该逛的都逛完了」，于是「下午去鹅岭」根本排不进去 ——
+       * 本地一日游等于还是没通。现在改成**新增一格**，时段取下一个合理的。
+       */
+      const isBare = this.st.phase === 'home'
+        && !this.plan.beats.some((b) => b.kind === 'activity');
+      if (!isBare) {
+        return {
+          text: `今天该逛的都逛完了（这会儿当地 ${fmtHour(nowHour)}）。要加地方就明天说，或者用 journey_go_to 换一座城。`,
+          isError: true,
+        };
+      }
+      /* 14:30 或「现在之后半小时」，最晚压到 17:30 —— 再晚出门就不像话了。 */
+      const at = nowHour < 13.5 ? 14.5 : Math.min(17.5, Math.round((nowHour + 0.5) * 4) / 4);
+      if (at <= nowHour) {
+        return {
+          text: `这会儿当地 ${fmtHour(nowHour)}，出门也来不及了 —— 明天早点说。`,
+          isError: true,
+        };
+      }
+      const slotWord = at < 12 ? '上午' : '下午';
+      const what = `${slotWord}，${hit}`;
+      const beats = [
+        ...this.plan.beats,
+        { at, kind: 'activity' as const, what, spot: hit },
+      ].sort((a, b) => a.at - b.at);
+      this.plan = { ...this.plan, beats };
+
+      const added: PlanPatch = {
+        dateKey: this.plan.dateKey,
+        cityId: here.id,
+        at,
+        what,
+        spot: hit,
+      };
+      this.st = {
+        ...this.st,
+        planPatches: [
+          ...this.st.planPatches.filter((x) => x.dateKey === added.dateKey && x.at !== at),
+          added,
+        ],
+      };
+      this.persist();
       return {
-        text: `今天该逛的都逛完了（这会儿当地 ${fmtHour(nowHour)}）。要加地方就明天说，或者用 journey_go_to 换一座城。`,
-        isError: true,
+        text: `加上了：今天 ${fmtHour(at)} 去${hit}。`
+          + '今天原本没排什么，这一格是你自己定的 —— 别的时段还空着，想去哪儿再说。',
       };
     }
 

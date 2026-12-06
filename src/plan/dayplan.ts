@@ -892,6 +892,18 @@ export function planDay(args: {
   shape: 'arrival' | 'full' | 'last';
   /** 到达日从几点开始算（当地小数小时）；非到达日忽略。 */
   startHour?: number;
+  /**
+   * **只给骨架，不排景点**（2026-12-06，读者 donahuema 报的）。
+   *
+   * 在家那天说一句「走吧」+ `journey_eat`，原来按 `shape:'full'` 把城市景点库
+   * 一次排满（上午夫子庙、下午秦淮河、还配了公交），她读回执后当成
+   * **主人安排的**，在 QQ 上跟主人对质「下午说好了要去夫子庙」，还写进日记。
+   *
+   * 判据：**在家没有「到达」这回事，就不该有默认行程。**
+   * 传 true 时只放「起床／三餐／回家／睡」，去哪儿由她自己一项项加
+   * （`journey_plan_change` / `journey_set_slot`）。
+   */
+  bare?: boolean;
   lodging: Lodging;
   rnd?: () => number;
   /** 当天天气。拿不到就传 null —— 不能因为没天气就不排作息表。 */
@@ -1600,6 +1612,23 @@ export function planDay(args: {
   }
 
   // ---- 完整的一天 ----
+  /*
+   * ---- 只要骨架（2026-12-06）----
+   *
+   * 在家场景走这里：三餐 + 回家 + 睡，**一个景点都不排**。
+   * 见 `args.bare` 的注释 —— 自动排景点会被她当成「主人安排的」，
+   * 而主人其实只说了一句「走吧」。
+   */
+  if (args.bare) {
+    push(7, 'wake', '起床');
+    push(7.5, 'breakfast', `早饭，${foodOf(0)}`);
+    push(12.5, 'lunch', `午饭，${foodOf(1)}`);
+    push(18.5, 'dinner', `晚饭，${foodOf(2)}`);
+    /* 不走 `stayIn()` —— 那套会按酒店设施生成「泳池/健身房」，自己家没有这些。 */
+    push(21, 'hotel', lodging.kind === '自己家' ? '回自己家，拖鞋一换就松下来' : `回${lodgingLabel(lodging)}`);
+    push(23, 'sleep', '睡');
+    return finish();
+  }
   // 雨、雪、雾霾沙尘都不排日出 —— 起大早扑空是真实会发生的，但没必要主动安排。
   const canSunrise = sunriseHour !== null && sunriseWorthIt(sunriseHour)
     && sunriseIsPlausible(city) && !wet && !murky;
