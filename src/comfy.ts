@@ -51,6 +51,8 @@ export interface ComfyRequest {
   readonly negative?: string;
   /** 负向节点 id。留空 = 自动找（见 `findNegativeNode`）。 */
   readonly negativeNode?: string;
+  /** center 模式下显式清空负向节点文本（`negativeAction === 'clear'`）。 */
+  readonly clearNegative?: boolean;
   /**
    * 负向**补语**：追加在已有负向后面，不替换（2026-11-10）。
    *
@@ -282,6 +284,52 @@ export function findNegativeNode(wf: Record<string, unknown>): string | null {
     if (typeof o.text === 'string' || typeof o.text_g === 'string') return neg[0];
   }
   return null;
+}
+
+/** 只读静态探测 ComfyUI 工作流是否具备与正向节点不冲突的负向节点。 */
+export function probeComfyNegative(
+  workflowRaw: string | undefined,
+  promptNode?: string,
+  negativeNode?: string,
+): { ok: boolean; nodeId?: string; existingText?: string; reason?: string } {
+  const raw = String(workflowRaw ?? '').trim();
+  if (!raw) return { ok: false, reason: '未填写 ComfyUI 工作流 JSON' };
+  let wf: Record<string, unknown>;
+  try {
+    wf = parseWorkflow(raw);
+  } catch (e) {
+    return { ok: false, reason: e instanceof Error ? e.message : String(e) };
+  }
+  const readText = (id: string): string => {
+    const inp = nodeOf(wf, id)?.inputs;
+    if (!inp) return '';
+    if (typeof inp.text === 'string') return inp.text;
+    if (typeof inp.text_g === 'string') return inp.text_g;
+    if (typeof inp.text_l === 'string') return inp.text_l;
+    return '';
+  };
+  let pId = String(promptNode ?? '').trim();
+  if (pId) {
+    if (!hasText(nodeOf(wf, pId))) {
+      return { ok: false, reason: `指定的正向提示词节点 ${pId} 不存在或不含文本输入` };
+    }
+  } else {
+    pId = findPromptNode(wf) ?? '';
+  }
+  const explicitNeg = String(negativeNode ?? '').trim();
+  if (explicitNeg) {
+    if (pId && explicitNeg === pId) {
+      return { ok: false, reason: `指定的负向提示词节点 ${explicitNeg} 与正向节点冲突` };
+    }
+    if (!hasText(nodeOf(wf, explicitNeg))) {
+      return { ok: false, reason: `指定的负向提示词节点 ${explicitNeg} 不存在或不含文本输入` };
+    }
+    return { ok: true, nodeId: explicitNeg, existingText: readText(explicitNeg) };
+  }
+  const autoNeg = findNegativeNode(wf);
+  if (!autoNeg) return { ok: false, reason: '工作流未检测到独立的负向提示词节点' };
+  if (pId && autoNeg === pId) return { ok: false, reason: `负向提示词节点 ${autoNeg} 与正向节点冲突` };
+  return { ok: true, nodeId: autoNeg, existingText: readText(autoNeg) };
 }
 
 /** 把负向提示词写进指定节点。和 `withPrompt` 一样不改入参。 */
@@ -636,36 +684,38 @@ export async function shootComfy(req: ComfyRequest): Promise<PhotoBytes> {
    */
   const neg = String(req.negative ?? '').trim();
   const negExtra = String(req.negativeAppend ?? '').trim();
-  if (neg || negExtra) {
-    const negNode = String(req.negativeNode ?? '').trim() || findNegativeNode(wf);
+  const explicitNegNode = String(req.negativeNode ?? '').trim();
+  const clearNeg = req.clearNegative === true;
+  if (clearNeg || neg || negExtra || explicitNegNode) {
+    const negNode = explicitNegNode || findNegativeNode(wf);
     if (!negNode) {
-      /*
-       * **显式负向没有落点，不许静默跳过（2026-12-01，IPC/1）。**
-       *
-       * 原来这里一律跳过、照片照样出 —— 对「夜里顺手补一句」是对的，
-       * 对「用户在负向里写了要求」是错的：他写的那段话一个字都没生效，
-       * 而界面、日志、照片回执都看不出这件事。提示词中心那边更严重：
-       * 发布规则明说「负向 = 替换」，这边悄悄不换，等于伪造了执行回执。
-       *
-       * 空串是**明确的清空**语义，没有节点可清也无所谓，所以不报错。
-       * 只有 `negativeAppend`（夜间补语）时也保持老行为：那是锦上添花，不是要求。
-       */
-      if (neg) {
+      if (neg || explicitNegNode) {
         throw new Error(
           '无法在 workflow 中定位负向提示词节点：这份 workflow 里没有哪个节点的 negative 输入指向带 text 的节点。'
           + '请换一份带负向节点的工作流，或在「负向节点 id」里指定；也可以把负向提示词留空。',
         );
       }
-    } else {
-      try {
-        const cur = String(
-          ((wf[negNode] as { inputs?: { text?: unknown } } | undefined)?.inputs?.text) ?? '',
-        ).trim();
-        /* 没给 `negative` 就沿用 workflow 原来那串，再把补语接上。 */
+    } else if (negNode === nodeId) {
+      if (clearNeg || neg || explicitNegNode) {
+        throw new Error(`指定的负向提示词节点 ${negNode} 与正向提示词节点冲突，无法写入负向提示词`);
+      }
+    } else if (clearNeg || neg || explicitNegNode) {
+      const inp = nodeOf(wf, negNode)?.inputs;
+      const cur = String((inp?.text ?? inp?.text_g ?? inp?.text_l) ?? '').trim();
+      if (clearNeg) {
+        payload = withNegative(payload, negNode, negExtra || '');
+      } else if (neg || negExtra) {
         const joined = [neg || cur, negExtra].filter(Boolean).join(', ');
         if (joined) payload = withNegative(payload, negNode, joined);
+      }
+    } else {
+      try {
+        const inp = nodeOf(wf, negNode)?.inputs;
+        const cur = String((inp?.text ?? inp?.text_g ?? inp?.text_l) ?? '').trim();
+        const joined = cur ? `${cur}, ${negExtra}` : negExtra;
+        if (joined) payload = withNegative(payload, negNode, joined);
       } catch {
-        // 那个 id 不存在或者节点结构不对：只可能是 `negativeAppend`，跳过。
+        // 纯夜间补语 fallback 时忽略异常
       }
     }
   }

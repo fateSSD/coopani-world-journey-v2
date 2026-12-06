@@ -748,7 +748,7 @@ export function journeyConfigGroups(): ConfigGroup[] {
           'worlds.journey.promptAutoSwitch': {
             type: 'boolean',
             title: '切换生图模型时自动套用对应提示词方案',
-            description: '开启后，当你在「生图设置」切换生图模型或服务商（如从 Kolors 切到千问、豆包或 ComfyUI）时，自动先备份当前提示词并套用对应模型的提示词方案。',
+            description: '开启后，当你在「生图与提示词」切换生图模型或服务商（如从 Kolors 切到千问、豆包或 ComfyUI）时，自动先备份当前提示词并套用对应模型的提示词方案（外部提示词中心模式下休眠）。',
             default: true,
             'x-hot': true,
           },
@@ -764,7 +764,7 @@ export function journeyConfigGroups(): ConfigGroup[] {
           'worlds.journey.allowModelEditPrompts': {
             type: 'boolean',
             title: '允许模型在对话中直接管理生图提示词与多模型方案',
-            description: '开启后允许她通过工具直接读取、修改或切换生图提示词与多模型方案；默认关闭，你仍可在面板「提示词」页签自由编辑，每轮可节省约 2,700 token。',
+            description: '开启后允许她通过工具直接读取、修改或切换生图提示词与多模型方案；默认关闭，你仍可在「生图与提示词」面板自由编辑（外部中心模式下写通道自动锁定），每轮可节省约 2,700 token。',
             default: false,
           },
         },

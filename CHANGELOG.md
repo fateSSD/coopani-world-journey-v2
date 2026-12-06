@@ -1,5 +1,17 @@
 # 更新日志
 
+## 2.15.14 — 2026-12-06（IPC/1 提示词中心深修、ComfyUI 负向清零、参考图严禁降级与生图界面整合）
+
+- **修：IPC/1 提示词中心多处契约与运行时对齐（J1–J7）**：
+  - `comfy.ts`：`ComfyRequest` 新增 `clearNegative` 显式清空负向节点；显式指定 `negative` / `negativeNode` 遇节点缺失或与正向节点冲突时必须报错，不再吞错静默跳过；新增并导出只读静态探测 `probeComfyNegative()`；
+  - `photo.ts`：`PhotoRequest` 新增 `forbidRefDrop`，`center` 模式下参考图被拒后严禁静默去掉参考图重发；
+  - `world-photo.ts`：对齐云端各协议真实参考图上限（方舟 10 / Gemini 6 / OpenAI 4 / 千问 3）、`character` 仅面部与全身数量区分、太阳高度角 `centerTimePhase`、单次快照锁、`centerCastConfigured` 与 `override.negative` 透传、动态 `coverage`、以及完整 `centerPromptPreview`（`protocolVersion` / `purpose` / `draftDocument` / `builtin` 只读 / `recorded` / `subject` / `libraryHint`）；
+  - `photo-book.ts`：`PhotoRecord` 持久化 `generations` 历史重拍代次；
+  - `prompt-editor.ts` & `world-webui.ts`：草稿写入加 `guardWrite` 门禁、`saveImageSettings` 在 `center` 模式下拦截本地经典提示词篡改、`album.regen` 在缺 `sceneSnapshot` 时拒绝 `current` 冒充重拍。
+- **改：合并「生图设置」与「生图提示词」为统一 6 主页签 `panels.prompts`（「生图与提示词」）**：
+  - 默认首开「提示词规则」（支持中心只读横幅、预览与旧版导出 JSON），切换「后端与参数」集中配置服务商、ComfyUI 与自动只读隐藏休眠字段；保留 `panels.settings` 轻量转发别名；
+  - `panels.album` 去除重复的 `photoDir` 保存表单，显示 `promptMeta` 回执与 `generations` 代次，并拆分为「按原提示词重拍（recorded）」与「按当前规则重拍（current）」双按钮；同步用官方 `describe-export` 重建 `describe.json`。
+
 ## 2.15.13 — 2026-12-06（在家不再凭空排满一天；她加景点是一格一格加）
 
 **读者 donahuema 报的**：2.15.12 让 home 能排本地日程，但 `ensureHomeDayPlan()` 走的是 `planDay(shape:'full')` —— 主人只说一句「走吧」、她调一次 `journey_eat`，插件就按城市景点库把整天排满（上午夫子庙、下午秦淮河、还配了公交）。她读回执后当成**主人安排的**，在 QQ 上对质「下午说好了要去夫子庙」，还写进了日记；而 `ownerPlans` 是空的。

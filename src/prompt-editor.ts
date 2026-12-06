@@ -1434,6 +1434,7 @@ export function createPromptEditorService(deps: {
     const hasIncomingFields = Object.keys(incomingPatch).length > 0;
 
     if (args.discardDraft === true) {
+      guardWrite?.();
       if (hasIncomingFields) {
         throw new TypeError('discardDraft=true 时不能同时传入提示词字段');
       }
@@ -1504,6 +1505,7 @@ export function createPromptEditorService(deps: {
       : (args.mergeWithDraft === true && existingDraft?.reason ? existingDraft.reason : '');
 
     if (shouldStage) {
+      guardWrite?.();
       if (diff.hasChanges) {
         store.saveDraft({
           baseHash,
@@ -2226,6 +2228,7 @@ export function createPromptEditorService(deps: {
   }
 
   async function stageModules(args: Record<string, unknown> = {}) {
+    guardWrite?.();
     assertAllowedKeys(args, ['revision', 'changes', 'remove', 'order']);
     const state = await loadModules();
     const pending = state.pending?.base === state.reviewRevision ? state.pending.document : null;

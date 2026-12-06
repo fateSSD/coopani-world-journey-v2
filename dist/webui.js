@@ -679,7 +679,7 @@ const SET = {
     castChance: '几成照片有她',
     castChanceHint: '0 到 1。1＝每张都有（默认）；填 0.3 就是三成有她、七成纯风景。留空或填 1 行为不变。',
     useRefs: '用参考图（图鉴）',
-    useRefsHint: '开了之后，图鉴里命中的角色/服饰/场景条目会带上它的参考图，一起发给云端 —— **图片会离开这台机器**，所以默认关。只有火山方舟的 seedream 系认这个字段；别家会跳过并记一行日志。',
+    useRefsHint: '开了之后，图鉴里命中的角色/服饰/场景条目会带上它的参考图，一起发给云端 —— **图片会离开这台机器**，所以默认关。支持火山方舟 seedream、阿里云千问、OpenAI GPT 图像及 Gemini 原生后端；其余自定义中转自动跳过。',
     refs: '额外参考图（每行一个路径）',
     refsHint: '图鉴为主，这里只是补充 —— 没装模拟鱼生、或者想临时加两张时用。单张上限 4MB、总量 12MB；PNG 自动缩到长边 1600，JPEG 原样发。',
     watermark: '去掉「AI生成」水印',
@@ -697,7 +697,7 @@ const SET = {
     centerBlocked: '选了提示词中心，但没找到可用的发布包',
     centerBuiltin: '没接中心，用扩展自己的提示词',
     pickDir: '选目录',
-    more: '生图的全部设置都在这一页了 —— 「配置」页不再有生图条目。照片主份永远跟着日记目录走。',
+    more: '生图后端参数与提示词规则已统一收敛在本页「生图与提示词」—— 备份目录与接口配置在「后端与参数」子页修改，照片主份永远跟着日记目录走。',
     loadFail: '读不出当前设置：',
   },
   en: {
@@ -752,7 +752,7 @@ const SET = {
     castChance: 'Chance a photo includes her',
     castChanceHint: '0 to 1. 1 = always (default); 0.3 = three in ten. Empty or 1 keeps the old behaviour.',
     useRefs: 'Use reference images (library)',
-    useRefsHint: 'When on, reference images from matched library entries ride along with the request — the images leave this machine, so it is off by default. Only Volcengine Ark seedream models accept this field; others skip it and log a line.',
+    useRefsHint: 'When on, reference images from matched library entries ride along with the request — the images leave this machine, so it is off by default. Supported on Volcengine Ark seedream, Alibaba Qwen-Image, OpenAI GPT Image, and Gemini backends; others skip automatically.',
     refs: 'Extra references (one path per line)',
     refsHint: 'The library is the main source; this is a supplement for people without the life extension. 4MB per file, 12MB total; PNG is scaled to 1600px, JPEG is sent as-is.',
     watermark: 'Remove the “AI generated” mark',
@@ -770,7 +770,7 @@ const SET = {
     centerBlocked: 'Prompt center selected, but no usable release found',
     centerBuiltin: 'Not connected; using the built-in prompts',
     pickDir: 'Choose folder',
-    more: 'Every image setting now lives on this page — the Config page no longer has image entries.',
+    more: 'Backend settings and prompt rules are now unified under Image & Prompts — configure backup photo directory and API options in Backend & Params.',
     loadFail: 'Cannot read current settings: ',
   },
 };
@@ -952,8 +952,455 @@ const STATUS_KEY = {
   staying: 'statusStaying',
 };
 
-export default {
-  panels: {
+async function mountBackendSettings(ctx, host, onUpdated) {
+  const S = SET[String(ctx.language || 'zh').startsWith('zh') ? 'zh' : 'en'];
+  const T = text(ctx.language);
+  const isZh = String(ctx.language || 'zh').startsWith('zh');
+  host.replaceChildren();
+
+  const addCls = (node, cls) => {
+    const cur = String(node.className || '').split(/\s+/).filter(Boolean);
+    if (!cur.includes(cls)) cur.push(cls);
+    node.className = cur.join(' ');
+  };
+  const toggleCls = (node, cls, force) => {
+    const cur = String(node.className || '').split(/\s+/).filter(Boolean);
+    const has = cur.includes(cls);
+    const next = force === undefined ? !has : Boolean(force);
+    if (next && !has) cur.push(cls);
+    else if (!next && has) cur.splice(cur.indexOf(cls), 1);
+    node.className = cur.join(' ');
+    return next;
+  };
+
+  let data = null;
+  let centerInfo = null;
+  const draft = {
+    protocol: 'openai',
+    preset: 'custom',
+    api: { openai: '', comfyui: '' },
+    model: '',
+    size: '',
+    workflow: '',
+    promptNode: '',
+    negative: '',
+    negativeNode: '',
+    key: '',
+    minimal: false,
+    style: '',
+    cast: '',
+    styleCast: '',
+    castChance: '',
+    useRefs: false,
+    refs: '',
+    watermark: 'auto',
+    timeoutSec: 0,
+    photoDir: '',
+    promptSource: 'builtin',
+  };
+
+  const seg = el('div', 'jr-set-seg');
+  const bodyBox = el('div', 'jr-set-body');
+  const otherBox = el('div', 'jr-set-other');
+  const noteBox = el('p', 'jr-set-note');
+  const status = el('span', 'jr-set-status');
+  const saveBtn = el('button', 'jr-btn jr-btn-primary', S.save);
+  saveBtn.type = 'button';
+  saveBtn.disabled = true;
+  const foot = el('div', 'jr-set-foot');
+
+  host.append(el('p', 'jr-eyebrow', S.eyebrow));
+  host.append(el('h1', 'jr-set-h1', S.title));
+  host.append(el('p', 'jr-set-intro', S.intro));
+  host.append(seg, bodyBox, otherBox, noteBox, foot);
+  host.append(el('p', 'jr-set-more', S.more));
+  foot.append(saveBtn, status);
+
+  const presetNow = () => {
+    const all = data && data.presets;
+    return (all && all[draft.preset]) || null;
+  };
+  const field = (label, hint, value, oninput, placeholder) => {
+    const row = el('div', 'jr-set-row');
+    row.append(el('span', 'jr-set-k', label));
+    const input = el('input', 'jr-set-v');
+    input.type = 'text';
+    input.spellcheck = false;
+    input.value = value || '';
+    if (placeholder) input.placeholder = placeholder;
+    input.addEventListener('input', () => oninput(input.value), { signal: ctx.signal });
+    row.append(input);
+    if (hint) row.append(el('span', 'jr-set-hint', hint));
+    return row;
+  };
+  const areaRow = (label, hint, value, oninput) => {
+    const row = el('div', 'jr-set-row');
+    row.append(el('span', 'jr-set-k', label));
+    const area = el('textarea', 'jr-set-v');
+    area.rows = 3;
+    area.spellcheck = false;
+    area.value = value || '';
+    area.addEventListener('input', () => oninput(area.value), { signal: ctx.signal });
+    row.append(area);
+    if (hint) row.append(el('span', 'jr-set-hint', hint));
+    return row;
+  };
+  const segBtn = (id, label) => {
+    const b = el('button', 'jr-set-seg-btn', label);
+    b.type = 'button';
+    b.addEventListener('click', () => {
+      draft.protocol = id;
+      drawSeg();
+      drawBody();
+    }, { signal: ctx.signal });
+    return b;
+  };
+  const cloudBtn = segBtn('openai', S.cloud);
+  const localBtn = segBtn('comfyui', S.local);
+  seg.append(cloudBtn, localBtn);
+  const drawSeg = () => {
+    toggleCls(cloudBtn, 'on', draft.protocol === 'openai');
+    toggleCls(localBtn, 'on', draft.protocol === 'comfyui');
+  };
+  const normEndpoint = (v) => String(v == null ? '' : v).trim().toLowerCase().replace(/\/+$/, '');
+  const QWEN_OFFICIAL_APIS = [
+    'https://dashscope.aliyuncs.com',
+    'https://token-plan.maas.qianwenaiapi.com',
+    'https://dashscope-intl.aliyuncs.com',
+    'https://token-plan.ap-southeast-1.maas.qianwenaiapi.com',
+  ];
+  const foreignPreset = (value, mine) => {
+    const v = normEndpoint(value);
+    if (!v) return null;
+    const ownList = Array.isArray(mine) ? mine : (mine ? [mine] : []);
+    if (ownList.some((m) => normEndpoint(m) === v)) return null;
+    if (QWEN_OFFICIAL_APIS.some((u) => normEndpoint(u) === v)) return 'qwen';
+    const all = (data && data.presets) || {};
+    for (const key of Object.keys(all)) {
+      const p = all[key];
+      if (!p) continue;
+      if (normEndpoint(p.api) === v || normEndpoint(p.model) === v) return key;
+    }
+    return null;
+  };
+  const presetRow = () => {
+    const row = el('div', 'jr-set-row');
+    row.append(el('span', 'jr-set-k', S.preset));
+    const box = el('div', 'jr-set-chips');
+    for (const id of ['doubao', 'qwen', 'gemini', 'openai', 'custom']) {
+      const chip = el('button', 'jr-set-chip', S.presets[id]);
+      chip.type = 'button';
+      if (draft.preset === id) addCls(chip, 'on');
+      chip.addEventListener('click', () => {
+        if (draft.preset === id) return;
+        draft.preset = id;
+        const next = data && data.presets && data.presets[id];
+        if (next) {
+          draft.api.openai = '';
+          draft.model = '';
+        }
+        drawBody();
+      }, { signal: ctx.signal });
+      box.append(chip);
+    }
+    row.append(box);
+    row.append(el('span', 'jr-set-hint', S.presetHint));
+    return row;
+  };
+  const keyRow = () => {
+    const row = el('div', 'jr-set-row');
+    row.append(el('span', 'jr-set-k', S.key));
+    const box = el('div', 'jr-set-keybox');
+    const input = el('input', 'jr-set-v');
+    input.type = 'password';
+    input.autocomplete = 'off';
+    input.spellcheck = false;
+    input.placeholder = data && data.hasKey
+      ? (data.keyInEnv ? S.keyInEnv : S.keySaved)
+      : S.keyNone;
+    input.addEventListener('input', () => { draft.key = input.value; }, { signal: ctx.signal });
+    box.append(input);
+    row.append(box);
+    row.append(el('span', 'jr-set-hint', S.keyHint));
+    return row;
+  };
+  const workflowRow = () => {
+    const row = el('div', 'jr-set-row');
+    row.append(el('span', 'jr-set-k', S.workflow));
+    const box = el('div', 'jr-set-keybox');
+    const input = el('input', 'jr-set-v');
+    input.type = 'text';
+    input.spellcheck = false;
+    input.value = draft.workflow || '';
+    input.placeholder = 'pet-qwen.json';
+    input.addEventListener('input', () => { draft.workflow = input.value; }, { signal: ctx.signal });
+    const pick = el('button', 'jr-btn', S.pick);
+    pick.type = 'button';
+    pick.addEventListener('click', () => {
+      ctx.pickPath({ kind: 'file', extensions: ['.json'] }).then((picked) => {
+        if (!picked) return;
+        draft.workflow = picked;
+        input.value = picked;
+      }).catch((e) => {
+        status.textContent = `${S.pickFail}（${String((e && e.message) || e)}）`;
+      });
+    }, { signal: ctx.signal });
+    box.append(input, pick);
+    row.append(box);
+    return row;
+  };
+  const drawBody = () => {
+    bodyBox.replaceChildren();
+    if (!data) return;
+    const pv = presetNow();
+    const cloud = draft.protocol === 'openai';
+    bodyBox.append(el('p', 'jr-set-side', cloud ? S.cloudHint : S.localHint));
+    if (cloud) {
+      bodyBox.append(presetRow());
+      const qwenNow = draft.preset === 'qwen';
+      const geminiNow = draft.preset === 'gemini';
+      bodyBox.append(field(
+        S.api, qwenNow ? S.apiQwen : (geminiNow ? S.apiGemini : S.apiCloud), draft.api.openai,
+        (v) => { draft.api.openai = v; }, (pv && pv.api) || '',
+      ));
+      bodyBox.append(field(
+        S.model, '', draft.model,
+        (v) => { draft.model = v; }, (pv && pv.model) || '',
+      ));
+      bodyBox.append(field(
+        S.size, qwenNow ? S.sizeHintQwen : (geminiNow ? S.sizeHintGemini : S.sizeHint), draft.size,
+        (v) => { draft.size = v; }, (pv && pv.size) || '',
+      ));
+      bodyBox.append(keyRow());
+    } else {
+      bodyBox.append(field(
+        S.api, S.apiLocal, draft.api.comfyui,
+        (v) => { draft.api.comfyui = v; }, 'http://127.0.0.1:8188',
+      ));
+      bodyBox.append(workflowRow());
+      bodyBox.append(field(S.promptNode, S.optional, draft.promptNode, (v) => { draft.promptNode = v; }, '6'));
+      if (draft.promptSource !== 'center') {
+        bodyBox.append(field(S.negative, S.optional, draft.negative, (v) => { draft.negative = v; }, ''));
+      }
+      bodyBox.append(field(S.negativeNode, S.optional, draft.negativeNode, (v) => { draft.negativeNode = v; }, ''));
+    }
+  };
+  const drawNote = () => {
+    noteBox.replaceChildren();
+    if (!data) return;
+    noteBox.append(el('b', '', `${S.note} `));
+    noteBox.append(el('span', '', data.note || '—'));
+    if (data.sizeNote) {
+      noteBox.append(el('br'));
+      noteBox.append(el('span', 'jr-set-warn', data.sizeNote));
+    }
+  };
+  const checkRow = (label, hint, checked, onchange) => {
+    const row = el('div', 'jr-set-row');
+    row.append(el('span', 'jr-set-k', label));
+    const box = el('div', 'jr-set-keybox');
+    const input = el('input', 'jr-set-check');
+    input.type = 'checkbox';
+    input.checked = Boolean(checked);
+    input.addEventListener('change', () => onchange(input.checked), { signal: ctx.signal });
+    box.append(input);
+    row.append(box);
+    row.append(el('span', 'jr-set-hint', hint));
+    return row;
+  };
+  const chipRow = (label, hint, options, current, onpick) => {
+    const row = el('div', 'jr-set-row');
+    row.append(el('span', 'jr-set-k', label));
+    const box = el('div', 'jr-set-chips');
+    for (const opt of options) {
+      const chip = el('button', 'jr-set-chip', opt.label);
+      chip.type = 'button';
+      if (current === opt.id) addCls(chip, 'on');
+      chip.addEventListener('click', () => onpick(opt.id), { signal: ctx.signal });
+      box.append(chip);
+    }
+    row.append(box);
+    row.append(el('span', 'jr-set-hint', hint));
+    return row;
+  };
+  const sourceHint = () => {
+    if (draft.promptSource !== 'center') return S.centerBuiltin;
+    const st = centerInfo && centerInfo.status;
+    const rev = (centerInfo && (centerInfo.activeRevision || centerInfo.lastGoodRevision)) || '';
+    if (st === 'current') return `${S.centerCurrent} ${rev}`.trim();
+    if (st === 'cached') return `${S.centerCached} ${rev}`.trim();
+    if (st === 'blocked') return S.centerBlocked;
+    return S.promptSourceHint;
+  };
+  const drawOther = () => {
+    otherBox.replaceChildren();
+    if (!data) return;
+    otherBox.append(el('h2', 'jr-set-h2', S.other));
+    otherBox.append(chipRow(
+      S.promptSource, sourceHint(),
+      [{ id: 'builtin', label: S.sources.builtin }, { id: 'center', label: S.sources.center }],
+      draft.promptSource,
+      (id) => {
+        draft.promptSource = id;
+        drawBody();
+        drawOther();
+      },
+    ));
+    if (draft.promptSource === 'center') {
+      otherBox.append(el('div', 'jpe-status-bar is-warn', isZh
+        ? '当前选择「外部提示词中心」：内置画风 / 出镜角色 / 极简提示词 / ComfyUI 默认负向已在中心模式下休眠并隐藏，可在「提示词规则」子页只读预览或导出。'
+        : 'External Prompt Center selected: built-in style, cast, minimal and ComfyUI default negative fields are dormant and hidden.'));
+    } else {
+      otherBox.append(checkRow(S.minimal, S.minimalHint, draft.minimal, (v) => { draft.minimal = v; }));
+      otherBox.append(field(S.style, S.styleHint, draft.style, (v) => { draft.style = v; }, ''));
+      otherBox.append(field(S.cast, S.castHint, draft.cast, (v) => { draft.cast = v; }, ''));
+      otherBox.append(field(S.styleCast, S.styleCastHint, draft.styleCast, (v) => { draft.styleCast = v; }, ''));
+    }
+    otherBox.append(field(S.castChance, S.castChanceHint, draft.castChance, (v) => { draft.castChance = v; }, ''));
+    otherBox.append(checkRow(S.useRefs, S.useRefsHint, draft.useRefs, (v) => { draft.useRefs = v; drawOther(); }));
+    if (draft.useRefs) {
+      otherBox.append(areaRow(S.refs, S.refsHint, draft.refs, (v) => { draft.refs = v; }));
+    }
+    otherBox.append(chipRow(
+      S.watermark, S.watermarkHint,
+      [
+        { id: 'auto', label: S.watermarks.auto },
+        { id: 'off', label: S.watermarks.off },
+        { id: 'crop', label: S.watermarks.crop },
+      ],
+      draft.watermark,
+      (id) => { draft.watermark = id; drawOther(); },
+    ));
+    otherBox.append(field(
+      S.timeout, S.timeoutHint, String(draft.timeoutSec || ''),
+      (v) => { draft.timeoutSec = Math.max(0, Math.round(Number(v) || 0)); }, '0',
+    ));
+    const dirRow = el('div', 'jr-set-row');
+    dirRow.append(el('span', 'jr-set-k', S.photoDir));
+    const dirBox = el('div', 'jr-set-keybox');
+    const dirInput = el('input', 'jr-set-v');
+    dirInput.type = 'text';
+    dirInput.spellcheck = false;
+    dirInput.value = draft.photoDir || '';
+    dirInput.addEventListener('input', () => { draft.photoDir = dirInput.value; }, { signal: ctx.signal });
+    const pickDir = el('button', 'jr-btn', S.pickDir);
+    pickDir.type = 'button';
+    pickDir.addEventListener('click', () => {
+      ctx.pickPath({ kind: 'directory' }).then((picked) => {
+        if (!picked) return;
+        draft.photoDir = picked;
+        dirInput.value = picked;
+      }).catch((e) => {
+        status.textContent = `${S.pickFail}（${String((e && e.message) || e)}）`;
+      });
+    }, { signal: ctx.signal });
+    dirBox.append(dirInput, pickDir);
+    dirRow.append(dirBox);
+    dirRow.append(el('span', 'jr-set-hint', S.photoDirHint));
+    otherBox.append(dirRow);
+  };
+  const applySnapshot = (snap) => {
+    data = snap;
+    saveBtn.disabled = false;
+    draft.protocol = data.protocol === 'comfyui' ? 'comfyui' : 'openai';
+    draft.preset = data.preset || 'custom';
+    const looksLocal = /127\.0\.0\.1|localhost|:8188|192\.168\./i.test(data.api || '');
+    draft.api = { openai: '', comfyui: '' };
+    draft.api[looksLocal ? 'comfyui' : 'openai'] = data.api || '';
+    draft.model = data.model || '';
+    draft.size = data.size || '';
+    const snapDefault = (data.presets && data.presets[draft.preset]) || null;
+    if (snapDefault) {
+      const ownApis = draft.preset === 'qwen' ? QWEN_OFFICIAL_APIS : snapDefault.api;
+      if (foreignPreset(draft.api.openai, ownApis)) draft.api.openai = '';
+      if (foreignPreset(draft.model, snapDefault.model)) draft.model = '';
+    }
+    draft.workflow = data.workflow || '';
+    draft.promptNode = data.promptNode || '';
+    draft.negative = data.negative || '';
+    draft.negativeNode = data.negativeNode || '';
+    draft.minimal = Boolean(data.minimal);
+    draft.style = data.style || '';
+    draft.cast = data.cast || '';
+    draft.styleCast = data.styleCast || '';
+    draft.castChance = typeof data.castChance === 'number' ? String(data.castChance) : '';
+    draft.useRefs = Boolean(data.useRefs);
+    draft.refs = data.refs || '';
+    draft.watermark = data.watermark || 'auto';
+    draft.timeoutSec = Number(data.timeoutSec) || 0;
+    draft.photoDir = data.photoDir || '';
+    draft.promptSource = data.promptSource === 'center' ? 'center' : 'builtin';
+    drawSeg();
+    drawBody();
+    drawOther();
+    drawNote();
+  };
+  const loadCenter = async () => {
+    try {
+      centerInfo = await ctx.invoke('imagePromptCapabilities', []);
+    } catch {
+      centerInfo = null;
+    }
+    drawOther();
+    onUpdated?.(centerInfo);
+  };
+  try {
+    applySnapshot(await ctx.invoke('imageSettings'));
+    void loadCenter();
+  } catch (e) {
+    saveBtn.disabled = true;
+    bodyBox.replaceChildren(el('p', 'jr-empty', `${S.loadFail}${why(T, e)}`));
+  }
+  saveBtn.addEventListener('click', () => {
+    const cloud = draft.protocol === 'openai';
+    const api = (draft.api[draft.protocol] || '').trim();
+    const values = { imageProtocol: draft.protocol };
+    if (cloud) {
+      values.imagePreset = draft.preset;
+      values.imageApi = api;
+      values.imageModel = draft.model.trim();
+      values.imageSize = draft.size.trim();
+      if (draft.key.trim()) values.imageKey = draft.key.trim();
+    } else {
+      values.imageApi = api;
+      values.imageWorkflow = draft.workflow.trim();
+      values.imagePromptNode = draft.promptNode.trim();
+      if (draft.promptSource !== 'center') {
+        values.comfyNegative = draft.negative.trim();
+      }
+      values.comfyNegativeNode = draft.negativeNode.trim();
+    }
+    if (draft.promptSource !== 'center') {
+      values.imageMinimal = draft.minimal;
+      values.imageStyle = draft.style.trim();
+      values.imageCast = draft.cast.trim();
+      values.imageStyleCast = draft.styleCast.trim();
+    }
+    if (draft.castChance.trim() !== '') {
+      const n = Number(draft.castChance);
+      if (Number.isFinite(n)) values.imageCastChance = Math.min(1, Math.max(0, n));
+    }
+    values.imageUseRefs = draft.useRefs;
+    values.imageRefs = draft.refs.trim();
+    values.imageWatermark = draft.watermark;
+    values.imageTimeoutSec = draft.timeoutSec;
+    values.photoDir = draft.photoDir.trim();
+    values.imagePromptSource = draft.promptSource;
+
+    saveBtn.disabled = true;
+    status.textContent = S.saving;
+    ctx.invoke('saveImageSettings', [values]).then((fresh) => {
+      status.textContent = S.saved;
+      applySnapshot(fresh);
+      void loadCenter();
+    }).catch((e) => {
+      saveBtn.disabled = false;
+      status.textContent = why(T, e);
+    });
+  }, { signal: ctx.signal });
+}
+
+const panels = {
     now: {
       async mount(ctx) {
         const T = text(ctx.language);
@@ -1839,82 +2286,26 @@ export default {
          */
         const showDir = (dir, extra) => {
           dirBar.replaceChildren();
-          dirBar.hidden = !dir;
-          if (!dir) return;
-          dirBar.append(el('span', 'jr-dir-k', T.photoDir));
-          dirBar.append(el('code', 'jr-dir-v', dir));
-          const btn = el('button', 'jr-linkbtn', T.copyPath);
-          btn.type = 'button';
-          btn.addEventListener('click', () => {
-            copyText(dir).then(() => {
-              btn.textContent = T.copied;
-              ctx.timeout(() => { btn.textContent = T.copyPath; }, 1600);
-            }).catch(() => {});
-          }, { signal: ctx.signal });
-          dirBar.append(btn);
-          /*
-           * 「× 不删原图」必须写出来（2026-11-11 Mr.Q：「加，还得说明为什么不删原图」）。
-           *
-           * 一个看不出后果的删除按钮，用户按下去只有两种反应：要么以为照片没了、
-           * 白紧张；要么以为删干净了、回头发现原图还在，觉得这个按钮是假的。
-           * 所以：**先说清它做什么，再说清为什么这么做**。
-           */
-          dirBar.append(el('span', 'jr-dir-note', T.photoKeep));
-          /*
-           * 「复制路径打开是一堆截屏」这件事得先说明白（2026-11-21，读者来信）。
-           * 那个目录是**宿主的媒体库**，别的东西也在里面 —— 他要看的这张，
-           * 在这一页点开就有，不用去目录里翻。
-           */
-          dirBar.append(el('span', 'jr-dir-note', T.photoDirNote));
-
-          /*
-           * 改路径（2026-11-09 Mr.Q：「照片路径修改功能还是没见啊」）。
-           *
-           * 这一项原来只能去设置页「可选接口」那一组里改，面板上只给看和复制 ——
-           * 但人是在这个页面上想「照片能不能换个地方」的，让他再翻三层设置是不对的。
-           *
-           * **说清它到底是什么**：`photoDir` 不是照片主目录，是**再存一份**。
-           * 照片主份永远跟着日记同步目录走（改那个在「多设备同步」里）。
-           * 标题照实写「另外再存一份到」，比「照片存哪儿」准确 ——
-           * 后者让人以为改了这个照片就搬过去了。
-           */
-          const edit = el('button', 'jr-linkbtn', T.dirEdit);
-          edit.type = 'button';
-          edit.addEventListener('click', () => {
-            dirBar.replaceChildren();
-            dirBar.append(el('span', 'jr-dir-k', T.dirExtra));
-            const input = el('input', 'jr-dir-input');
-            input.type = 'text';
-            input.spellcheck = false;
-            input.value = extra || '';
-            input.placeholder = T.dirPlaceholder;
-            const save = el('button', 'jr-linkbtn jr-linkbtn-on', T.dirSave);
-            save.type = 'button';
-            const cancel = el('button', 'jr-linkbtn', T.dirCancel);
-            cancel.type = 'button';
-            const tip = el('span', 'jr-dir-tip', T.dirTip);
-            save.addEventListener('click', () => {
-              save.disabled = true;
-              /*
-               * 部分提交：只写这一个字段，别的生图设置不动。
-               *
-               * 原来写的是 `ctx.setConfig('journey.services', { photoDir })` ——
-               * 那个组的 schema 里**从来没有 photoDir**，所以这条路一直是 400
-               * （「配置组 journey.services 没有声明 worlds.journey.photoDir」），
-               * 只是没人点过这一格。生图组删掉之后连组都没了，改走同一条后端通道。
-               */
-              ctx.invoke('saveImageSettings', [{ photoDir: input.value.trim() }])
-                .then(() => showDir(dir, input.value.trim()))
-                .catch((e) => {
-                  save.disabled = false;
-                  tip.textContent = `${why(T, e)}`;
-                });
+          dirBar.hidden = !dir && !extra;
+          if (!dir && !extra) return;
+          if (dir) {
+            dirBar.append(el('span', 'jr-dir-k', T.photoDir));
+            dirBar.append(el('code', 'jr-dir-v', dir));
+            const btn = el('button', 'jr-linkbtn', T.copyPath);
+            btn.type = 'button';
+            btn.addEventListener('click', () => {
+              copyText(dir).then(() => {
+                btn.textContent = T.copied;
+                ctx.timeout(() => { btn.textContent = T.copyPath; }, 1600);
+              }).catch(() => {});
             }, { signal: ctx.signal });
-            cancel.addEventListener('click', () => showDir(dir, extra), { signal: ctx.signal });
-            dirBar.append(input, save, cancel, tip);
-            input.focus();
-          }, { signal: ctx.signal });
-          dirBar.append(edit);
+            dirBar.append(btn);
+            dirBar.append(el('span', 'jr-dir-note', T.photoKeep));
+            dirBar.append(el('span', 'jr-dir-note', T.photoDirNote));
+          }
+          dirBar.append(el('span', 'jr-dir-note', extra
+            ? `（额外备份目录：${extra}；修改请前往「生图与提示词 → 后端与参数」）`
+            : '（如需额外备份目录，请前往「生图与提示词 → 后端与参数」配置）'));
         };
 
         const draw = (res) => {
@@ -1946,7 +2337,17 @@ export default {
             const cap = el('figcaption');
             cap.append(el('b', null, p.title || p.city));
             cap.append(el('span', null, `${p.city} · ${p.dateKey}`));
-            // 文件名单独一行 —— 缩略图点不出原图，这个名字是唯一的线索
+            if (p.promptMeta || (Array.isArray(p.generations) && p.generations.length)) {
+              const pm = p.promptMeta || {};
+              const metaBits = [
+                pm.source || pm.mode || '',
+                pm.revision || '',
+                pm.negativeAction && pm.negativeAction !== 'builtin' ? `负向:${pm.negativeAction}` : '',
+                Array.isArray(p.generations) && p.generations.length ? `历史 ${p.generations.length} 代` : '',
+                Array.isArray(pm.warnings) && pm.warnings.length ? `⚠${pm.warnings.length}` : '',
+              ].filter(Boolean);
+              if (metaBits.length) cap.append(el('span', 'jr-dir-note', metaBits.join(' · ')));
+            }
             if (p.file) {
               const f = el('span', 'jr-file', p.file);
               f.title = p.file;
@@ -2057,60 +2458,44 @@ export default {
             ta.value = p.prompt || '';
             ta.rows = 4;
             ta.spellcheck = false;
-            /*
-             * **留空是「按现在的规则重新生成」**（2026-11-11，用户沃兔）。
-             *
-             * 原来这一格强制非空：重拍只能沿用相册里存的那段旧话。
-             * 而提示词生成逻辑改了以后，旧话是不会自己更新的 ——
-             * 用户更新了、重启了、点重拍，提示词一个字没变，问题当然还在。
-             *
-             * 现在两种都给：留空 = 让系统按现在的规则重算；写了 = 就用他写的。
-             */
             if (!p.prompt) ta.placeholder = T.albumPromptEmpty;
-            const regen = el('button', 'jr-prompt-go', p.prompt ? T.albumRegen : T.albumRegenFresh);
-            regen.type = 'button';
-            regen.title = T.albumRegenFreshHint;
+            const regenRec = el('button', 'jr-prompt-go', T.albumRegen);
+            regenRec.type = 'button';
+            regenRec.title = T.albumRegenHint;
+            regenRec.disabled = !ta.value.trim();
+            const regenCur = el('button', 'jr-prompt-go', T.albumRegenFresh);
+            regenCur.type = 'button';
+            regenCur.title = T.albumRegenFreshHint;
             ta.oninput = () => {
-              regen.textContent = ta.value.trim() ? T.albumRegen : T.albumRegenFresh;
+              regenRec.disabled = !ta.value.trim();
             };
-            regen.onclick = async () => {
-              const wrote = ta.value.trim();
-              regen.disabled = true;
+            const runRegen = async (mode, btn, origLabel) => {
+              const wrote = mode === 'recorded' ? ta.value.trim() : '';
+              regenRec.disabled = true;
+              regenCur.disabled = true;
               drop.disabled = true;
-              regen.textContent = T.albumRegenBusy;
+              btn.textContent = T.albumRegenBusy;
               try {
-                // 重拍是后端真的再出一张图，十几秒。别在这儿先刷新，等它回来。
-                /*
-                 * ⚠️ **第三个参数会被 JS 直接丢掉。**
-                 *
-                 * 宿主签名是 `invoke(method, args?: unknown[])` —— 只有两个形参。
-                 * 写成 `invoke('regen', handle, prompt)`，浏览器解析时把 prompt 扔掉，
-                 * 实际传过去的 args 就是 `"log:xxx"` 这个字符串，
-                 * Core 在路由层顶回来：`args 必须是 JSON 数组`。
-                 *
-                 * 所以「点了重拍没反应」从 1.2.5 起就一直是这样 —— 那几次我改的都是
-                 * `photoPrompt` 内部（景点名、锚点、长度），可这条调用**根本没走到后端**。
-                 *
-                 * 这也是为什么用户说「提示词一个字都没变」那么准：确实没变，
-                 * 因为没重新生成过。
-                 */
-                await ctx.invoke('regen', [p.handle, wrote]);
+                await ctx.invoke('regen', [p.handle, wrote, mode]);
                 await load();
               } catch (e) {
                 note.textContent = `${why(T, e)}`;
               } finally {
-                regen.disabled = false;
-                regen.textContent = T.albumRegen;
+                regenRec.disabled = !ta.value.trim();
+                regenCur.disabled = false;
+                btn.textContent = origLabel;
                 drop.disabled = false;
               }
             };
-            /*
-             * 这一行是必须的（2026-11-11）。框里预填着当初那段提示词，
-             * 而提示词生成逻辑改过之后旧话不会自己更新 —— 用户看见框里有字，
-             * 顺手点「重拍」，出来的还是老样子，然后说「还是不行」。
-             * 得把「清空才是重算」写在按钮旁边，而不是等他猜。
-             */
-            box.append(ta, el('p', 'jr-card-tip', T.albumPromptNote), regen);
+            regenRec.onclick = () => runRegen('recorded', regenRec, T.albumRegen);
+            regenCur.onclick = () => runRegen('current', regenCur, T.albumRegenFresh);
+            const actRow = el('div', 'jpe-mod-row');
+            actRow.append(regenRec, regenCur);
+            box.append(ta, el('p', 'jr-card-tip', T.albumPromptNote), actRow);
+            if (Array.isArray(p.generations) && p.generations.length) {
+              const gBox = el('div', 'jr-card-tip', `历史重拍 ${p.generations.length} 代：${p.generations.map((g) => `${g.at || ''}${g.promptMeta?.revision ? `(${g.promptMeta.revision})` : ''}`).join('；')}`);
+              box.append(gBox);
+            }
             fig.append(img, cap, box, drop);
             grid.append(fig);
           }
@@ -2752,552 +3137,7 @@ export default {
      */
     settings: {
       async mount(ctx) {
-        const S = SET[String(ctx.language || 'zh').startsWith('zh') ? 'zh' : 'en'];
-        const T = text(ctx.language);
-        const app = el('div', 'jr-app jr-set');
-        ctx.root.append(app);
-
-        let data = null;
-        /* 中心的可用状态（`imagePromptCapabilities` 的回执）。只用来渲染那一行小字。 */
-        let centerInfo = null;
-        const draft = {
-          protocol: 'openai',
-          preset: 'custom',
-          api: { openai: '', comfyui: '' },
-          model: '',
-          size: '',
-          workflow: '',
-          promptNode: '',
-          negative: '',
-          negativeNode: '',
-          key: '',
-          // 「两边共用」那一区。原来住在设置页的「生图」组里，组删了就搬到这儿。
-          minimal: false,
-          style: '',
-          cast: '',
-          styleCast: '',
-          castChance: '',
-          useRefs: false,
-          refs: '',
-          watermark: 'auto',
-          timeoutSec: 0,
-          photoDir: '',
-          /* 提示词来源（IPC/1）。默认内置 —— 磁盘上出现发布包也不自己切。 */
-          promptSource: 'builtin',
-        };
-
-        const seg = el('div', 'jr-set-seg');
-        const bodyBox = el('div', 'jr-set-body');
-        const otherBox = el('div', 'jr-set-other');
-        const noteBox = el('p', 'jr-set-note');
-        const status = el('span', 'jr-set-status');
-        const saveBtn = el('button', 'jr-btn jr-btn-primary', S.save);
-        saveBtn.type = 'button';
-        // 先锁上，等第一轮读数回来再开 —— 理由见 `load` 的 catch。
-        saveBtn.disabled = true;
-        const foot = el('div', 'jr-set-foot');
-
-        app.append(el('p', 'jr-eyebrow', S.eyebrow));
-        app.append(el('h1', 'jr-set-h1', S.title));
-        app.append(el('p', 'jr-set-intro', S.intro));
-        app.append(seg, bodyBox, otherBox, noteBox, foot);
-        app.append(el('p', 'jr-set-more', S.more));
-        foot.append(saveBtn, status);
-
-        /** 预设表按当前草稿里选的那一档查，查不到就当没有。 */
-        const presetNow = () => {
-          const all = data && data.presets;
-          return (all && all[draft.preset]) || null;
-        };
-
-        /** 一行「标签 + 输入框 + 一行小字」。 */
-        const field = (label, hint, value, oninput, placeholder) => {
-          const row = el('div', 'jr-set-row');
-          row.append(el('span', 'jr-set-k', label));
-          const input = el('input', 'jr-set-v');
-          input.type = 'text';
-          input.spellcheck = false;
-          input.value = value || '';
-          if (placeholder) input.placeholder = placeholder;
-          input.addEventListener('input', () => oninput(input.value), { signal: ctx.signal });
-          row.append(input);
-          if (hint) row.append(el('span', 'jr-set-hint', hint));
-          return row;
-        };
-
-        /** 多行输入。参考图路径是「每行一个」，单行框里没法看。 */
-        const areaRow = (label, hint, value, oninput) => {
-          const row = el('div', 'jr-set-row');
-          row.append(el('span', 'jr-set-k', label));
-          const area = el('textarea', 'jr-set-v');
-          area.rows = 3;
-          area.spellcheck = false;
-          area.value = value || '';
-          area.addEventListener('input', () => oninput(area.value), { signal: ctx.signal });
-          row.append(area);
-          if (hint) row.append(el('span', 'jr-set-hint', hint));
-          return row;
-        };
-
-        const segBtn = (id, label) => {
-          const b = el('button', 'jr-set-seg-btn', label);
-          b.type = 'button';
-          b.addEventListener('click', () => {
-            draft.protocol = id;
-            drawSeg();
-            drawBody();
-          }, { signal: ctx.signal });
-          return b;
-        };
-        const cloudBtn = segBtn('openai', S.cloud);
-        const localBtn = segBtn('comfyui', S.local);
-        seg.append(cloudBtn, localBtn);
-
-        const drawSeg = () => {
-          cloudBtn.classList.toggle('on', draft.protocol === 'openai');
-          localBtn.classList.toggle('on', draft.protocol === 'comfyui');
-        };
-
-        /**
-         * 「这个值是哪一档预设自带的常量」。
-         *
-         * 和 `image-backend.ts` 的 `isForeignPresetValue` 是同一条判据，必须两边一致：
-         * 那边决定**实际连哪儿**，这边决定**面板上显示什么**。只有一边判的话，
-         * 会出现「这一栏写着 ark，实际连的是 dashscope」这种假信息。
-         *
-         * 只认「和某个预设的常量一模一样」—— 自己填的中转地址永远认不出，永远保留。
-         */
-        const normEndpoint = (v) => String(v == null ? '' : v).trim().toLowerCase().replace(/\/+$/, '');
-        const QWEN_OFFICIAL_APIS = [
-          'https://dashscope.aliyuncs.com',
-          'https://token-plan.maas.qianwenaiapi.com',
-          'https://dashscope-intl.aliyuncs.com',
-          'https://token-plan.ap-southeast-1.maas.aliyuncs.com',
-        ];
-        const foreignPreset = (value, mine) => {
-          const v = normEndpoint(value);
-          if (!v) return null;
-          const ownList = Array.isArray(mine) ? mine : (mine ? [mine] : []);
-          if (ownList.some((m) => normEndpoint(m) === v)) return null;
-          if (QWEN_OFFICIAL_APIS.some((u) => normEndpoint(u) === v)) return 'qwen';
-          const all = (data && data.presets) || {};
-          for (const key of Object.keys(all)) {
-            const p = all[key];
-            if (!p) continue;
-            if (normEndpoint(p.api) === v || normEndpoint(p.model) === v) return key;
-          }
-          return null;
-        };
-
-        const presetRow = () => {
-          const row = el('div', 'jr-set-row');
-          row.append(el('span', 'jr-set-k', S.preset));
-          const box = el('div', 'jr-set-chips');
-          for (const id of ['doubao', 'qwen', 'gemini', 'openai', 'custom']) {
-            const chip = el('button', 'jr-set-chip', S.presets[id]);
-            chip.type = 'button';
-            if (draft.preset === id) chip.classList.add('on');
-            chip.addEventListener('click', () => {
-              if (draft.preset === id) return;   // 点自己不算换档
-              draft.preset = id;
-              /*
-               * **换档＝换一套**（2026-11-23，Mr.Q 定的）。
-               *
-               * 上一家的地址和模型如果留着，从豆包切到千问时请求会打到方舟上，
-               * 拼出来是 `ark…/api/v1/services/aigc/…` —— 404，而面板每一栏都「有值」，
-               * 用户看不出问题在哪。这两个字段标的是**身份**（跟谁说话），换家就得换。
-               *
-               * 尺寸不在此列：它标的是偏好，不是身份，留着更省事（越界由最低像素和
-               * 400 阶梯兜着）。`custom` 也没有预设可回，清空等于让人从零填，所以不动。
-               */
-              const next = data && data.presets && data.presets[id];
-              if (next) {
-                draft.api.openai = '';
-                draft.model = '';
-              }
-              drawBody();   // placeholder 要跟着预设换
-            }, { signal: ctx.signal });
-            box.append(chip);
-          }
-          row.append(box);
-          row.append(el('span', 'jr-set-hint', S.presetHint));
-          return row;
-        };
-
-        const keyRow = () => {
-          const row = el('div', 'jr-set-row');
-          row.append(el('span', 'jr-set-k', S.key));
-          const box = el('div', 'jr-set-keybox');
-          const input = el('input', 'jr-set-v');
-          input.type = 'password';
-          input.autocomplete = 'off';
-          input.spellcheck = false;
-          input.placeholder = data && data.hasKey
-            ? (data.keyInEnv ? S.keyInEnv : S.keySaved)
-            : S.keyNone;
-          input.addEventListener('input', () => { draft.key = input.value; }, { signal: ctx.signal });
-          box.append(input);
-          row.append(box);
-          row.append(el('span', 'jr-set-hint', S.keyHint));
-          return row;
-        };
-
-        const workflowRow = () => {
-          const row = el('div', 'jr-set-row');
-          row.append(el('span', 'jr-set-k', S.workflow));
-          const box = el('div', 'jr-set-keybox');
-          const input = el('input', 'jr-set-v');
-          input.type = 'text';
-          input.spellcheck = false;
-          input.value = draft.workflow || '';
-          input.placeholder = 'pet-qwen.json';
-          input.addEventListener('input', () => { draft.workflow = input.value; }, { signal: ctx.signal });
-          const pick = el('button', 'jr-btn', S.pick);
-          pick.type = 'button';
-          pick.addEventListener('click', () => {
-            /*
-             * 选完直接把路径填回去 —— 面板里存的是**路径**，不是 JSON 内容，
-             * 和设置页那一项（`x-path`）保持同一个语义。`photo.ts` 那边两种都认。
-             */
-            ctx.pickPath({ kind: 'file', extensions: ['.json'] }).then((picked) => {
-              if (!picked) return;
-              draft.workflow = picked;
-              input.value = picked;
-            }).catch((e) => {
-              status.textContent = `${S.pickFail}（${String((e && e.message) || e)}）`;
-            });
-          }, { signal: ctx.signal });
-          box.append(input, pick);
-          row.append(box);
-          return row;
-        };
-
-        const drawBody = () => {
-          bodyBox.replaceChildren();
-          if (!data) return;
-          const pv = presetNow();
-          const cloud = draft.protocol === 'openai';
-          bodyBox.append(el('p', 'jr-set-side', cloud ? S.cloudHint : S.localHint));
-
-          if (cloud) {
-            bodyBox.append(presetRow());
-            /*
-             * 千问的地址与尺寸规则和别家都不一样（地址只到域名、尺寸用星号
-             * 且限制总像素）—— 提示文字跟着当前这一档换，别让人拿豆包的规矩去填。
-             */
-            const qwenNow = draft.preset === 'qwen';
-            const geminiNow = draft.preset === 'gemini';
-            bodyBox.append(field(
-              S.api, qwenNow ? S.apiQwen : (geminiNow ? S.apiGemini : S.apiCloud), draft.api.openai,
-              (v) => { draft.api.openai = v; }, (pv && pv.api) || '',
-            ));
-            bodyBox.append(field(
-              S.model, '', draft.model,
-              (v) => { draft.model = v; }, (pv && pv.model) || '',
-            ));
-            bodyBox.append(field(
-              S.size, qwenNow ? S.sizeHintQwen : (geminiNow ? S.sizeHintGemini : S.sizeHint), draft.size,
-              (v) => { draft.size = v; }, (pv && pv.size) || '',
-            ));
-            bodyBox.append(keyRow());
-          } else {
-            bodyBox.append(field(
-              S.api, S.apiLocal, draft.api.comfyui,
-              (v) => { draft.api.comfyui = v; }, 'http://127.0.0.1:8188',
-            ));
-            bodyBox.append(workflowRow());
-            bodyBox.append(field(S.promptNode, S.optional, draft.promptNode, (v) => { draft.promptNode = v; }, '6'));
-            bodyBox.append(field(S.negative, S.optional, draft.negative, (v) => { draft.negative = v; }, ''));
-            bodyBox.append(field(S.negativeNode, S.optional, draft.negativeNode, (v) => { draft.negativeNode = v; }, ''));
-          }
-        };
-
-        const drawNote = () => {
-          noteBox.replaceChildren();
-          if (!data) return;
-          noteBox.append(el('b', '', `${S.note} `));
-          noteBox.append(el('span', '', data.note || '—'));
-          if (data.sizeNote) {
-            noteBox.append(el('br'));
-            noteBox.append(el('span', 'jr-set-warn', data.sizeNote));
-          }
-        };
-
-        /** 一行「标签 + 复选框」。 */
-        const checkRow = (label, hint, checked, onchange) => {
-          const row = el('div', 'jr-set-row');
-          row.append(el('span', 'jr-set-k', label));
-          const box = el('div', 'jr-set-keybox');
-          const input = el('input', 'jr-set-check');
-          input.type = 'checkbox';
-          input.checked = Boolean(checked);
-          input.addEventListener('change', () => onchange(input.checked), { signal: ctx.signal });
-          box.append(input);
-          row.append(box);
-          row.append(el('span', 'jr-set-hint', hint));
-          return row;
-        };
-
-        /** 一行「标签 + 几个胶囊」。选项少于一屏时比下拉好：一眼全看见。 */
-        const chipRow = (label, hint, options, current, onpick) => {
-          const row = el('div', 'jr-set-row');
-          row.append(el('span', 'jr-set-k', label));
-          const box = el('div', 'jr-set-chips');
-          for (const opt of options) {
-            const chip = el('button', 'jr-set-chip', opt.label);
-            chip.type = 'button';
-            if (current === opt.id) chip.classList.add('on');
-            chip.addEventListener('click', () => onpick(opt.id), { signal: ctx.signal });
-            box.append(chip);
-          }
-          row.append(box);
-          row.append(el('span', 'jr-set-hint', hint));
-          return row;
-        };
-
-        /**
-         * 「两边共用」那一区。
-         *
-         * 这六项原来住在设置页的「生图」组里，组跟着删掉了 —— 不搬进来的话，
-         * 「配置」页少一屏的代价不是少一屏，是**这六项从此没有入口**。
-         * 它们和协议无关（云端本地都吃），所以不随上面的切换重绘。
-         */
-        /** 「提示词来源」那一行的小字：把中心的状态翻成人话。 */
-        const sourceHint = () => {
-          if (draft.promptSource !== 'center') return S.centerBuiltin;
-          const st = centerInfo && centerInfo.status;
-          const rev = (centerInfo && (centerInfo.activeRevision || centerInfo.lastGoodRevision)) || '';
-          if (st === 'current') return `${S.centerCurrent} ${rev}`.trim();
-          if (st === 'cached') return `${S.centerCached} ${rev}`.trim();
-          if (st === 'blocked') return S.centerBlocked;
-          return S.promptSourceHint;
-        };
-
-        const drawOther = () => {
-          otherBox.replaceChildren();
-          if (!data) return;
-          otherBox.append(el('h2', 'jr-set-h2', S.other));
-          /*
-           * 提示词来源（IPC/1）。**状态必须紧挨着开关**：
-           * 选了「提示词中心」但发布包坏了或者根本没装，照片是拍不出来的 ——
-           * 这一行要说清现在是「已接入」还是「找不到发布包」，
-           * 不能让人以为点一下就生效了。
-           */
-          otherBox.append(chipRow(
-            S.promptSource, sourceHint(),
-            [{ id: 'builtin', label: S.sources.builtin }, { id: 'center', label: S.sources.center }],
-            draft.promptSource,
-            (id) => { draft.promptSource = id; drawOther(); },
-          ));
-          otherBox.append(checkRow(S.minimal, S.minimalHint, draft.minimal, (v) => { draft.minimal = v; }));
-          otherBox.append(field(S.style, S.styleHint, draft.style, (v) => { draft.style = v; }, ''));
-          otherBox.append(field(S.cast, S.castHint, draft.cast, (v) => { draft.cast = v; }, ''));
-          /*
-           * 有人那张另用一套风格 + 有人的比例（2026-11-17）。
-           * 这两格只在 `cast` 填了的时候有意义 —— 没填就没人出镜，风格和比例都用不上。
-           */
-          otherBox.append(field(S.styleCast, S.styleCastHint, draft.styleCast, (v) => { draft.styleCast = v; }, ''));
-          otherBox.append(field(S.castChance, S.castChanceHint, draft.castChance, (v) => { draft.castChance = v; }, ''));
-          /*
-           * 参考图（2026-11-20）。默认关 —— 开了会把本机图片发给云端。
-           * 路径框只在开了之后才显示：关着的时候它还摆在那儿，等于暗示"填了就会用"。
-           */
-          otherBox.append(checkRow(S.useRefs, S.useRefsHint, draft.useRefs, (v) => { draft.useRefs = v; drawOther(); }));
-          if (draft.useRefs) {
-            otherBox.append(areaRow(S.refs, S.refsHint, draft.refs, (v) => { draft.refs = v; }));
-          }
-          otherBox.append(chipRow(
-            S.watermark, S.watermarkHint,
-            [
-              { id: 'auto', label: S.watermarks.auto },
-              { id: 'off', label: S.watermarks.off },
-              { id: 'crop', label: S.watermarks.crop },
-            ],
-            draft.watermark,
-            (id) => { draft.watermark = id; drawOther(); },
-          ));
-          otherBox.append(field(
-            S.timeout, S.timeoutHint, String(draft.timeoutSec || ''),
-            (v) => { draft.timeoutSec = Math.max(0, Math.round(Number(v) || 0)); }, '0',
-          ));
-
-          const dirRow = el('div', 'jr-set-row');
-          dirRow.append(el('span', 'jr-set-k', S.photoDir));
-          const dirBox = el('div', 'jr-set-keybox');
-          const dirInput = el('input', 'jr-set-v');
-          dirInput.type = 'text';
-          dirInput.spellcheck = false;
-          dirInput.value = draft.photoDir || '';
-          dirInput.addEventListener('input', () => { draft.photoDir = dirInput.value; }, { signal: ctx.signal });
-          const pickDir = el('button', 'jr-btn', S.pickDir);
-          pickDir.type = 'button';
-          pickDir.addEventListener('click', () => {
-            ctx.pickPath({ kind: 'directory' }).then((picked) => {
-              if (!picked) return;
-              draft.photoDir = picked;
-              dirInput.value = picked;
-            }).catch((e) => {
-              status.textContent = `${S.pickFail}（${String((e && e.message) || e)}）`;
-            });
-          }, { signal: ctx.signal });
-          dirBox.append(dirInput, pickDir);
-          dirRow.append(dirBox);
-          dirRow.append(el('span', 'jr-set-hint', S.photoDirHint));
-          otherBox.append(dirRow);
-        };
-
-        /** 把一份后端快照铺回草稿和界面。首次读取与保存后的刷新共用同一段。 */
-        const applySnapshot = (snap) => {
-          data = snap;
-          saveBtn.disabled = false;
-          draft.protocol = data.protocol === 'comfyui' ? 'comfyui' : 'openai';
-          draft.preset = data.preset || 'custom';
-          /*
-           * 已保存的地址只归「它像的那一边」。
-           *
-           * `imageApi` 两条路共用一个键，但值是两回事。按内容归类，切过去再切回来
-           * 地址还在；不归类的话，切一次就只剩一边有值 —— 而用户点这个按钮的
-           * 期待是「换一套」，不是「清空」。
-           */
-          const looksLocal = /127\.0\.0\.1|localhost|:8188|192\.168\./i.test(data.api || '');
-          draft.api = { openai: '', comfyui: '' };
-          draft.api[looksLocal ? 'comfyui' : 'openai'] = data.api || '';
-          draft.model = data.model || '';
-          draft.size = data.size || '';
-          /*
-           * 别家预设的常量不许显示成「他填的值」（2026-11-23）。
-           *
-           * 那是上一次选别的服务商时预设写进配置的，后端已经按「别家的旧值」忽略掉
-           * （见 `image-backend.ts` 的 `isForeignPresetValue`）。这里不同步丢掉的话，
-           * 面板上那一栏会有字，而实际连的是另一家 —— 看得见的值和真实的连接不是一回事。
-           */
-          const snapDefault = (data.presets && data.presets[draft.preset]) || null;
-          if (snapDefault) {
-            const ownApis = draft.preset === 'qwen' ? QWEN_OFFICIAL_APIS : snapDefault.api;
-            if (foreignPreset(draft.api.openai, ownApis)) draft.api.openai = '';
-            if (foreignPreset(draft.model, snapDefault.model)) draft.model = '';
-          }
-          draft.workflow = data.workflow || '';
-          draft.promptNode = data.promptNode || '';
-          draft.negative = data.negative || '';
-          draft.negativeNode = data.negativeNode || '';
-          draft.minimal = Boolean(data.minimal);
-          draft.style = data.style || '';
-          draft.cast = data.cast || '';
-          draft.styleCast = data.styleCast || '';
-          draft.castChance = typeof data.castChance === 'number' ? String(data.castChance) : '';
-          draft.useRefs = Boolean(data.useRefs);
-          draft.refs = data.refs || '';
-          draft.watermark = data.watermark || 'auto';
-          draft.timeoutSec = Number(data.timeoutSec) || 0;
-          draft.photoDir = data.photoDir || '';
-          draft.promptSource = data.promptSource === 'center' ? 'center' : 'builtin';
-          draft.key = '';
-          drawSeg();
-          drawBody();
-          drawOther();
-          drawNote();
-        };
-
-        /*
-         * 中心状态单独问一次，**不阻塞首屏**：这一行小字只影响「现在到底连上了没有」，
-         * 读发布包要算 sha256，没道理让整页等它。
-         */
-        const loadCenter = async () => {
-          try {
-            centerInfo = await ctx.invoke('imagePromptCapabilities');
-          } catch {
-            centerInfo = null;
-          }
-          drawOther();
-        };
-
-        const load = async () => {
-          try {
-            applySnapshot(await ctx.invoke('imageSettings'));
-            void loadCenter();
-          } catch (e) {
-            /*
-             * **读不到当前值就不许写。** 这时草稿全是初始值（地址空、模型空），
-             * 保存一次等于把用户配好的东西全抹掉 —— 而这恰恰是他最需要
-             * 原样保留的时刻（扩展没起来 / Core 还是旧版本）。
-             */
-            saveBtn.disabled = true;
-            bodyBox.replaceChildren(el('p', 'jr-empty', `${S.loadFail}${why(T, e)}`));
-          }
-        };
-
-        saveBtn.addEventListener('click', () => {
-          const cloud = draft.protocol === 'openai';
-          const api = (draft.api[draft.protocol] || '').trim();
-          /*
-           * **只提交当前这一边的键。**
-           *
-           * 全提交过一次，代价很实在：在本地页点保存，`imageModel` 跟着提交了空串，
-           * 把云端填好的模型名清掉了 —— 而那人根本没碰过那一格。
-           * 界面不显示的项，就不该被这次保存碰到。
-           */
-          const values = { imageProtocol: draft.protocol };
-          if (cloud) {
-            values.imagePreset = draft.preset;
-            values.imageApi = api;
-            values.imageModel = draft.model.trim();
-            values.imageSize = draft.size.trim();
-            /*
-             * 密钥留空＝不动，这一条必须在 `values` 之外判断 ——
-             * 提交空串会把它清掉，而「我没想改密钥」是最常见的一次保存。
-             */
-            if (draft.key.trim()) values.imageKey = draft.key.trim();
-          } else {
-            values.imageApi = api;
-            values.imageWorkflow = draft.workflow.trim();
-            values.imagePromptNode = draft.promptNode.trim();
-            values.comfyNegative = draft.negative.trim();
-            values.comfyNegativeNode = draft.negativeNode.trim();
-          }
-          /*
-           * 「两边共用」那六项每次都提交 —— 界面上一直显示，改动跟协议无关，
-           * 不存在「这一边不该碰那一边」的问题。
-           */
-          values.imageMinimal = draft.minimal;
-          values.imageStyle = draft.style.trim();
-          values.imageCast = draft.cast.trim();
-          values.imageStyleCast = draft.styleCast.trim();
-          /*
-           * 比例是**数字**，而且 0 是合法值（一张都不要）。
-           * 所以不能用 `|| 1` —— 那会把「填 0」变成「每张都有」。
-           */
-          if (draft.castChance.trim() !== '') {
-            const n = Number(draft.castChance);
-            if (Number.isFinite(n)) values.imageCastChance = Math.min(1, Math.max(0, n));
-          }
-          values.imageUseRefs = draft.useRefs;
-          values.imageRefs = draft.refs.trim();
-          values.imageWatermark = draft.watermark;
-          values.imageTimeoutSec = draft.timeoutSec;
-          values.photoDir = draft.photoDir.trim();
-          /* 提示词来源：内置 / 中心。**每次保存都提交** —— 它是这一页唯一的全局开关。 */
-          values.imagePromptSource = draft.promptSource;
-
-          saveBtn.disabled = true;
-          status.textContent = S.saving;
-          /*
-           * 写走 `invoke`，不走 `ctx.setConfig`。
-           *
-           * 生图那一组已经从「配置」页删掉了，而宿主 `/api/config` 是**按组寻址**的
-           * —— 组不在，连提交都找不到门。后端用 `persist` 落盘，同样会改 `cfg` 活对象，
-           * 所以下一张照片立刻按新设置走；而且它直接回一份最新快照，省一次往返。
-           */
-          ctx.invoke('saveImageSettings', [values]).then((fresh) => {
-            status.textContent = S.saved;
-            applySnapshot(fresh);
-          }).catch((e) => {
-            saveBtn.disabled = false;
-            status.textContent = why(T, e);
-          });
-        }, { signal: ctx.signal });
-
-        await load();
+        return panels.prompts.mount({ ...ctx, initialTab: 'backend' });
       },
     },
     prompts: {
@@ -3354,8 +3194,59 @@ export default {
           return next;
         };
 
-        const app = el('div', 'jr-app jpe-wrap');
-        ctx.root.append(app);
+        const rootWrap = el('div', 'jr-app jpe-wrap');
+        ctx.root.append(rootWrap);
+
+        let currentSource = 'builtin';
+        let activeMain = ctx?.initialTab === 'backend' ? 'backend' : 'prompts';
+        let backendMounted = false;
+
+        const mainSeg = el('div', 'jr-set-seg');
+        const mainPromptsBtn = el('button', 'jr-set-seg-btn', isZh ? '提示词规则' : 'Prompt Rules');
+        mainPromptsBtn.type = 'button';
+        const mainBackendBtn = el('button', 'jr-set-seg-btn', isZh ? '后端与参数' : 'Backend & Params');
+        mainBackendBtn.type = 'button';
+        mainSeg.append(mainPromptsBtn, mainBackendBtn);
+
+        const ipcTopBar = el('div', 'jpe-status-bar');
+        ipcTopBar.hidden = true;
+
+        const rulesHost = el('div', null);
+        const backendHost = el('div', 'jr-set');
+        rootWrap.append(mainSeg, ipcTopBar, rulesHost, backendHost);
+
+        const refreshIpcTopBar = async () => {
+          try {
+            const cap = await ctx.invoke('imagePromptCapabilities', []);
+            if (!cap || !cap.mode) {
+              ipcTopBar.hidden = true;
+              return null;
+            }
+            currentSource = cap.mode === 'center' ? 'center' : 'builtin';
+            const rev = cap.activeRevision || cap.lastGoodRevision || '';
+            const stText = cap.status === 'current'
+              ? `已接入 ${rev}`
+              : cap.status === 'cached'
+                ? `降级 LKG ${rev}`
+                : cap.status === 'blocked'
+                  ? `未找到可用发布包${cap.error?.code ? ` (${cap.error.code})` : ''}`
+                  : '内置来源';
+            const bc = cap.backend || {};
+            const capBits = [
+              `来源：${currentSource === 'center' ? '外部提示词中心 (center)' : '内置 (builtin)'}`,
+              `状态：${stText}`,
+              bc.negative ? '负向：支持替换/清空' : '负向：不支持',
+              bc.maxRefs ? `参考图上限：${bc.maxRefs}张` : '参考图：不发送',
+            ];
+            ipcTopBar.hidden = false;
+            ipcTopBar.className = `jpe-status-bar ${cap.status === 'blocked' ? 'is-bad' : currentSource === 'center' ? 'is-warn' : 'is-info'}`;
+            ipcTopBar.textContent = capBits.join(' ｜ ');
+            return cap;
+          } catch {
+            ipcTopBar.hidden = true;
+            return null;
+          }
+        };
 
         const navRow = el('div', 'jpe-nav-row');
         const subTabs = el('div', 'jr-set-seg jpe-subtabs');
@@ -3372,20 +3263,93 @@ export default {
 
         const statusLine = el('div', 'jpe-status-bar');
         statusLine.hidden = true;
-        /*
-         * 提示词由外部中心接管时的横幅（IPC/1）。
-         *
-         * 这一页的按钮**还在**，但后端一律会拒 —— 与其让人点一下再收到一句报错，
-         * 不如一进来就说清「这里现在只读，改规则去中心」。导出按钮仍然可用：
-         * 那是迁移用的，恰恰是切过去之后最需要的一个动作。
-         */
         const centerBanner = el('div', 'jpe-status-bar is-warn');
         centerBanner.hidden = true;
         centerBanner.textContent = isZh
-          ? '提示词由「生图提示词中心」管理：本页的保存/方案/模块/回滚已关闭，只保留查看与导出。要改规则请到中心，或在「生图设置」页切回「内置」。'
-          : 'Prompts are managed by the image prompt center: saving, profiles, modules and rollback are closed here. Edit rules in the center, or switch back to Built-in on the Image Settings page.';
+          ? '提示词由「生图提示词中心」管理：本地保存/方案应用/模块编辑/回滚已关闭，保留只读查看、中心预览与旧版导出；切换来源请点上方「后端与参数」。'
+          : 'Prompts are managed by the image prompt center: local saving, profiles, modules and rollback are locked. Switch back in Backend & Params.';
+
+        const ipcCard = el('div', 'jpe-field-card');
+        const ipcRow = el('div', 'jpe-mod-row');
+        const ipcDirInp = el('input', 'jpe-mod-input');
+        ipcDirInp.placeholder = isZh ? '中心预览补充方向（direction，可选）' : 'Shot direction (optional)';
+        const ipcSubjSel = el('select', 'jpe-mod-input');
+        for (const [sv, sl] of [['ground', isZh ? '风景/人文 (ground)' : 'ground'], ['food', isZh ? '食物 (food)' : 'food'], ['sky', isZh ? '抬头看天 (sky)' : 'sky']]) {
+          const op = el('option', '', sl); op.value = sv; ipcSubjSel.append(op);
+        }
+        const ipcPreviewBtn = el('button', 'jr-btn jpe-sm-btn', isZh ? '只读预览中心规则' : 'Preview Center');
+        ipcPreviewBtn.type = 'button';
+        const ipcExportBtn = el('button', 'jr-btn jpe-sm-btn', isZh ? '导出旧版提示词 JSON' : 'Export Legacy JSON');
+        ipcExportBtn.type = 'button';
+        const ipcCopyBtn = el('button', 'jr-btn jpe-sm-btn', isZh ? '复制导出 JSON' : 'Copy JSON');
+        ipcCopyBtn.type = 'button';
+        ipcCopyBtn.hidden = true;
+        const ipcOutArea = el('textarea', 'jpe-mod-textarea');
+        ipcOutArea.readOnly = true;
+        ipcOutArea.rows = 6;
+        ipcOutArea.hidden = true;
+        let ipcLastExport = '';
+        ipcPreviewBtn.addEventListener('click', async () => {
+          try {
+            const res = await ctx.invoke('imagePromptPreview', [{
+              mode: 'current',
+              direction: String(ipcDirInp.value || '').trim(),
+              subject: ipcSubjSel.value || 'ground',
+            }]);
+            if (res && res.ok === false) {
+              statusLine.hidden = false;
+              statusLine.className = 'jpe-status-bar is-bad';
+              statusLine.textContent = (res.error && res.error.message) || res.reason || '中心预览失败';
+              return;
+            }
+            ipcCopyBtn.hidden = true;
+            ipcOutArea.hidden = false;
+            ipcOutArea.value = [
+              `[来源] ${res.source || 'builtin'}  [版本] ${res.revision || '无'}  [负向动作] ${res.negativeAction || 'unsupported'}`,
+              `[正向]\n${res.positive || ''}`,
+              res.negative ? `[负向]\n${res.negative}` : '',
+              Array.isArray(res.usedModuleIds) && res.usedModuleIds.length ? `[命中模块] ${res.usedModuleIds.join(', ')}` : '',
+              res.referenceSummary ? `[参考摘要] ${res.referenceSummary}` : '',
+              Array.isArray(res.warnings) && res.warnings.length ? `[告警] ${res.warnings.join('；')}` : '',
+            ].filter(Boolean).join('\n\n');
+            statusLine.hidden = false;
+            statusLine.className = 'jpe-status-bar is-ok';
+            statusLine.textContent = isZh ? '中心只读预览已生成' : 'Center preview updated';
+          } catch (err) {
+            statusLine.hidden = false;
+            statusLine.className = 'jpe-status-bar is-bad';
+            statusLine.textContent = why(T, err);
+          }
+        }, { signal: ctx.signal });
+        ipcExportBtn.addEventListener('click', async () => {
+          try {
+            const res = await ctx.invoke('imagePromptExportLegacy', []);
+            ipcLastExport = JSON.stringify(res || {}, null, 2);
+            ipcOutArea.hidden = false;
+            ipcOutArea.value = ipcLastExport;
+            ipcCopyBtn.hidden = false;
+            statusLine.hidden = false;
+            statusLine.className = 'jpe-status-bar is-ok';
+            statusLine.textContent = isZh ? '已生成旧版迁移 JSON（不含密钥与工作流）' : 'Legacy export ready';
+          } catch (err) {
+            statusLine.hidden = false;
+            statusLine.className = 'jpe-status-bar is-bad';
+            statusLine.textContent = why(T, err);
+          }
+        }, { signal: ctx.signal });
+        ipcCopyBtn.addEventListener('click', () => {
+          if (!ipcLastExport) return;
+          copyText(ipcLastExport).then(() => {
+            statusLine.hidden = false;
+            statusLine.className = 'jpe-status-bar is-ok';
+            statusLine.textContent = isZh ? '导出 JSON 已复制' : 'Copied';
+          }).catch(() => {});
+        }, { signal: ctx.signal });
+        ipcRow.append(ipcDirInp, ipcSubjSel, ipcPreviewBtn, ipcExportBtn, ipcCopyBtn);
+        ipcCard.append(ipcRow, ipcOutArea);
+
         const bodyHost = el('div', 'jpe-body-host');
-        app.append(navRow, centerBanner, statusLine, bodyHost);
+        rulesHost.append(navRow, centerBanner, ipcCard, statusLine, bodyHost);
 
         let activeTab = 'profiles';
         let expandedProfileId = null;
@@ -3438,7 +3402,12 @@ export default {
           bodyHost.replaceChildren(el('div', 'jpe-empty', isZh ? '正在读取生图提示词配置…' : 'Loading prompt settings…'));
           try {
             const { state, profiles, promptSource } = await ctx.invoke('overview', []);
-            centerBanner.hidden = promptSource !== 'center';
+            if (promptSource) currentSource = promptSource === 'center' ? 'center' : 'builtin';
+            const isCenter = currentSource === 'center';
+            centerBanner.hidden = !isCenter;
+            ipcPreviewBtn.textContent = isCenter
+              ? (isZh ? '只读预览中心规则' : 'Preview Center')
+              : (isZh ? '试预览中心发布包' : 'Preview Center Release');
             const backend = state.activeBackend || {};
             const matched = state.matchedProfile;
 
@@ -3582,6 +3551,7 @@ export default {
                     let armed = false;
                     const applyBtn = el('button', 'jr-btn jpe-sm-btn jpe-primary-btn', isZh ? '应用此方案' : 'Apply profile');
                     applyBtn.type = 'button';
+                    applyBtn.disabled = isCenter;
                     applyBtn.addEventListener('click', async () => {
                       if (!armed) {
                         armed = true;
@@ -3676,6 +3646,7 @@ export default {
                     let armed = false;
                     const rbBtn = el('button', 'jr-btn jpe-sm-btn', labelText);
                     rbBtn.type = 'button';
+                    rbBtn.disabled = currentSource === 'center';
                     rbBtn.addEventListener('click', async () => {
                       if (!armed) {
                         armed = true;
@@ -3712,6 +3683,8 @@ export default {
           bodyHost.replaceChildren(el('div', 'jpe-empty', isZh ? '正在读取模块化提示词配置…' : 'Loading modular prompts…'));
           try {
             let state = await ctx.invoke('moduleLoad', [{}]);
+            const isCenter = currentSource === 'center';
+            centerBanner.hidden = !isCenter;
             let doc = structuredClone(state.document);
             let latestPreview = null;
             let selectedId = doc.modules[0]?.id ?? null;
@@ -3760,6 +3733,7 @@ export default {
               let armedApply = false;
               const applyDraftBtn = el('button', 'jr-btn jpe-sm-btn jpe-primary-btn', isZh ? '采纳并保存草稿' : 'Apply draft');
               applyDraftBtn.type = 'button';
+              applyDraftBtn.disabled = isCenter;
               applyDraftBtn.addEventListener('click', async () => {
                 if (!armedApply) {
                   armedApply = true;
@@ -3784,6 +3758,7 @@ export default {
               let armedDiscard = false;
               const discardBtn = el('button', 'jr-btn jpe-sm-btn', isZh ? '丢弃草稿' : 'Discard draft');
               discardBtn.type = 'button';
+              discardBtn.disabled = isCenter;
               discardBtn.addEventListener('click', async () => {
                 if (!armedDiscard) {
                   armedDiscard = true;
@@ -3821,6 +3796,7 @@ export default {
             castLabel.append(castToggle, document.createTextNode(isZh ? '有人出镜（不勾选为纯风景）' : 'Character in frame'));
             const refreshPreviewBtn = el('button', 'jr-btn jpe-sm-btn', isZh ? '刷新预览' : 'Refresh preview');
             refreshPreviewBtn.type = 'button';
+            refreshPreviewBtn.disabled = isCenter;
             let armedTest = false;
             const testShootBtn = el('button', 'jr-btn jpe-sm-btn jpe-primary-btn', isZh ? '按当前预览测试生图' : 'Test shoot');
             testShootBtn.type = 'button';
@@ -3888,9 +3864,11 @@ export default {
             const enabledChk = el('input');
             enabledChk.type = 'checkbox';
             enabledChk.checked = Boolean(doc.enabled);
+            enabledChk.disabled = isCenter;
             const enabledLbl = el('label', 'jpe-mod-check');
             enabledLbl.append(enabledChk, document.createTextNode(isZh ? '启用模块化生图' : 'Enable modular prompts'));
             const stratSel = el('select', 'jpe-mod-input');
+            stratSel.disabled = isCenter;
             for (const [val, txt] of [['modules', isZh ? '仅模块' : 'Modules only'], ['combined', isZh ? '原三项 + 模块' : 'Legacy 3 + modules']]) {
               const opt = el('option', '', txt);
               opt.value = val;
@@ -3898,14 +3876,18 @@ export default {
             }
             stratSel.value = doc.strategy || 'modules';
             const modelInp = el('input', 'jpe-mod-input');
+            modelInp.disabled = isCenter;
             modelInp.value = doc.model || '';
             modelInp.placeholder = isZh ? '绑定模型（留空适用全部）' : 'Model filter (blank=all)';
             const restoreBtn = el('button', 'jr-btn jpe-sm-btn', isZh ? '恢复20项默认' : 'Defaults');
             restoreBtn.type = 'button';
+            restoreBtn.disabled = isCenter;
             const addModBtn = el('button', 'jr-btn jpe-sm-btn', isZh ? '新增模块' : 'Add module');
             addModBtn.type = 'button';
+            addModBtn.disabled = isCenter;
             const reviewSaveBtn = el('button', 'jr-btn jpe-sm-btn jpe-primary-btn', isZh ? '审阅并保存' : 'Review & Save');
             reviewSaveBtn.type = 'button';
+            reviewSaveBtn.disabled = isCenter;
 
             const saveDiffHost = el('div');
             const renderSaveReview = async () => {
@@ -3990,6 +3972,7 @@ export default {
             fillTplSelect();
             const loadTplBtn = el('button', 'jr-btn jpe-sm-btn', isZh ? '载入模板' : 'Load');
             loadTplBtn.type = 'button';
+            loadTplBtn.disabled = isCenter;
             loadTplBtn.addEventListener('click', () => {
               const key = tplSel.value;
               if (key && state.templates?.[key]) {
@@ -4004,6 +3987,7 @@ export default {
             }, { signal: ctx.signal });
             const delTplBtn = el('button', 'jr-btn jpe-sm-btn', isZh ? '删除模板' : 'Delete');
             delTplBtn.type = 'button';
+            delTplBtn.disabled = isCenter;
             delTplBtn.addEventListener('click', async () => {
               const key = tplSel.value;
               if (!key || !state.templates?.[key]) return;
@@ -4015,6 +3999,7 @@ export default {
             newTplInp.placeholder = isZh ? '新模板名称' : 'Template name';
             const saveTplBtn = el('button', 'jr-btn jpe-sm-btn', isZh ? '另存模板' : 'Save template');
             saveTplBtn.type = 'button';
+            saveTplBtn.disabled = isCenter;
             saveTplBtn.addEventListener('click', async () => {
               const name = newTplInp.value.trim();
               if (!name) return;
@@ -4200,23 +4185,47 @@ export default {
           }
         };
 
-        const switchTab = (next) => {
+        const T = text(ctx.language);
+        const switchMain = async (next) => {
+          activeMain = next === 'backend' ? 'backend' : 'prompts';
+          toggleCls(mainPromptsBtn, 'on', activeMain === 'prompts');
+          toggleCls(mainBackendBtn, 'on', activeMain === 'backend');
+          rulesHost.hidden = activeMain !== 'prompts';
+          backendHost.hidden = activeMain !== 'backend';
+          if (activeMain === 'backend') {
+            if (!backendMounted) {
+              backendMounted = true;
+              await mountBackendSettings(ctx, backendHost, (cap) => {
+                if (cap && cap.mode) currentSource = cap.mode === 'center' ? 'center' : 'builtin';
+                void refreshIpcTopBar();
+              });
+            }
+          } else {
+            await switchTab(activeTab);
+          }
+        };
+
+        const switchTab = async (next) => {
           activeTab = next;
           toggleCls(tabProfilesBtn, 'on', next === 'profiles');
           toggleCls(tabModulesBtn, 'on', next === 'modules');
           toggleCls(tabHistoryBtn, 'on', next === 'history');
           setStatus('');
-          if (next === 'profiles') void renderProfilesView();
-          else if (next === 'modules') void renderModulesView();
-          else void renderHistoryView();
+          if (next === 'profiles') await renderProfilesView();
+          else if (next === 'modules') await renderModulesView();
+          else await renderHistoryView();
         };
 
-        tabProfilesBtn.addEventListener('click', () => switchTab('profiles'), { signal: ctx.signal });
-        tabModulesBtn.addEventListener('click', () => switchTab('modules'), { signal: ctx.signal });
-        tabHistoryBtn.addEventListener('click', () => switchTab('history'), { signal: ctx.signal });
+        mainPromptsBtn.addEventListener('click', () => { void switchMain('prompts'); }, { signal: ctx.signal });
+        mainBackendBtn.addEventListener('click', () => { void switchMain('backend'); }, { signal: ctx.signal });
+        tabProfilesBtn.addEventListener('click', () => { void switchTab('profiles'); }, { signal: ctx.signal });
+        tabModulesBtn.addEventListener('click', () => { void switchTab('modules'); }, { signal: ctx.signal });
+        tabHistoryBtn.addEventListener('click', () => { void switchTab('history'); }, { signal: ctx.signal });
 
-        await renderProfilesView();
+        void refreshIpcTopBar();
+        await switchMain(activeMain);
       },
     },
-  },
 };
+
+export default { panels };

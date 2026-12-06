@@ -11,13 +11,16 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { JOURNEY_DEFAULTS } from '../src/config.ts';
 import { JourneyWorld } from '../src/world.ts';
 import { PhotoBook } from '../src/photo-book.ts';
-import { shootComfy } from '../src/comfy.ts';
+import { probeComfyNegative, shootComfy } from '../src/comfy.ts';
+import { shootPhoto } from '../src/photo.ts';
+import { resolveImageBackend } from '../src/image-backend.ts';
+import { compileImagePrompt } from '../src/image-prompt-center/runtime/compile.mjs';
 
 const EXAMPLE = new URL('./fixtures/ipc1', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
 const REL = 'rel_00000000-0000-4000-8000-000000000001';
@@ -351,6 +354,310 @@ test('9. 重拍两种语义：current 用历史场景快照重编译，recorded 
     await w.stop();
   } finally {
     restore();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('10. ComfyUI clearNegative 置空原负向、显式节点冲突报错与 probeComfyNegative 探测', async () => {
+  const wf = JSON.stringify({
+    '3': { class_type: 'KSampler', inputs: { positive: ['6', 0], negative: ['7', 0] } },
+    '6': { class_type: 'CLIPTextEncode', inputs: { text: 'old pos' } },
+    '7': { class_type: 'CLIPTextEncode', inputs: { text: 'old neg should clear' } },
+  });
+  const probeOk = probeComfyNegative(wf, '6');
+  assert.equal(probeOk.ok, true);
+  assert.equal(probeOk.nodeId, '7');
+  assert.equal(probeComfyNegative(wf, '6', '999').ok, false);
+  assert.equal(probeComfyNegative('{ bad json', '6').ok, false);
+
+  let postedPrompt = null;
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    const s = String(url);
+    if (s.endsWith('/prompt')) {
+      postedPrompt = JSON.parse(String(init?.body ?? '{}')).prompt;
+      return new Response(JSON.stringify({ prompt_id: 'pid-1' }), { status: 200 });
+    }
+    if (s.includes('/history/pid-1')) {
+      return new Response(JSON.stringify({
+        'pid-1': { outputs: { '9': { images: [{ filename: 'a.png', subfolder: '', type: 'output' }] } } },
+      }), { status: 200 });
+    }
+    if (s.includes('/view')) {
+      return new Response(Buffer.from(PNG_B64, 'base64'), { status: 200, headers: { 'content-type': 'image/png' } });
+    }
+    return new Response('{}', { status: 404 });
+  };
+  try {
+    await shootComfy({
+      api: 'http://127.0.0.1:8188',
+      workflow: wf,
+      promptNode: '6',
+      prompt: 'new pos',
+      clearNegative: true,
+    });
+    assert.equal(postedPrompt['6'].inputs.text, 'new pos');
+    assert.equal(postedPrompt['7'].inputs.text, '');
+
+    await assert.rejects(
+      () => shootComfy({
+        api: 'http://127.0.0.1:8188',
+        workflow: wf,
+        promptNode: '6',
+        negativeNode: '6',
+        prompt: 'new pos',
+        negative: 'bad neg',
+      }),
+      /同一个节点|negativeNode|正/,
+    );
+    await assert.rejects(
+      () => shootComfy({
+        api: 'http://127.0.0.1:8188',
+        workflow: wf,
+        promptNode: '6',
+        negativeNode: '999',
+        prompt: 'new pos',
+        negative: 'bad neg',
+      }),
+      /999|负向节点/,
+    );
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('11. forbidRefDrop=true 时带参考图失败绝不静默降级为纯文本重绘', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'jr-ipc-refdrop-'));
+  const refFile = join(dir, 'face.png');
+  writeFileSync(refFile, Buffer.from(PNG_B64, 'base64'));
+  let calls = 0;
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => {
+    calls += 1;
+    return new Response(JSON.stringify({ error: { message: 'image reference unsupported on model' } }), {
+      status: 400, headers: { 'content-type': 'application/json' },
+    });
+  };
+  try {
+    await assert.rejects(
+      () => shootPhoto({
+        api: 'https://img.test/v1',
+        protocol: 'openai',
+        key: 'sk-test',
+        model: 'gpt-image-1',
+        prompt: 'test scene',
+        refs: [{ path: refFile, mime: 'image/png' }],
+        forbidRefDrop: true,
+      }),
+      /image reference unsupported|400|出图/,
+    );
+    assert.equal(calls, 1, '开启 forbidRefDrop 后不得退回无参考图重试第二次');
+  } finally {
+    globalThis.fetch = origFetch;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('12. imagePromptCenterCaps 按真实后端/开关回报 maxRefs 且支持 ComfyUI negative 探测', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'jr-ipc-caps-'));
+  try {
+    const w = await makeWorld(dir, { imagePreset: 'doubao', imageModel: 'doubao-seedream', imageUseRefs: true });
+    assert.equal(w.imagePromptCenterCaps(resolveImageBackend({ imageProtocol: 'openai', imagePreset: 'doubao' })).maxRefs, 10);
+    w.cfg.imagePreset = 'gemini';
+    assert.equal(w.imagePromptCenterCaps(resolveImageBackend({ imageProtocol: 'openai', imagePreset: 'gemini' })).maxRefs, 6);
+    w.cfg.imagePreset = 'openai';
+    assert.equal(w.imagePromptCenterCaps(resolveImageBackend({ imageProtocol: 'openai', imagePreset: 'openai' })).maxRefs, 4);
+    w.cfg.imagePreset = 'qwen';
+    assert.equal(w.imagePromptCenterCaps(resolveImageBackend({ imageProtocol: 'openai', imagePreset: 'qwen' })).maxRefs, 3);
+
+    w.cfg.imageUseRefs = false;
+    assert.equal(w.imagePromptCenterCaps(resolveImageBackend({ imageProtocol: 'openai', imagePreset: 'doubao' })).maxRefs, 0);
+
+    const wf = JSON.stringify({
+      '3': { class_type: 'KSampler', inputs: { positive: ['6', 0], negative: ['7', 0] } },
+      '6': { class_type: 'CLIPTextEncode', inputs: { text: 'p' } },
+      '7': { class_type: 'CLIPTextEncode', inputs: { text: 'n' } },
+    });
+    w.cfg.imageWorkflow = wf;
+    w.cfg.imagePromptNode = '6';
+    const comfyCaps = w.imagePromptCenterCaps(resolveImageBackend({ imageProtocol: 'comfyui', imageWorkflow: wf, imagePromptNode: '6' }));
+    assert.equal(comfyCaps.negative, true);
+    assert.deepEqual(comfyCaps.features, ['negative']);
+    assert.equal(comfyCaps.maxRefs, 0);
+    await w.stop();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('13. 太阳高度 centerTimePhase 与 center 态出镜判定不被空 imageCast 误判', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'jr-ipc-phase-'));
+  try {
+    seedCenter(dir);
+    const w = await makeWorld(dir, { imagePromptSource: 'center', imageCast: '', imageCastChance: 1 });
+    const lanzhou = w.cityOrNull('lanzhou');
+    assert.equal(w.centerTimePhase(13, lanzhou, 7, 15), 'day');
+    assert.equal(w.centerTimePhase(23, lanzhou, 7, 15), 'night');
+    assert.equal(w.centerTimePhase(Number.NaN, lanzhou, 7, 15), 'unknown');
+    assert.equal(w.centerPromptPreview({ mode: 'current' }).cast, true, 'center 模式下空 imageCast 且概率为 1 时应正常判定出镜');
+    w.cfg.imageCastChance = 0;
+    assert.equal(w.centerPromptPreview({ mode: 'current' }).cast, false);
+    await w.stop();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('14. center 模式下 previewChanges/stageModules 与 saveImageSettings 守住写入边界', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'jr-ipc-l7-'));
+  try {
+    seedCenter(dir);
+    const w = await makeWorld(dir, { imagePromptSource: 'center', allowModelEditPrompts: true });
+    const toolMap = new Map(w.tools().map((t) => [t.name, t]));
+    const prevRes = await toolMap.get('journey_prompt_preview').handler({ imageStyle: 'bad override' });
+    assert.equal(prevRes.isError, true);
+    assert.match(prevRes.text, /提示词中心|center/);
+
+    const discardRes = await toolMap.get('journey_prompt_preview').handler({ discardDraft: true });
+    assert.equal(discardRes.isError, true);
+    assert.match(discardRes.text, /提示词中心|center/);
+
+    const modRead = await toolMap.get('journey_prompt_modules_read').handler({});
+    const parsedRead = JSON.parse(modRead.text);
+    const rev = parsedRead?.revision ?? '';
+    const stageRes = await toolMap.get('journey_prompt_modules_stage').handler({ revision: rev, changes: [] });
+    assert.equal(stageRes.isError, true);
+    assert.match(stageRes.text, /提示词中心|center/);
+
+    assert.throws(() => w.saveImageSettings({ imageStyle: 'override' }), /PROMPT_MANAGED_EXTERNALLY|提示词中心/);
+    const switchedBack = w.saveImageSettings({ imagePromptSource: 'builtin' });
+    assert.equal(switchedBack.promptSource, 'builtin');
+    await w.stop();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('15. album.regen 在 center+current 下拒绝无 sceneSnapshot 的早期照片，重拍追加 generations 并持久化', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'jr-ipc-regen-gen-'));
+  const restore = stubImageApi();
+  try {
+    seedCenter(dir);
+    const w = await makeWorld(dir, { imagePromptSource: 'center' });
+    const legacyHandle = 'log:legacy-no-snap.png';
+    writeFileSync(join(dir, 'photos.json'), JSON.stringify([{
+      handle: legacyHandle,
+      title: '老照片',
+      cityName: '兰州',
+      cityId: 'lanzhou',
+      dateKey: '2026-12-01',
+      at: '2026-12-01T12:00:00.000Z',
+      spot: '中山桥',
+      prompt: 'old prompt without snapshot',
+      promptMeta: { version: 1, mode: 'builtin', source: 'builtin', positive: 'old prompt without snapshot' },
+    }]), 'utf8');
+    w.photos.load();
+
+    await assert.rejects(
+      () => w.webUi().invoke('album', 'regen', [legacyHandle, '', 'current']),
+      /sceneSnapshot|历史场景快照/,
+    );
+
+    const fresh = await w.maybePhoto(w.cityOrNull('lanzhou'), 14, '2026-12-05', '', null, true);
+    assert.equal(fresh.ok, true);
+    const firstPhoto = w.photos.list().find((p) => p.handle !== legacyHandle);
+    assert.ok(firstPhoto);
+
+    await w.webUi().invoke('album', 'regen', [firstPhoto.handle, '', 'current']);
+    const afterUi = w.photos.list().find((p) => p.handle === firstPhoto.handle);
+    assert.ok(Array.isArray(afterUi.generations) && afterUi.generations.length >= 1, '重拍后应记录 generations 历史');
+
+    const book2 = new PhotoBook(dir);
+    book2.load();
+    const reloaded = book2.list().find((p) => p.handle === firstPhoto.handle);
+    assert.ok(Array.isArray(reloaded?.generations) && reloaded.generations.length >= 1, 'generations 落盘重载后不能丢');
+    await w.stop();
+  } finally {
+    restore();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('16. centerPromptPreview 覆盖协议错、用途错、builtin 只读预览不写 LKG、draftDocument 与 recorded 预览', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'jr-ipc-preview-'));
+  const restore = stubImageApi();
+  try {
+    seedCenter(dir);
+    const w = await makeWorld(dir, { imagePromptSource: 'builtin' });
+    assert.equal(w.centerPromptPreview({ protocolVersion: 99 }).error?.code, 'UNSUPPORTED_PROTOCOL');
+    assert.equal(w.centerPromptPreview({ purpose: 'cover' }).error?.code, 'PROFILE_NOT_FOUND');
+
+    const builtinCur = w.centerPromptPreview({ mode: 'current' });
+    assert.equal(builtinCur.ok, true);
+    assert.equal(builtinCur.source, 'center');
+    assert.match(String(builtinCur.warnings?.[0] ?? ''), /builtin.*只读预览/);
+    assert.equal(existsSync(join(dir, 'journey-prompt-center-cache', 'v2', 'last-good.json')), false, 'builtin 试预览不得写入 LKG');
+
+    const release = JSON.parse(readFileSync(join(EXAMPLE, 'published', `${REL}.json`), 'utf8'));
+    const draftRes = w.centerPromptPreview({ mode: 'current', draftDocument: release.document, subject: 'food', direction: 'close-up bowl' });
+    assert.equal(draftRes.ok, true);
+    assert.equal(draftRes.source, 'draft');
+    assert.match(String(draftRes.warnings?.[0] ?? ''), /草稿内存预览/);
+    assert.equal(draftRes.sceneSnapshot?.subject, 'food');
+    assert.equal(draftRes.sceneSnapshot?.shotDirection, 'close-up bowl');
+
+    const shot = await w.maybePhoto(w.cityOrNull('lanzhou'), 14, '2026-12-05', '', null, true);
+    assert.equal(shot.ok, true);
+    const h = w.photos.list()[0].handle;
+    const recRes = w.centerPromptPreview({ mode: 'recorded', photoId: h });
+    assert.equal(recRes.ok, true);
+    assert.equal(recRes.source, 'recorded');
+    assert.equal(w.centerPromptPreview({ mode: 'recorded', photoId: 'missing-id' }).error?.code, 'SCENE_REQUIRED');
+    await w.stop();
+  } finally {
+    restore();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('17. 黄金用例 cases.json（journey 与 SCENE_REQUIRED）与中心运行时编译器对齐', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'jr-ipc-cases-'));
+  try {
+    seedCenter(dir);
+    const w = await makeWorld(dir, { imagePromptSource: 'center' });
+    const cases = JSON.parse(readFileSync(join(EXAMPLE, 'cases.json'), 'utf8'));
+    const journeyCase = cases.find((c) => c.input?.world === 'journey');
+    const missingSceneCase = cases.find((c) => c.error === 'SCENE_REQUIRED');
+    assert.ok(journeyCase && missingSceneCase);
+
+    const okRes = w.imagePromptCenter.compile({
+      purpose: 'photo',
+      scene: journeyCase.input.scene,
+      cast: journeyCase.input.cast,
+      moduleSeed: 'golden-journey',
+      backendCaps: journeyCase.input.backendCaps,
+    }, 'center');
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.positive, journeyCase.expected.positive);
+    assert.equal(okRes.negative, journeyCase.expected.negative);
+    assert.equal(okRes.negativeAction, journeyCase.expected.negativeAction);
+    assert.deepEqual(okRes.usedModuleIds, journeyCase.expected.usedModuleIds);
+
+    const release = JSON.parse(readFileSync(join(EXAMPLE, 'published', `${REL}.json`), 'utf8'));
+    assert.throws(
+      () => compileImagePrompt({
+        release,
+        world: missingSceneCase.input.world,
+        purpose: 'photo',
+        scene: missingSceneCase.input.scene,
+        cast: missingSceneCase.input.cast,
+        moduleSeed: 'golden-missing',
+        backendCaps: missingSceneCase.input.backendCaps,
+      }),
+      (err) => err?.code === 'SCENE_REQUIRED',
+    );
+    await w.stop();
+  } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });

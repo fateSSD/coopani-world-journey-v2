@@ -35,6 +35,10 @@ export type ImagePromptWorld = 'life' | 'journey';
 export type CenterStatus = 'builtin' | 'current' | 'cached' | 'blocked';
 export type CenterSource = 'center' | 'cached';
 
+export type CenterLoadedSnapshot =
+  | { ok: true; release: any; releaseHash: string; source: CenterSource; cached: boolean; error?: { code: string; message: string } }
+  | CenterFailure;
+
 export interface CenterBackendCaps {
   protocol?: string;
   preset?: string;
@@ -115,6 +119,15 @@ export class ImagePromptCenterError extends Error {
 }
 
 const CACHE_VERSION = 1;
+const SLEEP_WAIT_BUF = new Int32Array(new SharedArrayBuffer(4));
+
+function sleepSync(ms: number): void {
+  try {
+    Atomics.wait(SLEEP_WAIT_BUF, 0, 0, ms);
+  } catch {
+    // ignore in restricted environments
+  }
+}
 
 function sha256(text: string): string {
   return createHash('sha256').update(text).digest('hex');
@@ -152,17 +165,33 @@ export class ImagePromptCenter {
     return join(this.dataDir, `${this.world}-prompt-center-cache`, 'v2', 'last-good.json');
   }
 
-  /** 读取并校验当前发布包。失败抛 `ImagePromptCenterError`，由 `load` 决定是否回退 LKG。 */
+  /** 读取并校验当前发布包（含 Windows 指针替换瞬间短暂重试）。失败抛 `ImagePromptCenterError`。 */
   readCenter(): { release: any; releaseHash: string } {
-    try {
-      const got = readPublished(this.root());
-      if (!got) throw new ImagePromptCenterError('NO_PUBLISHED_RULES', '中心还没有已发布的规则');
-      return { release: got.release, releaseHash: got.releaseHash };
-    } catch (e) {
-      if (e instanceof ImagePromptCenterError) throw e;
-      const code = typeof (e as { code?: unknown })?.code === 'string' ? String((e as { code?: string }).code) : 'RELEASE_INVALID';
-      throw new ImagePromptCenterError(code, (e as Error)?.message || '读取中心发布包失败');
+    const maxAttempts = 3;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        const got = readPublished(this.root());
+        if (!got) {
+          if (attempt < maxAttempts && existsSync(join(this.root(), 'published'))) {
+            sleepSync(20);
+            continue;
+          }
+          throw new ImagePromptCenterError('NO_PUBLISHED_RULES', '中心还没有已发布的规则');
+        }
+        return { release: got.release, releaseHash: got.releaseHash };
+      } catch (e) {
+        if (e instanceof ImagePromptCenterError) throw e;
+        const errCode = (e as { code?: unknown })?.code;
+        const transient = errCode === 'ENOENT' || errCode === 'EPERM' || errCode === 'EBUSY';
+        if (transient && attempt < maxAttempts) {
+          sleepSync(20);
+          continue;
+        }
+        const code = typeof errCode === 'string' ? String(errCode) : 'RELEASE_INVALID';
+        throw new ImagePromptCenterError(code, (e as Error)?.message || '读取中心发布包失败');
+      }
     }
+    throw new ImagePromptCenterError('NO_PUBLISHED_RULES', '中心还没有已发布的规则');
   }
 
   readLastGood(): { release: any; releaseHash: string; savedAt?: string } | null {
@@ -215,13 +244,29 @@ export class ImagePromptCenter {
   }
 
   /**
+   * 校验已解析 release 是否满足当前 World profile 与后端所需能力（P6 门禁）。
+   */
+  private assertReleaseApplicable(release: any, backendCaps: CenterBackendCaps, purpose: 'photo' | 'cover' = 'photo'): void {
+    const { profile } = resolveProfile(release.document, this.world, purpose, backendCaps);
+    const reqs = [
+      ...(Array.isArray(release.requiredFeatures) ? release.requiredFeatures : []),
+      ...(Array.isArray(profile.requiredFeatures) ? profile.requiredFeatures : []),
+    ];
+    const have = new Set(Array.isArray(backendCaps.features) ? backendCaps.features : []);
+    if (backendCaps.negative === true) have.add('negative');
+    for (const req of reqs) {
+      if (!have.has(String(req))) {
+        throw new ImagePromptCenterError('BACKEND_UNSUPPORTED', `当前生图后端不支持必需能力：${String(req)}`);
+      }
+    }
+  }
+
+  /**
    * 解析本次任务使用的发布包。
    * - builtin：直接返回 builtin，不读中心；
    * - center：先读中心，失败只用 LKG，并明确 `cached=true`；两者都没有则 blocked。
    */
-  load(source: ImagePromptSource):
-    | { ok: true; release: any; releaseHash: string; source: CenterSource; cached: boolean; error?: { code: string; message: string } }
-    | CenterFailure {
+  load(source: ImagePromptSource): CenterLoadedSnapshot {
     if (source !== 'center') {
       return { ok: false, code: 'BUILTIN', message: '当前来源是内置提示词', cached: false };
     }
@@ -240,21 +285,48 @@ export class ImagePromptCenter {
     }
   }
 
-  status(source: ImagePromptSource): {
+  /**
+   * 单任务锁定快照读盘：同一次预览/拍照先取 policy 再编译，严禁多次重读 `active.json` 混拼版本。
+   * `allowBuiltinRead` 仅用于切换前只读预览，不触发 LKG 回退或写入。
+   */
+  loadSnapshot(source: ImagePromptSource, opts?: { allowBuiltinRead?: boolean }): CenterLoadedSnapshot {
+    if (source === 'center') return this.load('center');
+    if (!opts?.allowBuiltinRead) {
+      return { ok: false, code: 'BUILTIN', message: '当前来源是内置提示词', cached: false };
+    }
+    try {
+      const got = this.readCenter();
+      return { ok: true, ...got, source: 'center', cached: false };
+    } catch (e) {
+      const code = e instanceof ImagePromptCenterError ? e.code : 'RELEASE_INVALID';
+      const message = (e as Error)?.message || '读取中心发布包失败';
+      return { ok: false, code, message, cached: false };
+    }
+  }
+
+  status(source: ImagePromptSource, opts?: { backendCaps?: CenterBackendCaps; purpose?: 'photo' | 'cover' }): {
     status: CenterStatus;
     activeRevision: string | null;
     lastGoodRevision: string | null;
     error?: { code: string; message: string };
   } {
+    const lastGood = this.readLastGood();
+    const lastGoodRevision = lastGood?.release?.revision ?? null;
     if (source !== 'center') {
-      return { status: 'builtin', activeRevision: null, lastGoodRevision: this.readLastGood()?.release?.revision ?? null };
+      return { status: 'builtin', activeRevision: null, lastGoodRevision };
     }
-    const lastGoodRevision = this.readLastGood()?.release?.revision ?? null;
     try {
       const got = this.readCenter();
+      if (opts?.backendCaps) {
+        this.assertReleaseApplicable(got.release, opts.backendCaps, opts.purpose ?? 'photo');
+      }
       return { status: 'current', activeRevision: String(got.release?.revision ?? '') || null, lastGoodRevision };
     } catch (e) {
-      const code = e instanceof ImagePromptCenterError ? e.code : 'RELEASE_INVALID';
+      const code = e instanceof ImagePromptCenterError
+        ? e.code
+        : typeof (e as { code?: unknown })?.code === 'string'
+          ? String((e as { code?: string }).code)
+          : 'RELEASE_INVALID';
       const message = (e as Error)?.message || '读取中心发布包失败';
       return {
         status: lastGoodRevision ? 'cached' : 'blocked',
@@ -265,9 +337,13 @@ export class ImagePromptCenter {
     }
   }
 
-  /** 只解析 profile 与参考策略，不编译正文 —— 用于「先定参考图、再编译」。 */
-  resolveReferencePolicy(backendCaps: CenterBackendCaps, purpose: 'photo' | 'cover' = 'photo'): CenterReferencePolicy | null {
-    const loaded = this.load('center');
+  /** 从已锁定快照解析参考策略，不二次读盘。 */
+  resolveReferencePolicy(
+    backendCaps: CenterBackendCaps,
+    purpose: 'photo' | 'cover' = 'photo',
+    preloadedSnapshot?: CenterLoadedSnapshot | null,
+  ): CenterReferencePolicy | null {
+    const loaded = preloadedSnapshot ?? this.load('center');
     if (!loaded.ok) return null;
     try {
       const { profile } = resolveProfile(loaded.release.document, this.world, purpose, backendCaps);
@@ -277,8 +353,27 @@ export class ImagePromptCenter {
     }
   }
 
-  compile(input: CenterCompileInput, source: ImagePromptSource): CenterCompileResult | CenterFailure {
-    const loaded = this.load(source);
+  /** 从草稿 RuleDocument 解析参考策略（仅内存校验，不写盘）。 */
+  resolveProfileFromDocument(
+    document: unknown,
+    backendCaps: CenterBackendCaps,
+    purpose: 'photo' | 'cover' = 'photo',
+  ): CenterReferencePolicy | null {
+    try {
+      const doc = validateRules(document);
+      const { profile } = resolveProfile(doc, this.world, purpose, backendCaps);
+      return profile.referencePolicy as CenterReferencePolicy;
+    } catch {
+      return null;
+    }
+  }
+
+  compile(
+    input: CenterCompileInput,
+    source: ImagePromptSource,
+    preloadedSnapshot?: CenterLoadedSnapshot | null,
+  ): CenterCompileResult | CenterFailure {
+    const loaded = preloadedSnapshot ?? this.load(source);
     if (!loaded.ok) return loaded;
     try {
       const result = compileImagePrompt({
@@ -292,8 +387,16 @@ export class ImagePromptCenter {
         backendCaps: input.backendCaps ?? {},
         shotDirection: input.shotDirection ?? '',
       });
-      /* 只有完整编译成功（profile 已解析、正文非空）才更新 LKG。 */
-      this.remember(loaded.release, loaded.releaseHash);
+      /* 只有最新有效发布包完整编译成功才更新 LKG；LKG 降级态绝不覆写原 savedAt。 */
+      if (!loaded.cached) {
+        this.remember(loaded.release, loaded.releaseHash);
+      }
+      const warnings = [...(Array.isArray(result.warnings) ? result.warnings : [])];
+      if (loaded.cached && loaded.error) {
+        warnings.unshift(
+          `当前提示词中心发布不可用（${loaded.error.code}），已降级使用缓存版本 ${String(result.revision ?? '')}`,
+        );
+      }
       return {
         ok: true,
         positive: result.positive,
@@ -302,7 +405,7 @@ export class ImagePromptCenter {
         directorBrief: result.directorBrief,
         usedModuleIds: result.usedModuleIds,
         trace: result.trace,
-        warnings: result.warnings,
+        warnings,
         referencePolicy: result.referencePolicy,
         revision: result.revision,
         releaseHash: loaded.releaseHash,
@@ -318,43 +421,133 @@ export class ImagePromptCenter {
 
   /**
    * 只读预览：不结算游戏、不写相册、不调图片接口、不新增 LLM。
-   * `previewToken` 恒为 null（首版 testGenerate=false，不签发可执行 token）。
+   * 支持草稿 `draftDocument`（`source='draft'`）、`builtin` 下切换前只读预览、`center` 态预览；
+   * 首版 `testGenerate=false`，`previewToken` 恒为 null。
    */
-  preview(input: CenterCompileInput, source: ImagePromptSource, extra?: {
-    backendFingerprint?: string;
-    sceneOrigin?: 'live' | 'recorded' | 'sample';
-    referenceSummary?: string;
-  }): Record<string, unknown> {
-    if (source !== 'center') {
+  preview(
+    input: CenterCompileInput & { draftDocument?: unknown },
+    source: ImagePromptSource,
+    extra?: {
+      backendFingerprint?: string;
+      sceneOrigin?: 'live' | 'recorded' | 'sample';
+      referenceSummary?: string;
+      protocolVersion?: unknown;
+      snapshot?: CenterLoadedSnapshot | null;
+    },
+  ): Record<string, unknown> {
+    if (extra?.protocolVersion !== undefined && extra.protocolVersion !== 1) {
       return {
         ok: false,
-        error: { code: 'PROMPT_MANAGED_EXTERNALLY', message: '当前来源是 builtin；预览请走原模块/经典预览入口' },
+        error: { code: 'UNSUPPORTED_PROTOCOL', message: `不支持的协议版本：${String(extra.protocolVersion)}` },
       };
     }
-    const compiled = this.compile(input, source);
-    if (!compiled.ok) {
-      return { ok: false, error: { code: compiled.code, message: compiled.message, cached: compiled.cached } };
+    const purpose = (input.purpose ?? 'photo') as 'photo' | 'cover';
+    const supported = TARGETS[this.world as keyof typeof TARGETS] as readonly string[] | undefined;
+    if (!supported || !supported.includes(purpose)) {
+      return {
+        ok: false,
+        error: { code: 'PROFILE_NOT_FOUND', message: `当前 World（${this.world}）不支持用途：${String(purpose)}` },
+      };
     }
-    return {
-      ok: true,
-      positive: compiled.positive,
-      negative: compiled.negative,
-      negativeAction: compiled.negativeAction,
-      directorBrief: compiled.directorBrief,
-      usedModuleIds: compiled.usedModuleIds,
-      referenceSummary: extra?.referenceSummary ?? '',
-      referencePolicy: compiled.referencePolicy,
-      backendFingerprint: extra?.backendFingerprint ?? '',
-      sceneSnapshot: input.scene,
-      sceneOrigin: extra?.sceneOrigin ?? 'live',
-      source: compiled.source,
-      revision: compiled.revision,
-      releaseHash: compiled.releaseHash,
-      engineId: compiled.engineId,
-      warnings: compiled.warnings,
-      previewToken: null,
-      expiresAt: null,
-    };
+
+    if (input.draftDocument !== undefined) {
+      try {
+        const doc = validateRules(input.draftDocument);
+        const draftHash = sha256(JSON.stringify(doc));
+        const result = compileImagePrompt({
+          document: doc,
+          world: this.world,
+          purpose,
+          scene: input.scene,
+          cast: input.cast,
+          moduleSeed: input.moduleSeed,
+          referenceFacts: input.referenceFacts ?? {},
+          backendCaps: input.backendCaps ?? {},
+          shotDirection: input.shotDirection ?? '',
+        });
+        const warnings = [...(Array.isArray(result.warnings) ? result.warnings : [])];
+        if (source !== 'center') {
+          warnings.unshift('当前来源仍为 builtin，本次为草稿内存预览（未落盘，不触发写入）。');
+        }
+        return {
+          ok: true,
+          positive: result.positive,
+          negative: result.negative,
+          negativeAction: result.negativeAction,
+          directorBrief: result.directorBrief,
+          usedModuleIds: result.usedModuleIds,
+          referenceSummary: extra?.referenceSummary ?? '',
+          referencePolicy: result.referencePolicy,
+          backendFingerprint: extra?.backendFingerprint ?? '',
+          sceneSnapshot: input.scene,
+          sceneOrigin: extra?.sceneOrigin ?? 'live',
+          source: 'draft',
+          revision: null,
+          releaseHash: null,
+          draftHash,
+          engineId: result.engineId,
+          warnings,
+          previewToken: null,
+          expiresAt: null,
+        };
+      } catch (e) {
+        const code = typeof (e as { code?: unknown })?.code === 'string' ? String((e as { code?: string }).code) : 'INVALID_RULE';
+        return { ok: false, error: { code, message: (e as Error)?.message || '草稿规则编译失败', cached: false } };
+      }
+    }
+
+    const loaded = extra?.snapshot ?? this.loadSnapshot(source, { allowBuiltinRead: true });
+    if (!loaded.ok) {
+      return { ok: false, error: { code: loaded.code, message: loaded.message, cached: loaded.cached } };
+    }
+    try {
+      const result = compileImagePrompt({
+        release: loaded.release,
+        world: this.world,
+        purpose,
+        scene: input.scene,
+        cast: input.cast,
+        moduleSeed: input.moduleSeed,
+        referenceFacts: input.referenceFacts ?? {},
+        backendCaps: input.backendCaps ?? {},
+        shotDirection: input.shotDirection ?? '',
+      });
+      if (source === 'center' && !loaded.cached) {
+        this.remember(loaded.release, loaded.releaseHash);
+      }
+      const warnings = [...(Array.isArray(result.warnings) ? result.warnings : [])];
+      if (source !== 'center') {
+        warnings.unshift('当前来源仍为 builtin，本次仅为切换前的中心规则只读预览。');
+      }
+      if (loaded.cached && loaded.error) {
+        warnings.unshift(
+          `当前提示词中心发布不可用（${loaded.error.code}），已降级使用缓存版本 ${String(result.revision ?? '')}`,
+        );
+      }
+      return {
+        ok: true,
+        positive: result.positive,
+        negative: result.negative,
+        negativeAction: result.negativeAction,
+        directorBrief: result.directorBrief,
+        usedModuleIds: result.usedModuleIds,
+        referenceSummary: extra?.referenceSummary ?? '',
+        referencePolicy: result.referencePolicy,
+        backendFingerprint: extra?.backendFingerprint ?? '',
+        sceneSnapshot: input.scene,
+        sceneOrigin: extra?.sceneOrigin ?? 'live',
+        source: loaded.source,
+        revision: result.revision,
+        releaseHash: loaded.releaseHash,
+        engineId: result.engineId,
+        warnings,
+        previewToken: null,
+        expiresAt: null,
+      };
+    } catch (e) {
+      const code = typeof (e as { code?: unknown })?.code === 'string' ? String((e as { code?: string }).code) : 'EMPTY_PROMPT';
+      return { ok: false, error: { code, message: (e as Error)?.message || '中心规则编译失败', cached: loaded.cached } };
+    }
   }
 
   capabilities(opts: {
@@ -363,8 +556,12 @@ export class ImagePromptCenter {
     backendFingerprint?: string;
     coverage?: Record<string, string>;
     supportedPurposes?: Array<'photo' | 'cover'>;
+    purpose?: 'photo' | 'cover';
   }): Record<string, unknown> {
-    const st = this.status(opts.mode);
+    const st = this.status(opts.mode, {
+      backendCaps: opts.backendCaps,
+      purpose: opts.purpose ?? 'photo',
+    });
     return {
       protocol: PROTOCOL,
       protocolVersions: [1],

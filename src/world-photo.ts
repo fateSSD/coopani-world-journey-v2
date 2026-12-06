@@ -76,6 +76,7 @@ import {
 } from './monthly.ts';
 import {
   shootPhoto, photoPrompt, photoTitle, spotFromBeat, skyOf, nightNegative, shotIsNight,
+  sunAltitude, sunPhase,
   imagePixelSize, sniffImage, type SkyView, type PhotoSubject,
 } from './photo.ts';
 import {
@@ -83,7 +84,7 @@ import {
   sanitizeDirectorText, type PhotoFacts,
 } from './photo-facts.ts';
 import { scalePng } from './png-crop.ts';
-import { shootComfy, parseSize } from './comfy.ts';
+import { shootComfy, parseSize, probeComfyNegative } from './comfy.ts';
 import { resolveImageBackend, presetDefaults } from './image-backend.ts';
 import { cropBottom, WATERMARK_CROP_RATIO } from './png-crop.ts';
 import { PhotoBook, type PhotoRecord } from './photo-book.ts';
@@ -1068,8 +1069,12 @@ export const photoMethods: Record<string, any> = {
       const backend = resolveImageBackend(this.cfg);
       const centerSource = this.cfg.imagePromptSource === 'center';
       const centerCaps = this.imagePromptCenterCaps(backend);
+      const centerSnap = centerSource ? this.imagePromptCenter.loadSnapshot('center') : null;
       const centerPolicy = centerSource
-        ? this.effectiveCenterPolicy(this.imagePromptCenter.resolveReferencePolicy(centerCaps), centerCaps)
+        ? this.effectiveCenterPolicy(
+          centerSnap?.ok ? this.imagePromptCenter.resolveReferencePolicy(centerCaps, 'photo', centerSnap) : null,
+          centerCaps,
+        )
         : null;
       if (centerSource && moduleCapture) {
         return { ok: false, reason: centerErrorText('PROMPT_MANAGED_EXTERNALLY', '提示词已切换到外部中心，本地模块预览/测试不再生效；请到提示词中心预览。') };
@@ -1078,10 +1083,12 @@ export const photoMethods: Record<string, any> = {
         ? resolveModuleDocument(this.opts.dataDir, backend.model)
         : null));
       const legacyCast = Boolean(this.cfg.imageCast);
-      const configuredCast = document ? (document.strategy === 'combined' && legacyCast) || document.modules.some(
-        (item) => item.id !== 'imageStyleCast' && item.scope === 'character' && item.enabled
-          && item.mode !== 'disabled' && (item.mode === 'random' ? item.candidates.length : item.prompt.trim()),
-      ) : legacyCast;
+      const configuredCast = centerSource
+        ? (centerPolicy ? centerPolicy.character !== 'none' : true)
+        : document ? (document.strategy === 'combined' && legacyCast) || document.modules.some(
+          (item) => item.id !== 'imageStyleCast' && item.scope === 'character' && item.enabled
+            && item.mode !== 'disabled' && (item.mode === 'random' ? item.candidates.length : item.prompt.trim()),
+        ) : legacyCast;
       const castOn = moduleCapture?.cast ?? this.castDecidedFor(dateKey, sceneId, configuredCast);
       if (!previewing && backend.sizeNote && !this.imageSizeNoted) {
         this.imageSizeNoted = true;
@@ -1188,7 +1195,7 @@ export const photoMethods: Record<string, any> = {
         centerScene = override?.sceneSnapshot && typeof override.sceneSnapshot === 'object'
           ? { ...override.sceneSnapshot }
           : this.buildCenterPhotoScene({
-            city, dateKey, hour, spot, onRoad, mode, subject, facts, doingNow, season, direction: directionNow,
+            city, dateKey, hour, spot, onRoad, mode, subject, facts, doingNow, season, direction: directionNow, month, day,
           });
         const compiledCenter = this.imagePromptCenter.compile({
           scene: centerScene,
@@ -1202,7 +1209,7 @@ export const photoMethods: Record<string, any> = {
           },
           backendCaps: centerCaps,
           shotDirection: directionNow,
-        }, 'center');
+        }, 'center', centerSnap);
         if (!compiledCenter.ok) {
           return { ok: false, reason: centerErrorText(compiledCenter.code, compiledCenter.message) };
         }
@@ -1334,30 +1341,15 @@ export const photoMethods: Record<string, any> = {
        * 已经不成立了 —— 提示词被整个换掉，只剩负向还在按 hour 走，正是那种两处不同步。
        */
       const nightShot = shotIsNight({
-        repaint: !!override,
+        repaint: Boolean(override?.prompt),
         lat: city.lat ?? 0,
         month,
         hour,
         day,
-        /*
-         * **经度和时区要一起传（2026-11-12 实图之后）。**
-         *
-         * 只给纬度的话，`shotIsNight` 退回「钟点 = 太阳时」。喀什的钟点比太阳时快近三小时，
-         * 于是北京时间十九点（太阳还有八度、提示词写着低角度光）被判成夜拍 ——
-         * 负向塞进「stars / bright horizon」、cfg 提到 3.3，一路在跟提示词对打。
-         *
-         * 提示词用什么判的光，负向就得用同一个判据。这是那次「两处各写一份」的同一个病。
-         */
         ...(city.lon !== undefined ? { lon: city.lon } : {}),
         ...(city.tz ? { tz: city.tz } : {}),
       });
-      /*
-       * ComfyUI 的 `cfg` 只有一处判据（原来在下面两个分支里各写一遍）。
-       *
-       * 重拍一张旧照片时**跟着旧记录走**：当初那张夜里拍的 `cfg` 是 3.3，
-       * 白天点重拍如果按 `nightShot` 重算就不传了，出来的是一张完全不同的图。
-       */
-      const comfyCfg = override?.prompt && override.promptMeta?.cfg !== undefined
+      const comfyCfg = override?.promptMeta?.cfg !== undefined
         ? override.promptMeta.cfg
         : (nightShot ? NIGHT_CFG : undefined);
 
@@ -1377,44 +1369,14 @@ export const photoMethods: Record<string, any> = {
             workflow: this.cfg.imageWorkflow ?? '',
             promptNode: this.cfg.imagePromptNode ?? '',
             prompt,
-            /*
-             * 负向提示词（2026-11-06 补上）。
-             *
-             * **这一处原来漏了** —— 0.8.2 加负向时只改到了海报那条路，
-             * 主拍照（也就是用户说「补一张」走的那条）一个字都没传。
-             * 用户 19:05 来信：「更新到 0.8.4 试了一下，补拍似乎负向提示词没生效」。
-             * 他说得对，不是他填错了。
-             */
-            /* center：负向由发布规则给出（空串 = 明确清空）；builtin 保持旧配置。 */
-            negative: centerResult ? negative : (this.cfg.comfyNegative ?? ''),
+            negative: centerResult
+              ? (negativeAction === 'clear' ? '' : negative)
+              : (override?.prompt && override.negative !== undefined ? override.negative : (this.cfg.comfyNegative ?? '')),
+            ...(centerResult && negativeAction === 'clear' ? { clearNegative: true } : {}),
             negativeNode: this.cfg.comfyNegativeNode ?? '',
             ...(this.cfg.imageTimeoutSec > 0 ? { timeoutMs: this.cfg.imageTimeoutSec * 1000 } : {}),
             ...(signal ? { signal } : {}),
             size: backend.size,
-            /* 只在夜里补：负向追加 + 提高 cfg。白天这两个都不传，等于老行为。 */
-            /*
-             * 负向按**天气**决定要不要禁星，不是按钟点：
-             * 阴雨夜确实不该有星，晴夜该有 —— 她抬头看天的时候更是主角。
-             */
-            /*
-             * 负向：夜里那套 + **「画面里不许有人」**（2026-11-12 实图之后）。
-             *
-             * 正向写「画面里没有人物」在这个底模上压不住：成都锦里那张街景、
-             * 喀什老城那张，两版都照样画了行人。而 ENV_PROMPT 明明白白告诉她
-             * 「这个工具画不出人」「来张合影就照实说镜头里没有人」——
-             * 正向不管用，那句话就成了假话。
-             *
-             * 只在没设人物（`imageCast` 空）时追加：设了角色的人要的就是人，
-             * 那时提示词里那句「画面里有一个人」是主角。
-             */
-            /*
-             * **`people` 那条负向撤了（2026-11-12 晚，Mr.Q：「得有人，景区有人气最好」）。**
-             *
-             * 加它是为了压掉正向压不住的行人，代价是把景区也变成了空场：
-             * 一条街、一座古城、一片海滩，一个人都没有。**那是置景，不是有人住的地方。**
-             * 现在改成正向写「远处零星几个虚化的人影，看不清脸」——
-             * 量、距离、清晰度三样都写死，人就不会抢主体。
-             */
             ...(!centerResult && nightShot
               ? { negativeAppend: nightNegative(String(weather?.dayWeather ?? '')) }
               : {}),
@@ -1431,6 +1393,7 @@ export const photoMethods: Record<string, any> = {
             ...(signal ? { signal } : {}),
             size: backend.size,
             ...(refsOn && canSendRefs ? { refs: refPack.urls } : {}),
+            ...(centerSource ? { forbidRefDrop: true } : {}),
           });
       if (refsOn && !canSendRefs) {
         this.log?.warn(
@@ -1594,6 +1557,19 @@ export const photoMethods: Record<string, any> = {
             ...(comfyCfg !== undefined ? { cfg: comfyCfg } : {}),
             warnings: [],
           };
+      const oldForGen = override ? this.photos.list().find((p) => p.handle === override.replaceHandle) : undefined;
+      const nextGenerations = oldForGen
+        ? [
+            {
+              handle: oldForGen.handle,
+              at: oldForGen.at,
+              prompt: oldForGen.prompt ?? '',
+              ...(oldForGen.refs?.length ? { refs: [...oldForGen.refs] } : {}),
+              ...(oldForGen.promptMeta ? { promptMeta: oldForGen.promptMeta } : {}),
+            },
+            ...(oldForGen.generations ?? []),
+          ].slice(0, 20)
+        : [];
       const rec: PhotoRecord = {
         handle,
         ...(refsOn && canSendRefs && !shot.refsDropped && refPack.names.length ? { refs: refPack.names } : {}),
@@ -1606,6 +1582,7 @@ export const photoMethods: Record<string, any> = {
         at: this.realNow().toISOString(),
         prompt,
         promptMeta,
+        ...(nextGenerations.length ? { generations: nextGenerations } : {}),
       };
       // 最后落盘前再核实一次图鉴与取消代次，确保绝不在 clear/abort 后重建 photos.json
       if (isStale()) {
@@ -2109,7 +2086,7 @@ export const photoMethods: Record<string, any> = {
     const allowOutfit = !policy || policy.outfit === 'auto';
     const allowScene = !policy || policy.scene === 'auto';
     const maxImages = policy
-      ? Math.max(0, Math.min(8, Math.round(policy.maxImages)))
+      ? Math.max(0, Math.min(REF_MAX_COUNT, Math.round(policy.maxImages)))
       : 4;
     if (maxImages === 0) return out;
 
@@ -2131,10 +2108,11 @@ export const photoMethods: Record<string, any> = {
     try {
       const pack = this.libraryPack();
       if (pack) {
-        // 人物最多两张：第一张定脸，第二张补侧面/全身；再多只是把请求体撑大。
+        // face-only 仅取 1 张人物正面/面部照；full 最多 2 张补侧面/全身。
+        const maxCharImgs = policy?.character === 'face-only' ? 1 : 2;
         const charAdded = addEntry(pack.root, 'characters', castOn && allowCharacter ? matchLibraryEntry(
           loadLibraryCategory(pack.root, 'characters'), [castHint, this.opts.botName ?? ''], true,
-        ) : null, 2);
+        ) : null, maxCharImgs);
         let outfitAdded = 0;
         if (castOn && allowCharacter && allowOutfit && !facialRefsOnly) {
           const matchedOutfits = matchOutfitEntries(
@@ -2208,16 +2186,37 @@ export const photoMethods: Record<string, any> = {
     return this.cfg.imagePromptSource === 'center' ? 'center' : 'builtin';
   },
 
-  /** 后端能力：以实际运输为准。ComfyUI 不发参考图，负向可注入；云端负向字段未确认。 */
+  /** 后端能力：以实际运输为准。ComfyUI 静态探测独立负向节点；云端按实际支持情况上报上限。 */
   imagePromptCenterCaps(backend: ReturnType<typeof resolveImageBackend>): CenterBackendCaps {
     const comfy = backend.protocol === 'comfyui';
+    if (comfy) {
+      const probe = probeComfyNegative(this.cfg.imageWorkflow ?? '', this.cfg.imagePromptNode ?? '', this.cfg.comfyNegativeNode ?? '');
+      return {
+        protocol: backend.protocol,
+        preset: String(this.cfg.imagePreset ?? '').trim(),
+        model: String(backend.model ?? '').trim(),
+        negative: probe.ok,
+        features: probe.ok ? ['negative'] : [],
+        maxRefs: 0,
+      };
+    }
+    const refsEnabled = Boolean(this.cfg.imageUseRefs) && this.refsAllowedBackend(backend);
+    const maxRefs = !refsEnabled
+      ? 0
+      : /^qwen/i.test(backend.protocol)
+        ? 3
+        : /^gemini/i.test(backend.protocol)
+          ? 6
+          : photoMethods.openaiImageBackend.call(this, backend)
+            ? 4
+            : REF_MAX_COUNT;
     return {
       protocol: backend.protocol,
       preset: String(this.cfg.imagePreset ?? '').trim(),
       model: String(backend.model ?? '').trim(),
-      negative: comfy,
-      features: comfy ? ['negative'] : [],
-      maxRefs: comfy ? 0 : REF_MAX_COUNT,
+      negative: false,
+      features: refsEnabled ? ['reference.character', 'reference.outfit', 'reference.scene'] : [],
+      maxRefs: Math.min(REF_MAX_COUNT, maxRefs),
     };
   },
 
@@ -2230,9 +2229,11 @@ export const photoMethods: Record<string, any> = {
 
   buildCenterPhotoScene(opts: {
     city: City; dateKey: string; hour: number; spot: string; onRoad: boolean; mode: string;
-    subject: string; facts: any; doingNow: string; season: string; direction: string;
+    subject: string; facts: any; doingNow: string; season: string; direction: string; month?: number; day?: number;
   }): Record<string, unknown> {
     const { city, dateKey, hour, spot, onRoad, mode, subject, facts, doingNow, season } = opts;
+    const month = opts.month ?? (Number(dateKey.slice(5, 7)) || 1);
+    const day = opts.day ?? (Number(dateKey.slice(8, 10)) || 1);
     return {
       city: city.name,
       place: facts.placeLabel || (onRoad ? '路上' : spot) || city.name,
@@ -2244,21 +2245,27 @@ export const photoMethods: Record<string, any> = {
       date: dateKey,
       time: `${Math.floor(hour)}:00 (${facts.phaseLabel})`,
       subject,
-      timePhase: this.centerTimePhase(hour),
+      timePhase: this.centerTimePhase(hour, city, month, day),
       shotDirection: opts.direction,
       mode,
+      capturedAt: this.realNow().toISOString(),
+      ...(city.tz ? { timezone: city.tz } : {}),
     };
   },
 
   /**
-   * IPC/1 的 `timePhase`：七档时段归成协议认的五档。
-   *
-   * **分界只认 `clock.ts` 那一张表**，不在这里另写一份 ——
-   * 两套分界并存时，「提示词说天没亮、发布规则按白天选模块」这种错不会报错，
-   * 只会让照片莫名其妙地不对。
+   * IPC/1 的 `timePhase`：有城市与日期时与提示词太阳高度同源（避免高纬/经度时差导致的误判），无城市信息回退 clock.ts。
    */
-  centerTimePhase(hour: number): 'day' | 'night' | 'dawn' | 'dusk' | 'unknown' {
+  centerTimePhase(hour: number, city?: City, month?: number, day?: number): 'day' | 'night' | 'dawn' | 'dusk' | 'unknown' {
     if (!Number.isFinite(hour)) return 'unknown';
+    if (city && month !== undefined) {
+      const altNow = sunAltitude(city.lat ?? 0, month, hour, city.lon, city.tz, day);
+      const sp = sunPhase(altNow);
+      if (sp === 'noon' || sp === 'day' || sp === 'slant' || sp === 'low') return 'day';
+      if (sp === 'twilight' || sp === 'night') return 'night';
+      const altNext = sunAltitude(city.lat ?? 0, month, hour + 0.5, city.lon, city.tz, day);
+      return altNext > altNow ? 'dawn' : 'dusk';
+    }
     const part = dayPartOf(((hour % 24) + 24) % 24);
     if (part === 'dawn') return 'dawn';
     if (part === 'evening') return 'dusk';
@@ -2274,6 +2281,8 @@ export const photoMethods: Record<string, any> = {
       api: backend.api,
       model: backend.model,
       size: backend.size,
+      useRefs: Boolean(this.cfg.imageUseRefs),
+      watermark: String(this.cfg.imageWatermark || 'auto'),
       workflow: comfy ? this.cfg.imageWorkflow : undefined,
       promptNode: comfy ? this.cfg.imagePromptNode : undefined,
       negativeNode: comfy ? this.cfg.comfyNegativeNode : undefined,
@@ -2287,30 +2296,24 @@ export const photoMethods: Record<string, any> = {
 
   /**
    * IPC/1 能力发现（`imagePromptCapabilities`）。
-   *
-   * 这份回执是「生图提示词中心」判断能不能接的唯一入口：它说明本 World
-   * 支持哪些用途、哪些变量、当前是 builtin 还是 center、发布包读到了哪一版。
-   * `testGenerate=false` —— 首版**不签发可执行 token**，中心不能借这个口子让她花钱出图。
    */
   centerCapabilitiesPayload(): Record<string, unknown> {
     const backend = resolveImageBackend(this.cfg);
     const caps = this.imagePromptCenterCaps(backend);
+    const mode = this.imagePromptSource();
+    const activeState = mode === 'center' ? 'supported' : 'builtin';
     return {
       ok: true,
       ...this.imagePromptCenter.capabilities({
-        mode: this.imagePromptSource(),
+        mode,
         backendCaps: caps,
         backendFingerprint: this.centerBackendFingerprint(backend),
-        /*
-         * 覆盖度说实话：`cover` 是月报海报，用的是**已有照片**的排版，
-         * 不是重新出图 —— 所以中心那条 cover 规则在本 World 用不上。
-         */
         coverage: {
-          tool: 'supported',
-          ui: 'supported',
-          auto: 'supported',
-          currentRepaint: 'supported',
-          recordedRetry: 'supported',
+          tool: activeState,
+          ui: activeState,
+          auto: activeState,
+          currentRepaint: activeState,
+          recordedRetry: activeState,
           cover: 'unavailable',
         },
         supportedPurposes: ['photo'],
@@ -2320,37 +2323,96 @@ export const photoMethods: Record<string, any> = {
 
   /**
    * IPC/1 只读预览（`imagePromptPreview`）。
-   *
-   * **不结算、不写相册、不调图片接口、不新增 LLM** —— 面板点「预览」只想知道
-   * 按现在的发布规则会拼出哪一段字。所以这里只做场景与参考图的事实收集，
-   * 再走 `compile`，全程不碰 `shooting` 闸门与相册代次。
-   *
-   * 与 `maybePhoto` 的前半段刻意保持同一套事实来源（`photoSceneNow` /
-   * `buildSceneFacts` / `collectRefPaths`），否则「预览看到的」和「真拍出来的」
-   * 会慢慢分叉 —— 那种偏差用户是看不出来的，只会觉得"这提示词没用"。
    */
   centerPromptPreview(raw?: Record<string, unknown>): Record<string, unknown> {
+    if (raw?.protocolVersion !== undefined && raw.protocolVersion !== 1) {
+      return {
+        ok: false,
+        error: { code: 'UNSUPPORTED_PROTOCOL', message: `不支持的协议版本：${String(raw.protocolVersion)}` },
+      };
+    }
+    const purpose = raw?.purpose !== undefined ? String(raw.purpose) : 'photo';
+    if (purpose !== 'photo') {
+      return {
+        ok: false,
+        error: { code: 'PROFILE_NOT_FOUND', message: `环游世界不支持用途：${purpose}` },
+      };
+    }
+    const backend = resolveImageBackend(this.cfg);
+    const caps = this.imagePromptCenterCaps(backend);
+    const mode = raw?.mode === 'recorded' ? 'recorded' : 'current';
+    if (mode === 'recorded') {
+      const wantId = String(raw?.photoId ?? raw?.handle ?? '').trim();
+      const old = wantId
+        ? this.photos.list().find((p) => p.handle === wantId || p.handle.replace(/^[a-z]+:/i, '') === wantId)
+        : undefined;
+      if (!old) {
+        return { ok: false, error: { code: 'SCENE_REQUIRED', message: '未找到指定历史照片（photoId 无效）' } };
+      }
+      const meta = old.promptMeta;
+      const sceneSnapshot = meta?.sceneSnapshot && Object.keys(meta.sceneSnapshot).length
+        ? meta.sceneSnapshot
+        : { city: old.cityName, place: old.spot || old.cityName, date: old.dateKey };
+      return {
+        ok: true,
+        positive: old.prompt ?? '',
+        negative: meta?.negative ?? '',
+        negativeAction: meta?.negativeAction ?? (meta?.negative ? 'replace' : 'unsupported'),
+        directorBrief: '',
+        usedModuleIds: meta?.usedModuleIds ?? [],
+        referenceSummary: (old.refs ?? []).join('、'),
+        referencePolicy: null,
+        backendFingerprint: meta?.backendFingerprint ?? this.centerBackendFingerprint(backend),
+        sceneSnapshot,
+        sceneOrigin: 'recorded',
+        source: 'recorded',
+        revision: meta?.revision ?? null,
+        releaseHash: meta?.releaseHash ?? null,
+        engineId: meta?.engineId ?? 'builtin',
+        warnings: meta?.warnings ?? [],
+        previewToken: null,
+        expiresAt: null,
+        cast: (old.refs?.length ?? 0) > 0,
+      };
+    }
     const scene = this.photoSceneNow();
     if (!scene.ok) {
       return { ok: false, error: { code: 'NO_SCENE', message: scene.reason } };
     }
-    const backend = resolveImageBackend(this.cfg);
-    const caps = this.imagePromptCenterCaps(backend);
-    const policy = this.effectiveCenterPolicy(this.imagePromptCenter.resolveReferencePolicy(caps), caps);
+    const source = this.imagePromptSource();
+    const hasDraft = raw?.draftDocument !== undefined;
+    const lockedSnap = !hasDraft
+      ? this.imagePromptCenter.loadSnapshot(source, { allowBuiltinRead: true })
+      : null;
+    const resolvedPolicy = hasDraft
+      ? this.imagePromptCenter.resolveProfileFromDocument(raw.draftDocument, caps, 'photo')
+      : (lockedSnap?.ok ? this.imagePromptCenter.resolveReferencePolicy(caps, 'photo', lockedSnap) : null);
+    const policy = this.effectiveCenterPolicy(resolvedPolicy, caps);
     const sceneId = scene.onRoad ? 'road' : scene.city.id;
     const weather = this.weatherForCity(scene.city.id, scene.dateKey);
     const doing = this.photoDoingNow(scene.city, scene.hour);
+    const subjRaw = String(raw?.subject ?? 'ground');
+    const subject: PhotoSubject = subjRaw === 'food' || subjRaw === 'sky' ? subjRaw : 'ground';
     const explicitCast = typeof raw?.cast === 'boolean' ? raw.cast : null;
-    const castOn = explicitCast ?? this.castDecidedFor(scene.dateKey, sceneId);
+    const castConfigured = hasDraft || source === 'center'
+      ? (policy ? policy.character !== 'none' : true)
+      : Boolean(this.cfg.imageCast);
+    const castOn = explicitCast ?? this.castDecidedFor(scene.dateKey, sceneId, castConfigured);
     const canSendRefs = backend.protocol !== 'comfyui' && this.refsAllowedBackend(backend);
     const refPick = this.cfg.imageUseRefs
       ? this.collectRefPaths(
-        'ground', castOn, scene.onRoad ? '' : scene.spot, String(this.cfg.imageCast ?? ''),
+        subject, castOn, scene.onRoad ? '' : scene.spot, String(this.cfg.imageCast ?? ''),
         doing, false, policy ?? undefined,
       )
       : { paths: [] as string[], labels: [] as string[], dropped: [] as string[], hasPersonRef: false };
     const refPack = this.loadRefDataUrls(refPick.paths);
     const personRefActive = refPack.urls.length > 0 && canSendRefs && refPick.hasPersonRef;
+    const libHint = typeof this.readLifeLibraryHint === 'function'
+      ? this.readLifeLibraryHint(
+        subject, castOn, scene.onRoad ? '' : scene.spot,
+        castOn ? this.cfg.imageCast : '', doing, personRefActive, false,
+      )
+      : '';
     const facts = this.buildSceneFacts({
       city: scene.city,
       hour: scene.hour,
@@ -2359,37 +2421,42 @@ export const photoMethods: Record<string, any> = {
       weather,
       onRoad: scene.onRoad,
       mode: scene.mode,
-      view: 'ground',
-      subject: 'ground',
+      view: subject === 'sky' ? 'sky' : 'ground',
+      subject,
       doing,
       castOn,
       personRefActive,
-      libraryHint: '',
+      libraryHint: libHint,
       style: this.cfg.imageStyle,
     });
-    const season = seasonTagOf(Number(scene.dateKey.slice(5, 7)) || 1, scene.city.lat);
+    const month = Number(scene.dateKey.slice(5, 7)) || 1;
+    const day = Number(scene.dateKey.slice(8, 10)) || 1;
+    const season = seasonTagOf(month, scene.city.lat);
     const direction = String(raw?.direction ?? '').trim();
     const snapshot = this.buildCenterPhotoScene({
       city: scene.city, dateKey: scene.dateKey, hour: scene.hour, spot: scene.spot,
-      onRoad: scene.onRoad, mode: scene.mode, subject: 'ground', facts, doingNow: doing, season, direction,
+      onRoad: scene.onRoad, mode: scene.mode, subject, facts, doingNow: doing, season, direction, month, day,
     });
-    const seed = `${scene.dateKey}:${sceneId}:${scene.spot}:ground:${Math.floor(scene.hour)}`;
+    const seed = `${scene.dateKey}:${sceneId}:${scene.spot}:${subject}:${Math.floor(scene.hour)}`;
     const preview = this.imagePromptCenter.preview({
       scene: snapshot,
       cast: castOn,
       moduleSeed: seed,
       referenceFacts: {
-        notes: '',
+        notes: libHint,
         hasFaceRef: personRefActive,
         ids: refPick.labels,
         hashes: this.hashRefUrls(refPack.urls),
       },
       backendCaps: caps,
       shotDirection: direction,
-    }, this.imagePromptSource(), {
+      ...(hasDraft ? { draftDocument: raw.draftDocument } : {}),
+    }, source, {
       backendFingerprint: this.centerBackendFingerprint(backend),
       sceneOrigin: 'live',
       referenceSummary: refPick.labels.join('、'),
+      protocolVersion: raw?.protocolVersion,
+      ...(lockedSnap ? { snapshot: lockedSnap } : {}),
     });
     return { ...preview, cast: castOn, sceneSnapshot: snapshot };
   },

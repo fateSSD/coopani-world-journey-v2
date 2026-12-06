@@ -37,6 +37,7 @@ import { banterWith, bondWith, partWith, stayWith, travelWith } from './mate-tal
 import type { Pilgrim } from './geo/pilgrim.ts';
 import { actionsPrompt } from './pet-vocab.ts';
 import { VersionCheck } from './version-check.ts';
+import { probeComfyNegative } from './comfy.ts';
 import { AMAP_KEY_NAME, IMAGE_KEY_NAME, adoptKey, readKey, type KeyPorts } from './secrets.ts';
 import {
   rollLodging, rerollLodging, withHotel, lodgingLabel,
@@ -567,6 +568,16 @@ export class JourneyWorld implements World {
     const draft = store.loadModuleDraft();
     const history = store.loadHistory();
     const profiles = store.loadProfiles();
+    const comfyProbe = this.cfg.imageProtocol === 'comfyui'
+      ? probeComfyNegative(this.cfg.imageWorkflow ?? '', this.cfg.imagePromptNode ?? '', this.cfg.comfyNegativeNode ?? '')
+      : null;
+    const negativeSources: unknown[] = [];
+    if ((this.cfg.comfyNegative ?? '').trim()) {
+      negativeSources.push({ source: 'comfyNegative', text: (this.cfg.comfyNegative ?? '').trim() });
+    }
+    if (comfyProbe?.ok) {
+      negativeSources.push({ source: 'comfyui', nodeId: comfyProbe.nodeId, text: comfyProbe.existingText ?? '' });
+    }
     return this.imagePromptCenter.exportLegacy({
       fields: {
         imagePromptSource: this.imagePromptSource(),
@@ -575,6 +586,7 @@ export class JourneyWorld implements World {
         imageStyleCast: this.cfg.imageStyleCast || '',
         imageCastChance: this.cfg.imageCastChance ?? 1,
         imageUseRefs: this.cfg.imageUseRefs !== false,
+        imageMinimal: Boolean(this.cfg.imageMinimal),
         imageRefs: this.cfg.imageRefs || '',
         comfyNegative: this.cfg.comfyNegative || '',
       },
@@ -583,7 +595,7 @@ export class JourneyWorld implements World {
       templates: store.loadModuleTemplates(),
       drafts: draft ? [draft] : [],
       historySummary: { count: history.length, latest: history[0]?.id ?? null },
-      negativeSources: (this.cfg.comfyNegative ?? '').trim() ? ['comfyNegative'] : [],
+      negativeSources,
       warnings: [
         '模块化编译会在正文后追加场景/参考/脸参/方向包装，迁移到中心时需按旧版最终请求文本核对',
       ],

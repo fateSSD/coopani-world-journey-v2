@@ -219,14 +219,9 @@ export const webUiMethods: Record<string, any> = {
          * 「选一边、填那一边要的、保存」。
          */
         {
-          id: 'settings',
-          title: '生图设置',
-          description: '她拍的照片从哪儿出来：云端还是本地，点一边只填那一边。',
-        },
-        {
           id: 'prompts',
-          title: '生图提示词',
-          description: '多模型提示词方案管理、预览对比与历史回滚（原作者：frost77r）。',
+          title: '生图与提示词',
+          description: '生图后端参数、多模型提示词方案管理、提示词中心预览与历史回滚（含原作者 frost77r 模块化方案）。',
         },
       ],
       invoke: (panel, method, args) => this.panelInvoke(panel, method, args),
@@ -656,6 +651,23 @@ export const webUiMethods: Record<string, any> = {
       throw new Error(`提示词来源只能是 builtin / center，收到的是「${src}」`);
     }
 
+    const prevSource: 'builtin' | 'center' = typeof this.imagePromptSource === 'function'
+      ? this.imagePromptSource()
+      : (this.cfg?.imagePromptSource === 'center' ? 'center' : 'builtin');
+    const nextSource: 'builtin' | 'center' = clean.imagePromptSource === 'center' || clean.imagePromptSource === 'builtin'
+      ? (clean.imagePromptSource as 'builtin' | 'center')
+      : prevSource;
+    if (nextSource === 'center') {
+      const styleChanged = (clean.imageStyle !== undefined && clean.imageStyle !== (this.cfg.imageStyle ?? '').trim())
+        || (clean.imageCast !== undefined && clean.imageCast !== (this.cfg.imageCast ?? '').trim())
+        || (clean.imageStyleCast !== undefined && clean.imageStyleCast !== (this.cfg.imageStyleCast ?? '').trim())
+        || (clean.imageMinimal !== undefined && clean.imageMinimal !== Boolean(this.cfg.imageMinimal))
+        || (clean.comfyNegative !== undefined && clean.comfyNegative !== (this.cfg.comfyNegative ?? '').trim());
+      if (styleChanged) {
+        throw new Error('PROMPT_MANAGED_EXTERNALLY: 提示词已切换到外部「生图提示词中心」，无法在中心模式下修改本地提示词或负向字段。');
+      }
+    }
+
     if (this.opts.persist) {
       this.opts.persist(clean);
       /* 同步更新活对象，防止部分测试桩或宿主延迟刷新时紧接的 adoptKeys() 读到旧值。 */
@@ -677,7 +689,7 @@ export const webUiMethods: Record<string, any> = {
 
     const touchedBackend = ['imageProtocol', 'imagePreset', 'imageApi', 'imageModel', 'imageWorkflow']
       .some((k) => Object.hasOwn(clean, k));
-    if (touchedBackend && !opts?.skipAutoSwitch && !this.promptAutoSwitching && this.promptEditor) {
+    if (nextSource !== 'center' && touchedBackend && !opts?.skipAutoSwitch && !this.promptAutoSwitching && this.promptEditor) {
       queueMicrotask(() => { void this.maybeAutoSwitchPrompts('save-image-settings'); });
     }
 
@@ -708,15 +720,14 @@ export const webUiMethods: Record<string, any> = {
       const raw = args[0] && typeof args[0] === 'object' ? (args[0] as Record<string, unknown>) : {};
       const touchedBackend = ['imageProtocol', 'imagePreset', 'imageApi', 'imageModel', 'imageWorkflow']
         .some((k) => Object.hasOwn(raw, k));
-      if (touchedBackend && await this.maybeAutoSwitchPrompts('settings-save')) {
+      if (this.imagePromptSource() !== 'center' && touchedBackend && await this.maybeAutoSwitchPrompts('settings-save')) {
         return this.imageSettingsSnapshot();
       }
       return snap;
     }
+    if (method === 'imageSettings') return this.imageSettingsSnapshot();
     /*
-     * **`imagePromptCapabilities` 也跨面板**：来源下拉框在「生图设置」页，
-     * 状态文字（已接入 / 上次验证的版本 / 没找到发布包）也要在那儿显示。
-     * 放进 prompts 页签的话，设置页就得自己再拼一份同样的判断 —— 那是两份真相。
+     * **`imagePromptCapabilities` 也跨面板**：来源切换、后端能力与规则状态同一数据源。
      */
     if (method === 'imagePromptCapabilities') return this.centerCapabilitiesPayload();
     if (panel === 'settings') {
@@ -732,11 +743,13 @@ export const webUiMethods: Record<string, any> = {
           this.promptEditor.readState(),
           this.promptEditor.listProfiles({}),
         ]);
-        /*
-         * `promptSource` 一起带回去，面板才能在顶上挂一条「这一页现在只读」的横幅。
-         * 不带的话，用户点保存会收到一句报错 —— 那是事后解释，不如事前说清。
-         */
-        return { state, profiles: listed.profiles, promptSource: this.imagePromptSource() };
+        return {
+          state,
+          profiles: listed.profiles,
+          promptSource: this.imagePromptSource(),
+          imageSettings: this.imageSettingsSnapshot(),
+          capabilities: this.centerCapabilitiesPayload(),
+        };
       }
       if (method === 'profileDetail') return await this.promptEditor.listProfiles(first);
       /*
@@ -1237,40 +1250,6 @@ export const webUiMethods: Record<string, any> = {
           },
         };
       }
-      /*
-       * 从相册里拿掉一张（2026-11-11，用户 TwoTwo：AI 生成的照片不满意）。
-       *
-       * 只摘记录，不删媒体文件 —— 理由见 `PhotoBook.remove`。
-       * 返回最新的整份列表，前端不用自己猜哪条没了。
-       */
-      if (method === 'drop') {
-        const handle = String(args[0] ?? '').trim();
-        if (!handle) throw new Error('没说是哪一张。');
-        const gone = this.photos.remove(handle);
-        if (!gone) throw new Error('相册里没有这一张，可能已经删过了。');
-        return { photos: this.uiSnapshot().photos, dir: this.uiSnapshot().photoDir };
-      }
-      /*
-       * 重拍这一张（2026-11-11，同一封来信的后半句：能删，也得能重来）。
-       *
-       * **不覆盖旧字节。** 媒体是内容寻址的，旧 handle 可能已经被月报引用了；
-       * 重拍 = 出一张新的，把记录指向它，旧的那份留在磁盘上。
-       *
-       * 用哪座城、哪一天：**照这条记录**，不照她现在在哪。她要是在西安了，
-       * 把「大理那张」按西安重拍，出来的就是另一张照片了。
-       */
-      /*
-       * **「右上角的 × 点了没反应」（2026-11-11，用户沃兔第三次提）。**
-       *
-       * 前端早就写好了：`ctx.invoke('drop', p.handle)`。
-       * 后端 album 只处理 `list` 和 `regen` —— **`drop` 这个动作压根没实现**，
-       * 于是走到最后那句 `未知的照片操作`。
-       *
-       * 1.2.4 我只把这句话翻成了人话（「扩展更新了，后台还在跑旧版本」），
-       * 功能一行没加。**报错变友好了，按钮还是没用。**
-       *
-       * `PhotoBook.remove` 本来就是完整的（过滤 + 落盘），只是没人调它。
-       */
       if (method === 'drop') {
         const handle = String(args[0] ?? '').trim();
         if (!handle) throw new Error('没说是哪一张。');
@@ -1282,50 +1261,29 @@ export const webUiMethods: Record<string, any> = {
         const handle = String(args[0] ?? '').trim();
         const prompt = String(args[1] ?? '').trim();
         if (!handle) throw new Error('没说是哪一张。');
-        /*
-         * **提示词允许为空 = 按现在的规则重新生成（2026-11-11，用户沃兔）。**
-         *
-         * 原来这一格强制非空，于是重拍只能沿用相册里存的那段旧提示词。
-         * 而 `maybePhoto` 里是 `override?.prompt.trim() || photoPrompt(...)` ——
-         * 只要传了提示词，就**整个跳过 `photoPrompt()`**。
-         *
-         * 后果：我改了一天提示词生成逻辑（景点名、锚点剔除），用户一点重拍，
-         * 用的还是几天前存下来的那句话。「更新了、重启了、提示词一个字没变」——
-         * 他报的第三次就是这个，前面两版全白改。
-         *
-         * 空串走 `photoPrompt()` 重新算，这才是「按现在的规则再来一张」。
-         */
         const old = this.photos.list().find((p) => p.handle === handle);
         if (!old) throw new Error('相册里没有这一张，可能已经删过了。');
         const cfgProblem = this.photoConfigProblem();
         if (cfgProblem) throw new Error(cfgProblem);
-        // 路上那张（cityId 是 'road'）没有城市对象，退到出发地/当前城市。
-        // 标题由 override 接管、沿用旧记录，所以相册里看起来还是同一张。
         const city = this.cityOrNull(old.cityId)
           ?? this.cityOrNull(this.st.hereId)
           ?? this.cityOrNull(this.st.tripHomeId);
         if (!city) throw new Error('现在不知道她在哪，等她落地说。');
         const onRoad = old.cityId === 'road';
         const hour = Math.round(localMoment(this.worldNow(), city.tz).decimal * 60) / 60;
-        /*
-         * 重拍有两种语义，面板与工具都按这个第三参选（IPC/1 的
-         * current repaint / recorded retry）：
-         *
-         * - `current`（默认）：**这张照片的场景 + 今天的规则**。传历史场景快照与
-         *   当时的随机种子，让发布规则重新编译一遍；正文为空，正好走「重新算」那条。
-         * - `recorded`：**当初那一段正文原样再拍一次**，负向、cfg 一起照抄。
-         *
-         * 老调用方（只传 handle + prompt）行为不变：给了正文就是 recorded，
-         * 没给就是 current。
-         */
         const modeArg = String(args[2] ?? '').trim();
         const mode = modeArg === 'recorded' || modeArg === 'current'
           ? modeArg
           : (prompt ? 'recorded' : 'current');
         const meta = old.promptMeta;
+        const hasSnapshot = Boolean(
+          meta?.sceneSnapshot && typeof meta.sceneSnapshot === 'object' && Object.keys(meta.sceneSnapshot).length,
+        );
+        if (this.imagePromptSource() === 'center' && mode === 'current' && !hasSnapshot) {
+          throw new Error('这张早期照片缺少 sceneSnapshot 历史场景快照，中心模式下不能拿今日旅行状态按当前规则重拍；请改用「按原提示词重拍」。');
+        }
         const res = await this.maybePhoto(
           city, hour, old.dateKey, old.spot, this.weatherForCity(city.id, old.dateKey),
-          // 不判重：他要的就是「这一张再来一次」。
           true, onRoad, '', 'ground', 'ground', '', '',
           {
             prompt: mode === 'recorded' ? (prompt || meta?.positive || '') : '',
@@ -1334,10 +1292,7 @@ export const webUiMethods: Record<string, any> = {
             ...(old.refs?.length ? { refs: [...old.refs] } : {}),
             ...(mode === 'recorded' && meta?.negative !== undefined ? { negative: meta.negative } : {}),
             ...(meta ? { promptMeta: meta } : {}),
-            ...(mode === 'current' && meta?.sceneSnapshot
-              && typeof meta.sceneSnapshot === 'object' && Object.keys(meta.sceneSnapshot).length
-              ? { sceneSnapshot: meta.sceneSnapshot }
-              : {}),
+            ...(mode === 'current' && hasSnapshot ? { sceneSnapshot: meta!.sceneSnapshot } : {}),
             ...(mode === 'current' && meta?.moduleSeed ? { moduleSeed: meta.moduleSeed } : {}),
           },
         );
@@ -1579,13 +1534,11 @@ export const webUiMethods: Record<string, any> = {
         .slice(0, 60),
       photos: this.photos.list().slice(0, 60).map((p) => ({
         handle: p.handle, title: p.title, city: p.cityName, dateKey: p.dateKey,
-        // 句柄形如 `log:ab12.jpg`，去掉前缀就是媒体库里的真实文件名。
         file: p.handle.replace(/^[a-z]+:/i, ''),
-        /*
-         * 生成这张用的提示词（2026-11-11）。给空串而不是省略，前端少一个分支：
-         * 空串 = 这张拍得早、没留提示词，「重新生成」置灰。
-         */
         prompt: p.prompt ?? '',
+        ...(p.refs?.length ? { refs: p.refs } : {}),
+        ...(p.promptMeta ? { promptMeta: p.promptMeta } : {}),
+        ...(p.generations?.length ? { generations: p.generations } : {}),
       })),
       /*
        * 照片字节在宿主的媒体库里，宿主没给「在资源管理器里打开」的 API。

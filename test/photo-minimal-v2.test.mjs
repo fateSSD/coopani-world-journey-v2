@@ -328,9 +328,10 @@ test('Harness 原语（J1/J3）：storage.clear 内存同步、journey.road 延�
   assert.equal(w.st.hereId, 'lanzhou');
   assert.equal(existsSync(join(dir, 'state.json')), false);
 
-  // describe.json 与 JOURNEY_DESCRIBE 一致性校验
+  // describe.json 与 JOURNEY_DESCRIBE 一致性校验（prompts 由宿主 exportDescribe 并入 envPrompt 原文）
   const onDisk = JSON.parse(readFileSync(new URL('../describe.json', import.meta.url), 'utf8'));
-  assert.deepEqual(onDisk, JOURNEY_DESCRIBE);
+  assert.deepEqual({ tools: onDisk.tools, events: onDisk.events }, JOURNEY_DESCRIBE);
+  assert.ok(Array.isArray(onDisk.prompts) && onDisk.prompts.some((p) => p.key === 'worlds.journey.envPrompt'), 'describe.json 缺少 worlds.journey.envPrompt 声明');
 
   // J13：journey.beat / journey.road / journey.handoff 补齐 snapshot 标签
   for (const evType of ['journey.beat', 'journey.road', 'journey.handoff']) {

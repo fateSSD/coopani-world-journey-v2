@@ -84,6 +84,12 @@ export interface UiPhoto {
    * 给空串而不是 `undefined`，前端少一个分支。
    */
   readonly prompt: string;
+  /** 生成这张用过的参考图文件名（旧记录为 undefined）。 */
+  readonly refs?: readonly string[];
+  /** IPC/1 提示词执行回执（旧记录为 undefined）。 */
+  readonly promptMeta?: unknown;
+  /** 历史重拍代次（旧记录为 undefined）。 */
+  readonly generations?: readonly unknown[];
 }
 
 /**

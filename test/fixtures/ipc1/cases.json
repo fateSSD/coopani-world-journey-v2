@@ -1,0 +1,63 @@
+[
+  {
+    "name": "生活照 · 室内和负向",
+    "input": {
+      "world": "life",
+      "cast": true,
+      "scene": {
+        "life": {
+          "room": "living room"
+        }
+      },
+      "backendCaps": {
+        "negative": true
+      }
+    },
+    "expected": {
+      "positive": "Natural photography.\n\nKeep the composition clear.\n\nRoom: living room.",
+      "negative": "Avoid blur.",
+      "negativeAction": "replace",
+      "usedModuleIds": [
+        "style",
+        "compose",
+        "scene",
+        "blur"
+      ]
+    }
+  },
+  {
+    "name": "旅拍 · 模型覆盖和无人",
+    "input": {
+      "world": "journey",
+      "cast": false,
+      "scene": {
+        "place": "Example River"
+      },
+      "backendCaps": {
+        "negative": true,
+        "model": "demo-model"
+      }
+    },
+    "expected": {
+      "positive": "Watercolor illustration.\n\nTravel location: Example River.",
+      "negative": "",
+      "negativeAction": "clear",
+      "usedModuleIds": [
+        "style",
+        "scene"
+      ]
+    }
+  },
+  {
+    "name": "生活照 · 缺变量",
+    "input": {
+      "world": "life",
+      "cast": true,
+      "scene": {},
+      "backendCaps": {
+        "negative": true
+      }
+    },
+    "error": "SCENE_REQUIRED"
+  }
+]

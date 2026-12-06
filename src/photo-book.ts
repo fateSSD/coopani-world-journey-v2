@@ -48,6 +48,14 @@ export interface JourneyPhotoPromptMeta {
   warnings: string[];
 }
 
+export interface JourneyPhotoGeneration {
+  readonly handle: string;
+  readonly at: string;
+  readonly prompt: string;
+  readonly refs?: string[];
+  readonly promptMeta?: JourneyPhotoPromptMeta;
+}
+
 export interface PhotoRecord {
   /** 宿主给的附件句柄，形如 `log:ab12cd34.png`。UI 拿它换图。 */
   readonly handle: string;
@@ -83,6 +91,8 @@ export interface PhotoRecord {
   readonly refs?: string[];
   /** 老记录没有这一格 —— 读出来是 undefined，不是损坏。 */
   readonly promptMeta?: JourneyPhotoPromptMeta;
+  /** 重拍前的历史代次（只追加，保留最多 20 条，不删旧媒体）。 */
+  readonly generations?: readonly JourneyPhotoGeneration[];
 }
 
 /** 读回 promptMeta：白名单只做类型归一，**不丢新字段**（P6）。 */
@@ -240,6 +250,25 @@ export class PhotoBook {
         })
         .map((r) => {
           const promptMeta = parsePromptMeta(r.promptMeta);
+          const generationsRaw = Array.isArray((r as { generations?: unknown }).generations)
+            ? ((r as { generations: unknown[] }).generations)
+            : [];
+          const generations: JourneyPhotoGeneration[] = [];
+          for (const item of generationsRaw) {
+            if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+            const g = item as Record<string, unknown>;
+            const gHandle = typeof g.handle === 'string' ? g.handle : '';
+            const gAt = typeof g.at === 'string' ? g.at : '';
+            if (!gHandle || !gAt) continue;
+            const gMeta = parsePromptMeta(g.promptMeta);
+            generations.push({
+              handle: gHandle,
+              at: gAt,
+              prompt: typeof g.prompt === 'string' ? g.prompt : '',
+              ...(Array.isArray(g.refs) ? { refs: g.refs.filter((x): x is string => typeof x === 'string') } : {}),
+              ...(gMeta ? { promptMeta: gMeta } : {}),
+            });
+          }
           return {
           handle: r.handle,
           cityId: r.cityId,
@@ -262,6 +291,7 @@ export class PhotoBook {
            */
           ...(Array.isArray(r.refs) ? { refs: r.refs.filter((x): x is string => typeof x === 'string') } : {}),
           ...(promptMeta ? { promptMeta } : {}),
+          ...(generations.length ? { generations } : {}),
           };
         });
     } catch {

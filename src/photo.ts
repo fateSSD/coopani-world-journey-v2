@@ -202,6 +202,8 @@ export interface PhotoRequest {
    * 硅基流动那一支要么走 `/images/edits`、要么字段叫别的名字。
    */
   readonly refs?: readonly string[];
+  /** center 模式下禁止在参考图被拒（HTTP 400/404）后静默去掉参考图重发纯文生图。 */
+  readonly forbidRefDrop?: boolean;
 }
 
 /** 生成结果。字节直接交给宿主，由它算哈希、落 `data/media/`。 */
@@ -3276,6 +3278,9 @@ function dataUriToBlob(dataUri: string, idx: number): { blob: Blob; filename: st
         res = await sendEdits();
       }
       if (!res.ok && (res.status === 400 || res.status === 404)) {
+        if (req.forbidRefDrop) {
+          throw new Error(`中心模式禁止在参考图被拒后静默降级为纯文生图（HTTP ${res.status}）`);
+        }
         withRefs = false;
         sizeField = 'size';
         sizeValue = wantSize;
@@ -3295,7 +3300,7 @@ function dataUriToBlob(dataUri: string, idx: number): { blob: Blob; filename: st
         if (isGemini) {
           if (withGeminiAspect && /imageConfig|image_config|aspectRatio|aspect_ratio|unknown name|invalid json|generationConfig/i.test(peek)) {
             withGeminiAspect = false;
-          } else if (withRefs) {
+          } else if (withRefs && !req.forbidRefDrop) {
             withRefs = false;
           } else if (withGeminiAspect) {
             withGeminiAspect = false;
@@ -3309,6 +3314,7 @@ function dataUriToBlob(dataUri: string, idx: number): { blob: Blob; filename: st
             withQwenSize = false;
           } else if (
             withRefs
+            && !req.forbidRefDrop
             && /image|refer|multimodal|编辑|图片|参考/i.test(peek)
             && /(too many|invalid|unsupported|not support|exceed|maximum|超出|不支持|无效)/i.test(peek)
           ) {
@@ -3324,7 +3330,7 @@ function dataUriToBlob(dataUri: string, idx: number): { blob: Blob; filename: st
           withN = false;
         } else if (/response_format/i.test(peek) && withFormat) {
           withFormat = false;
-        } else if (withRefs && /image/i.test(peek)
+        } else if (withRefs && !req.forbidRefDrop && /image/i.test(peek)
           && /(too many|invalid|unsupported|not support|exceed|maximum|超出|不支持|无效)/i.test(peek)) {
           withRefs = false;
         } else if (/watermark|水印/i.test(peek) && withWatermark) {

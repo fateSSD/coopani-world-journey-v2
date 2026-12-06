@@ -1031,3 +1031,131 @@ test('前端产物：未配置总服时 meetBox 展示完整 https 地址并可�
     assert.equal(setConfigCalls[0].vals['worlds.journey.hubUrl'], 'https://hub.cooppetsjourney.top');
   } finally { restore(); }
 });
+
+test('前端产物：生图与提示词面板合并导航默认进「提示词规则」，切「后端与参数」与 settings 别名均可用', async () => {
+  const restore = installDom();
+  try {
+    const bundle = (await import(`../dist/webui.js?merged=${Date.now()}`)).default;
+    const imgSettingsSnap = {
+      protocol: 'openai',
+      preset: 'openai',
+      presets: [{ id: 'openai', label: 'OpenAI', api: 'https://api.openai.com/v1', defaultModel: 'gpt-image-1', sizes: ['1024x1024'] }],
+      api: 'https://api.openai.com/v1',
+      model: 'gpt-image-1',
+      size: '1024x1024',
+      hasKey: true,
+      workflow: '',
+      promptNode: '6',
+      negative: '',
+      negativeNode: '',
+      minimal: false,
+      style: 'watercolor',
+      cast: '',
+      styleCast: '',
+      castChance: 0.35,
+      useRefs: false,
+      refs: '',
+      keepAll: true,
+      watermark: false,
+      timeoutSec: 60,
+      photoDir: '',
+      promptSource: 'builtin',
+      promptSourceOptions: ['builtin', 'center'],
+      sources: [{ id: 'builtin', label: '内置（默认）' }, { id: 'center', label: '外部提示词中心' }],
+      defaultWorkflow: '{}',
+      defaultPromptNode: '6',
+    };
+    const promptsOverview = {
+      state: {
+        author: 'frost77r',
+        activeBackend: { protocol: 'openai', preset: 'openai', effectiveModel: 'gpt-image-1', api: 'https://api.openai.com/v1', displayLabel: 'OpenAI · gpt-image-1', signature: 'sig1' },
+        autoSwitchByModel: false,
+        matchedProfile: null,
+        fields: { imageStyle: 'watercolor', imageCast: '', imageStyleCast: '' },
+        effectiveStyleNote: '',
+        draft: { exists: false },
+      },
+      profiles: [],
+      history: [],
+      modules: { revision: 'm1', activeSource: 'default', document: { version: 1, modules: [] }, compiledPreview: 'ok' },
+      promptSource: 'builtin',
+    };
+    const invokeMock = async (method, args) => {
+      if (method === 'imagePromptCapabilities') return { mode: 'builtin', status: 'builtin', statusText: '内置默认' };
+      if (method === 'imageSettings') return imgSettingsSnap;
+      if (method === 'overview') return promptsOverview;
+      if (method === 'imagePromptPreview') return { ok: true, source: 'builtin', revision: null, negativeAction: 'unsupported', positive: 'preview ok' };
+      if (method === 'imagePromptExportLegacy') return { version: 1, style: 'watercolor' };
+      return {};
+    };
+
+    const root = new FakeNode('div');
+    const ctx = makeCtx(root, invokeMock);
+    ctx.panelId = 'prompts';
+    await bundle.panels.prompts.mount(ctx);
+    await new Promise((r) => setTimeout(r, 15));
+
+    const segBtns = root.all((n) => String(n.className).includes('jr-set-seg-btn'));
+    const rulesBtn = segBtns.find((b) => b.textContent === '提示词规则');
+    const backendBtn = segBtns.find((b) => b.textContent === '后端与参数');
+    assert.ok(rulesBtn && backendBtn, '缺少顶部「提示词规则 / 后端与参数」分段按钮');
+    assert.ok(String(rulesBtn.className).includes('on'), '默认应激活「提示词规则」');
+
+    const prevBtn = root.all((n) => n.tagName === 'BUTTON' && n.textContent === '试预览中心发布包')[0];
+    assert.ok(prevBtn, 'builtin 下规则页应提供试预览中心发布包按钮');
+    prevBtn.handlers.click[0]();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.match(root.text, /中心只读预览已生成/);
+
+    backendBtn.handlers.click[0]();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.ok(String(backendBtn.className).includes('on'), '点击后应切换到「后端与参数」');
+    const saveBtn = root.all((n) => n.tagName === 'BUTTON' && n.textContent.includes('保存'))[0];
+    assert.ok(saveBtn, '后端与参数页应渲染保存按钮');
+
+    // panels.settings 兼容别名应直达「后端与参数」
+    const aliasRoot = new FakeNode('div');
+    const aliasCtx = makeCtx(aliasRoot, invokeMock);
+    aliasCtx.panelId = 'settings';
+    await bundle.panels.settings.mount(aliasCtx);
+    await new Promise((r) => setTimeout(r, 15));
+    const aliasBackendBtn = aliasRoot.all((n) => String(n.className).includes('jr-set-seg-btn')).find((b) => b.textContent === '后端与参数');
+    assert.ok(aliasBackendBtn && String(aliasBackendBtn.className).includes('on'), 'settings 别名应直接打开「后端与参数」');
+
+    // center 模式下规则页锁定本地写入按钮并提供只读预览中心规则按钮
+    const centerRoot = new FakeNode('div');
+    await bundle.panels.prompts.mount(makeCtx(centerRoot, async (method) => {
+      if (method === 'imagePromptCapabilities') return { mode: 'center', status: 'current', activeRevision: 'rel_1', statusText: '外部中心已接管' };
+      if (method === 'overview') return { ...promptsOverview, promptSource: 'center' };
+      return {};
+    }));
+    await new Promise((r) => setTimeout(r, 15));
+    assert.match(centerRoot.text, /外部提示词中心|已关闭/);
+    assert.ok(centerRoot.all((n) => n.tagName === 'BUTTON' && n.textContent === '只读预览中心规则')[0], 'center 模式下应展示只读预览中心规则按钮');
+
+    // 相册页不再内联 photoDir 编辑框，展示 promptMeta/generations 与双轨重拍按钮
+    const albumRoot = new FakeNode('div');
+    const albumCtx = makeCtx(albumRoot, async () => ({
+      ...snapshot,
+      guideSeen: true,
+      dir: '/tmp/diary/photos',
+      extra: '/tmp/extra-photos',
+      photos: [{
+        handle: 'log:meta.png',
+        title: '黄河铁桥',
+        city: '兰州',
+        dateKey: '2026-12-05',
+        prompt: 'bridge at dusk',
+        promptMeta: { version: 1, mode: 'center', source: 'center', revision: 'rel_1', positive: 'bridge at dusk' },
+        generations: [{ at: '2026-12-05 18:00', promptMeta: { revision: 'rel_1' } }],
+      }],
+    }));
+    albumCtx.panelId = 'album';
+    await bundle.panels.album.mount(albumCtx);
+    assert.match(albumRoot.text, /额外备份目录：\/tmp\/extra-photos/);
+    assert.match(albumRoot.text, /历史重拍 1 代/);
+    const regenRecBtn = albumRoot.all((n) => n.tagName === 'BUTTON' && n.textContent === '按这段重拍')[0];
+    const regenCurBtn = albumRoot.all((n) => n.tagName === 'BUTTON' && n.textContent === '按现在的规则重拍')[0];
+    assert.ok(regenRecBtn && regenCurBtn, '相册卡片应同时保留 recorded 与 current 两个重拍按钮');
+  } finally { restore(); }
+});
