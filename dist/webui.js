@@ -2439,7 +2439,7 @@ const panels = {
                 drop.textContent = '!';
                 drop.title = `${why(T, e)}`;
                 const tip = el('figcaption', 'jr-warn', `${why(T, e)}`);
-                tip.style.cssText = 'color:#b3261e;font-size:12px;line-height:1.4;margin:4px 0 0;';
+                tip.style.cssText = 'color:var(--jr-err,#b3261e);font-size:12px;line-height:1.4;margin:4px 0 0;';
                 fig.append(tip);
                 ctx.timeout(() => tip.remove(), 8000);
               }

@@ -1,5 +1,11 @@
 # 更新日志
 
+## 2.15.15 — 2026-12-06（深色模式全量适配）
+
+- **全量深色模式适配与对比度修复**：
+  - `dist/webui.css`：在 `.jr-app`、`[data-new="1"]` 版本徽章及 `.jr-help` 区域补齐宿主显式 `data-color-mode` / `color-scheme` / `data-theme` 深色选择器与浅色模式防误触发护栏；新增 `--jr-paper`、`--jr-muted`、`--jr-warn`、`--jr-on-accent`、`--jr-del-bg`、`--jr-sel-bg`、`--jr-sel-line` 语义变量。
+  - 修复「我们一起定的行程（`.jr-plan*`）」、提示词编辑器对比/选区（`.jpe-diff-*` / `.jpe-mod-*`）与警告角标在深色模式下的硬编码纯白与黑底配色；`dist/webui.js` 内联错误提示颜色改用 `var(--jr-err,#b3261e)`。
+
 ## 2.15.14 — 2026-12-06（IPC/1 提示词中心深修、ComfyUI 负向清零、参考图严禁降级与生图界面整合）
 
 - **修：IPC/1 提示词中心多处契约与运行时对齐（J1–J7）**：
