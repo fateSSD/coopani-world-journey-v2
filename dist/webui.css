@@ -20,6 +20,7 @@
   --jr-on-accent: #fff;
   --jr-ok: #5f7d5a;
   --jr-warn: #96743b;
+  --jr-bad: #b4533a;
   --jr-err: #a9442e;
   --jr-err-soft: #fdf2ef;
   --jr-err-line: #eab8ad;
@@ -45,6 +46,8 @@
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-color-mode="light"]):not([style*="color-scheme: light"]):not([style*="color-scheme:light"]):not([data-theme="light"]) .jr-app {
+    --jr-bad: #e08b6f;
+    color-scheme: dark;
     --jr-bg: #171310;
     --jr-card: #211b17;
     --jr-paper: var(--jr-card);
@@ -69,6 +72,8 @@
 :root[style*="color-scheme: dark"] .jr-app,
 :root[style*="color-scheme:dark"] .jr-app,
 :root[data-theme="dark"] .jr-app {
+  --jr-bad: #e08b6f;
+  color-scheme: dark;
   --jr-bg: #171310;
   --jr-card: #211b17;
   --jr-paper: var(--jr-card);
@@ -224,7 +229,8 @@
 .jr-btn:focus-visible, .jr-photo:focus-visible { outline: 2px solid var(--jr-accent); outline-offset: 3px; }
 
 /* ---------- 联机独立报错区（与状态信息卡分离） ---------- */
-.jr-alert {
+.jr-alert,
+.jr-poll-err {
   margin-top: 16px;
   padding: 12px 15px;
   border: 1px solid var(--jr-err-line);
@@ -233,7 +239,8 @@
   background: var(--jr-err-soft);
   color: var(--jr-err);
 }
-.jr-alert[hidden] { display: none; }
+.jr-alert[hidden],
+.jr-poll-err[hidden] { display: none; }
 .jr-alert-title {
   margin: 0 0 4px !important;
   font-size: 11px;
@@ -293,6 +300,7 @@
 .jr-leg-route { font-size: 15px; font-weight: 600; letter-spacing: .02em; }
 .jr-leg-mode { font-size: 12px; color: var(--jr-soft); }
 .jr-bar { height: 6px; border-radius: 999px; background: var(--jr-line); overflow: hidden; }
+.jr-ride .jr-bar { background: color-mix(in srgb, var(--jr-ink) 14%, transparent); }
 .jr-bar-fill { height: 100%; border-radius: 999px; background: var(--jr-accent); transition: width .6s ease; }
 .jr-leg-meta { display: flex; justify-content: space-between; gap: 8px; margin-top: 7px; font-size: 12px; color: var(--jr-soft); font-variant-numeric: tabular-nums; }
 
@@ -1486,6 +1494,11 @@
   border-color: color-mix(in srgb, var(--jr-ok, #19815e) 40%, transparent);
   background: color-mix(in srgb, var(--jr-ok, #19815e) 10%, transparent);
   color: var(--jr-ok, #19815e);
+}
+.jpe-status-bar.is-warn {
+  border-color: color-mix(in srgb, var(--jr-warn, #96743b) 40%, transparent);
+  background: color-mix(in srgb, var(--jr-warn, #96743b) 12%, transparent);
+  color: var(--jr-warn, #96743b);
 }
 .jpe-status-bar.is-bad {
   border-color: color-mix(in srgb, var(--jr-bad, #b4462f) 40%, transparent);

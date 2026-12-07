@@ -388,6 +388,7 @@ const LAND_NEIGHBORS: Record<string, readonly string[]> = {
   TH: ['MM', 'LA', 'KH', 'MY'],
   SG: ['MY'],                          // 柔佛长堤
   VN: ['CN', 'LA', 'KH'],
+  MY: ['TH', 'SG'],
   FR: ['BE', 'DE', 'IT', 'ES', 'CH', 'LU', 'AD', 'MC'],
   GB: ['FR'],                          // 英法海底隧道，所以伦敦到巴黎有火车
   IT: ['FR', 'CH', 'AT', 'SI', 'SM', 'VA'],

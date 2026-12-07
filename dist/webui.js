@@ -134,6 +134,10 @@ const TEXT = {
     askGo: '好',
     askNo: '不好',
     askHint: '她不会自己去。答「好」才算数。',
+    announceTitle: '已定好明天动身',
+    announceTo: '下一站：{city}',
+    announceMode: '乘 {mode}',
+    announceOn: '计划出发日期：{on}',
     guideTitle: '第一次来，先把这三件事说清',
     guide1Title: '她在另一个时区过日子',
     guide1Body: '上面那个钟是**她那边的**时间。她按当地时间吃饭、睡觉、出门 —— 你这边几点跟她没关系。',
@@ -353,6 +357,11 @@ const TEXT = {
     sync: 'Sync',
     syncing: 'Syncing…',
     syncTitle: 'Pull her day back to right now. The speed stays the same, so it will drift again.',
+    returnHome: 'Call her home',
+    resetSpeed: 'Reset speed',
+    resetSpeedTitle: 'Reset speed back to 1× and bring her clock in step with yours.',
+    returning: 'Heading home',
+    returnTitle: 'Ask her to end this trip and head back leg by leg, writing diary entries along the way.',
     weatherOut: 'her date is past the forecast window',
     homeAt: 'home {n}',
     homeFrom: 'from {n}',
@@ -404,6 +413,10 @@ const TEXT = {
     askGo: 'Go',
     askNo: 'Not now',
     askHint: 'She will not go on her own. Only a yes counts.',
+    announceTitle: 'Planned for tomorrow',
+    announceTo: 'Next stop: {city}',
+    announceMode: 'by {mode}',
+    announceOn: 'Scheduled date: {on}',
     guideTitle: 'First time here — three things worth knowing',
     guide1Title: 'She lives in another time zone',
     guide1Body: 'That clock is **her** time. She eats, sleeps and goes out on local time — your hour means nothing to her.',
@@ -1460,6 +1473,11 @@ const panels = {
          * 位置在行程卡**上方**：城际那段是「这一趟怎么走」，市里这段是「此刻在哪」，
          * 后者更急。没叫车时整块不占位（`hidden`），不留一个空框。
          */
+        const errBanner = el('section', 'jr-poll-err');
+        errBanner.setAttribute('role', 'alert');
+        errBanner.hidden = true;
+        const announceBox = el('section', 'jr-ask jr-announce');
+        announceBox.hidden = true;
         const rideBox = el('section', 'jr-ride');
         const commuteBox = el('section', 'jr-commute jr-ride');
         const facts = el('section', 'jr-facts');
@@ -1518,9 +1536,11 @@ const panels = {
             .finally(() => { planAdd.disabled = false; });
         });
 
-        app.append(head, alertBox, askBox, homeBox, rideBox, commuteBox, guide, legBox, facts, planBox, meetBox, nextBox, helpBox, foot, fbSlot);
+        app.append(head, errBanner, alertBox, askBox, announceBox, homeBox, rideBox, commuteBox, guide, legBox, facts, planBox, meetBox, nextBox, helpBox, foot, fbSlot);
 
         const render = (s) => {
+          errBanner.hidden = true;
+          errBanner.replaceChildren();
           app.dataset.mode = s.mode;
           /*
            * 版本徽章。`dataset.new` 同时是样式开关和可测标记 ——
@@ -1698,6 +1718,17 @@ const panels = {
             askBox.append(row, el('p', 'jr-ask-hint', T.askHint));
           }
 
+          /* ---- 明天动身的预约 ---- */
+          announceBox.replaceChildren();
+          announceBox.hidden = !(s.announce && s.mode !== 'home');
+          if (s.announce && s.mode !== 'home') {
+            announceBox.append(el('p', 'jr-ask-eyebrow', T.announceTitle));
+            const lineText = T.announceTo.replace('{city}', s.announce.city)
+              + (s.announce.mode ? ` · ${T.announceMode.replace('{mode}', s.announce.mode)}` : '');
+            announceBox.append(el('p', 'jr-ask-line', lineText));
+            announceBox.append(el('p', 'jr-ask-hint', T.announceOn.replace('{on}', s.announce.on)));
+          }
+
           /* ---- 引导 ---- */
           guide.replaceChildren();
           guide.hidden = !!s.guideSeen;
@@ -1759,7 +1790,7 @@ const panels = {
                 ctx.invoke('depart')
                   .then(render)
                   .catch((e) => { homeNote.textContent = `${T.departErr}${e && e.message ? `：${e.message}` : ''}`; })
-                  .finally(() => { go.textContent = T.departBtn; });
+                  .finally(() => { go.textContent = T.departBtn; go.disabled = !s.canDepart; });
               }, { signal: ctx.signal });
               const hint = el('p', 'jr-hint', '');
               hint.textContent = s.restUntil
@@ -2102,7 +2133,8 @@ const panels = {
         };
 
         const load = () => ctx.invoke('snapshot').then(render).catch((e) => {
-          app.replaceChildren(el('p', 'jr-warn', `${why(T, e)}`));
+          errBanner.replaceChildren(el('p', 'jr-alert-title', T.err), el('p', 'jr-alert-body', `${why(T, e)}`));
+          errBanner.hidden = false;
         });
 
         await load();
@@ -2909,12 +2941,15 @@ const panels = {
 
         let days = 2;
         let mode = '';
+        let lastPlanOk = false;
+        let boardBlockReason = '';
         const dayBox = el('div', 'jr-inv-chips');
         const modeBox = el('div', 'jr-inv-chips');
         const planBox = el('div', 'jr-inv-plan');
         const status = el('p', 'jr-inv-status');
         const go = el('button', 'jr-btn jr-inv-go', T.invitePost);
         go.type = 'button';
+        const syncGo = () => { go.disabled = !lastPlanOk || Boolean(boardBlockReason); };
 
         const chip = (label, on, pick) => {
           const b = el('button', 'jr-inv-chip', label);
@@ -2948,7 +2983,8 @@ const panels = {
           if (!p || (!p.dest && !p.reason)) {
             planBox.append(el('p', 'jr-inv-idle', T.invitePlanIdle));
             drawModes([]);
-            go.disabled = true;
+            lastPlanOk = false;
+            syncGo();
             return;
           }
           const where = p.dest
@@ -2976,7 +3012,8 @@ const panels = {
           /* 方式只列「真正在走」的那一段（碰头城就是她脚下时，第一段没有）。 */
           const travel = (p.legs || []).find((l) => l.km > 0) || (p.legs || [])[0];
           drawModes((travel && travel.modes) || []);
-          go.disabled = !p.ok;
+          lastPlanOk = Boolean(p.ok);
+          syncGo();
         };
 
         /*
@@ -2993,7 +3030,8 @@ const panels = {
             .catch((e) => {
               if (seq !== planSeq) return;
               planBox.replaceChildren(el('p', 'jr-inv-bad', why(T, e)));
-              go.disabled = true;
+              lastPlanOk = false;
+              syncGo();
             });
         };
         /*
@@ -3030,6 +3068,12 @@ const panels = {
         const drawBoard = (b) => {
           boardMeta.replaceChildren();
           boardList.replaceChildren();
+          boardBlockReason = (b && typeof b.canPost === 'string') ? b.canPost.trim() : '';
+          syncGo();
+          if (boardBlockReason && !status.textContent) {
+            status.textContent = boardBlockReason;
+            status.dataset.tone = 'bad';
+          }
           if (!b || !b.ready) {
             boardList.append(el('p', 'jr-inv-bad', (b && b.reason) || T.err));
             return;
@@ -3099,7 +3143,7 @@ const panels = {
             status.dataset.tone = 'bad';
           } finally {
             go.textContent = was;
-            go.disabled = false;
+            syncGo();
           }
         };
         go.addEventListener('click', () => { void post(); }, { signal: ctx.signal });
@@ -3231,7 +3275,7 @@ const panels = {
                 : cap.status === 'blocked'
                   ? `未找到可用发布包${cap.error?.code ? ` (${cap.error.code})` : ''}`
                   : '内置来源';
-            const bc = cap.backend || {};
+            const bc = cap.backendCaps || cap.backend || {};
             const capBits = [
               `来源：${currentSource === 'center' ? '外部提示词中心 (center)' : '内置 (builtin)'}`,
               `状态：${stText}`,

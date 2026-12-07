@@ -30,7 +30,7 @@
 
 | 类型 | 含义 | 回应分寸 |
 |---|---|---|
-| `journey.departing` / `.stay` | 预告明天动身 / 撤回多留一天 | 预告≠出发；留步用 `journey_stay` |
+| `journey.departing` / `.stay` | 预告明天动身 / 撤回多留一天 | 预告≠出发；定明天去哪用 `journey_go_to(when="tomorrow")`；留步用 `journey_stay` |
 | `journey.depart` / `.arrive` | 动身 / 到站 | 必回应：去向/体感与房型，不念参数 |
 | `journey.day` / `.beat` / `.road` | 新一天 / 节点 / 途中 | 一事一句说感受，不念流水账 |
 | `journey.photo` | 拍了张照片 | 一笔带过，不编画面 |

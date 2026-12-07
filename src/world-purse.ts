@@ -176,6 +176,10 @@ export const purseMethods: Record<string, any> = {
       ...this.st,
       work: { cityId: here.id, startedOn: local.dateKey, until, pay, gig },
       workStints: this.st.workStints + 1,
+      announceDepartOn: null,
+      announceCityId: null,
+      announceModeId: null,
+      announceModeWord: null,
     };
     this.persist();
     await this.push(
@@ -1227,7 +1231,11 @@ export const purseMethods: Record<string, any> = {
         : (destCityId ? this.cityName(destCityId) : null);
       const transportMode = this.st.phase === 'traveling' && this.st.leg
         ? mapTransport(this.st.leg.modeId, this.st.leg.seatId, this.st.leg.seat)
-        : mapTransport(pl?.modeId);
+        : mapTransport(
+          this.st.phase === 'staying' && this.st.announceDepartOn
+            ? (this.st.announceModeId || pl?.modeId)
+            : pl?.modeId,
+        );
       const upcomingTripDays = this.st.phase === 'staying' && this.st.announceDepartOn
         ? 1
         : (this.st.phase === 'home' && restEnd && restEnd.getTime() > now.getTime()
@@ -1827,6 +1835,16 @@ export const purseMethods: Record<string, any> = {
        * 那件事在第三天就只剩一句被截断的上下文。
        */
       typeof this.withUserLine === 'function' ? this.withUserLine() : '',
+      this.st.phase === 'staying' && this.st.announceDepartOn && this.st.announceCityId
+        ? (() => {
+          const nextName = this.cityName(this.st.announceCityId);
+          const nextMode = this.st.announceModeId ? modeById(this.st.announceModeId as ModeId)?.name : null;
+          const isSameDay = this.st.announceDepartOn === localMoment(now, here.tz).dateKey;
+          return isSameDay
+            ? `已定好明天动身：去${nextName}${nextMode ? `（${nextMode}）` : ''}，今天还没出发；要改去别处可再定（journey_go_to when="tomorrow"），不想走可用 journey_stay 留下。`
+            : `已定好今天动身：今天 08:00 后从${here.name}出发去${nextName}${nextMode ? `（${nextMode}）` : ''}；要改去别处可再定，不想走可用 journey_stay 留下。`;
+        })()
+        : '',
       this.pledgeText(now),
       this.songHint(now),
       this.st.wishes.length ? `想去还没去的：${this.st.wishes.map((id) => this.cityName(id)).join('、')}。` : '',

@@ -1607,6 +1607,13 @@ export const webUiMethods: Record<string, any> = {
       latestVersion: this.versionCheck.state().latest,
       versionOutdated: this.versionCheck.state().outdated,
       feedbackEmail: this.cfg.feedbackEmail.trim(),
+      announce: (this.st.phase === 'staying' && this.st.announceDepartOn && this.st.announceCityId)
+        ? {
+          on: this.st.announceDepartOn,
+          city: this.cityName(this.st.announceCityId),
+          mode: this.st.announceModeId ? (modeById(this.st.announceModeId)?.name ?? this.st.announceModeId) : null,
+        }
+        : null,
     };
   },
 

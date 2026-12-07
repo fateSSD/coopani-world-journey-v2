@@ -90,7 +90,7 @@ export interface City {
   readonly name: string;
   /** 省 / 州 / 大区。国外就是国家名。 */
   readonly region: string;
-  readonly country: 'CN' | 'JP' | 'KR' | 'TH' | 'SG' | 'VN' | 'FR' | 'GB' | 'IT' | 'RU' | 'US' | 'AU' | 'NZ' | 'AE' | 'TR' | 'BR' | 'AR' | 'CA' | 'MX' | 'PL' | 'AT' | 'BE' | 'CH' | 'CZ' | 'DE' | 'HU' | 'IE' | 'NL';
+  readonly country: 'CN' | 'JP' | 'KR' | 'TH' | 'SG' | 'VN' | 'MY' | 'FR' | 'GB' | 'IT' | 'RU' | 'US' | 'AU' | 'NZ' | 'AE' | 'TR' | 'BR' | 'AR' | 'CA' | 'MX' | 'PL' | 'AT' | 'BE' | 'CH' | 'CZ' | 'DE' | 'HU' | 'IE' | 'NL';
   readonly lat: number;
   readonly lon: number;
   /** IANA 时区。当地时间一律按它算，不靠 UTC 偏移硬编码 —— 夏令时会错。 */
@@ -301,6 +301,7 @@ const SPOTS: Record<string, readonly string[]> = {
   bangkok: ['大皇宫', '卧佛寺', '郑王庙', '恰图恰周末市场', 'SEA LIFE 曼谷海洋世界', '考山路', '湄南河'],
   singapore: ['滨海湾', '植物园', '牛车水', '小印度', '新加坡环球影城', '圣淘沙', '克拉码头'],
   hanoi: ['还剑湖', '文庙', '胡志明陵', '河内老城区', '下龙湾（广宁省，单算一天）', '西湖', '火车街'],
+  kualalumpur: ['石油双塔', '独立广场', '黑风洞', '茨厂街', '中央艺术坊', '吉隆坡塔', '吉隆坡雀鸟公园'],
   paris: ['卢浮宫', '埃菲尔铁塔', '巴黎圣母院', '蒙马特', '凡尔赛宫', '奥赛博物馆', '塞纳河边'],
   london: ['大英博物馆', '塔桥', '海德公园', '博罗市场', '伦敦眼', '泰特现代美术馆', '格林尼治'],
   rome: ['斗兽场', '万神殿', '许愿池', '纳沃纳广场', '波各赛美术馆', '梵蒂冈博物馆', '西班牙台阶'],
@@ -526,7 +527,7 @@ const PRICE_IDX: Record<string, number> = {
   // —— 国外 ——
   newyork: 11.1, losangeles: 8, london: 5.8, paris: 5.5, rome: 4.5, moscow: 3.2,
   tokyo: 3.8, osaka: 3.2, seoul: 2.8, singapore: 3.0, sydney: 4.0, auckland: 3.2,
-  dubai: 4.5, istanbul: 1.5, bangkok: 1.2, hanoi: 0.9,
+  dubai: 4.5, istanbul: 1.5, bangkok: 1.2, hanoi: 0.9, kualalumpur: 1.3,
   honolulu: 5.0,   // 威基基五星实测四百到六百美元一晚，比伦敦还贵一档
   sapporo: 2.6, kyoto: 3.4, rio: 2.8,
   // 第二批。旧金山比纽约还贵一档；巴塔哥尼亚偏远，住宿不便宜
@@ -704,6 +705,7 @@ const NIGHTS: Record<string, NightSpot> = {
   bangkok: '考山路的夜',
   singapore: '滨海湾的灯光秀',
   hanoi: '还剑湖的周末夜市',
+  kualalumpur: '阿罗街的夜宵排档和双塔的灯',
   paris: '等埃菲尔铁塔整点闪灯',
   london: '西区看一场音乐剧',
   rome: '夜里再去看一眼许愿池',
@@ -843,6 +845,7 @@ const FOODS: Record<string, readonly string[]> = {
   bangkok: ['冬阴功汤', '泰式炒河粉', '芒果糯米饭'],
   singapore: ['海南鸡饭', '辣椒螃蟹', '叻沙'],
   hanoi: ['河粉', '烤肉米线', '蛋咖啡'],
+  kualalumpur: ['椰浆饭', '肉骨茶', '炒粿条', '沙嗲', '拉茶'],
   paris: ['法式洋葱汤', '油封鸭', '可颂'],
   london: ['炸鱼薯条', '周日烤肉', '司康配红茶'],
   rome: ['培根蛋面', '罗马烤羊排', '提拉米苏'],
@@ -1222,6 +1225,7 @@ const FESTIVALS: Record<string, readonly Festival[]> = {
   ],
   taibei: [{ name: '平溪天灯节', months: [2], what: '元宵前后山谷里一起放天灯，夜空亮起一片暖黄' }],
   hanoi: [{ name: '春节', months: [1, 2], what: '老城区的树上都缠了灯，店铺关门歇几天' }],
+  kualalumpur: [{ name: '大宝森节', months: [1, 2], what: '黑风洞两百多级台阶挤满抬着卡瓦第神轿的游行队伍，鼓声不停' }],
   tokyo: [
     { name: '花见', months: [3, 4], what: '公园里树下铺满塑料布，人坐一天' },
     { name: '三社祭', months: [5], what: '浅草的神轿一早上街，几十个人抬着，巷子里挤得挪不动' },
@@ -1686,6 +1690,7 @@ const SHOWS: Record<string, readonly string[]> = {
   bangkok: ['沙拉查龙功皇家剧院：箜剧面具舞，常设场次', 'Calypso Cabaret：人妖歌舞秀，一晚两场'],
   singapore: ['滨海艺术中心：音乐厅和剧场几乎天天有演出，户外台常有免费场'],
   hanoi: ['升龙水上木偶剧院：还剑湖边，木偶在水池上走，一天好几场'],
+  kualalumpur: ['马来西亚国油爱乐音乐厅：双塔底下的音乐厅，交响乐和室内乐按乐季排'],
   paris: ['红磨坊：康康舞，一晚两场', '加尼叶歌剧院：芭蕾和歌剧轮着排'],
   london: [{ name: '莎士比亚环球剧场：露天演莎剧，站票五镑', months: [4, 5, 6, 7, 8, 9, 10] }, 'Ronnie Scott\'s：Soho 的爵士俱乐部，一晚两场'],
   rome: ['罗马歌剧院：歌剧和芭蕾，夏天挪到卡拉卡拉浴场露天演'],
@@ -1960,6 +1965,8 @@ export const VISTA: Record<string, string> = {
   singapore: '成排两层店屋漆成粉绿鹅黄，底层留出五脚基连廊，雨树撑开巨伞，空气湿热，午后一场骤雨',
   // ---- VN ----
   hanoi: '街巷细密成网，窄面宽进的管屋一栋挨一栋，黄墙绿百叶窗，电线缠成团，摩托轰鸣，闷热',
+  // ---- MY ----
+  kualalumpur: '双塔银灰钢玻插进低云，底下是摩尔式红砖圆顶和骑楼排屋，雨树宽大，午后闷热骤雨',
   // ---- FR ----
   paris: '米黄色石材立面成排，锌灰色折坡屋顶，铁塔是深褐镂空钢架，河岸石砌',
   // ---- GB ----
@@ -2347,6 +2354,11 @@ const SPOT_LOOK: Record<string, Record<string, string>> = {
     '卧佛寺': '长条形殿内横卧一尊镀金大佛，佛足底镶着贝壳拼的纹样，殿外一片塔林',
     '郑王庙': '一座高塔立在河边，塔身镶满白瓷与碎彩瓷，层层收分，塔尖极高',
   },
+  kualalumpur: {
+    '石油双塔': '两座银灰色钢玻尖塔在半空以双层天桥相连，塔面是密集几何折角，底下绿荫水池绕着广场',
+    '独立广场': '大片绿草坪正对着红砖贴面的摩尔式钟楼，铜色洋葱圆顶配拱廊骑楼，草边立着高旗杆',
+    '黑风洞': '高大金色神像立在陡直灰石崖前，两百七十二级彩绘石阶一路向上通往石灰岩溶洞口',
+  },
   london: {
     '大英博物馆': '入口是一排爱奥尼柱廊，进去是玻璃穹顶的圆形中庭，中央一座圆柱形阅览室',
     '塔桥': '两座哥特式石塔立在河上，中间是双层桥面，下层桥面能向两边抬起',
@@ -2661,6 +2673,7 @@ export const CITIES: readonly City[] = [
   F('bangkok', '曼谷', 'TH', 13.7563, 100.5018, 'Asia/Bangkok', ['热', '寺庙', '夜市']),
   F('singapore', '新加坡', 'SG', 1.3521, 103.8198, 'Asia/Singapore', ['花园', '湿', '多元']),
   F('hanoi', '河内', 'VN', 21.0285, 105.8542, 'Asia/Ho_Chi_Minh', ['老城', '摩托', '咖啡']),
+  F('kualalumpur', '吉隆坡', 'MY', 3.1390, 101.6869, 'Asia/Kuala_Lumpur', ['热带', '多元', '高楼'], { port: false }),
   F('paris', '巴黎', 'FR', 48.8566, 2.3522, 'Europe/Paris', ['博物馆', '街', '面包']),
   F('london', '伦敦', 'GB', 51.5074, -0.1278, 'Europe/London', ['雨', '博物馆', '公园']),
   F('rome', '罗马', 'IT', 41.9028, 12.4964, 'Europe/Rome', ['古城', '石', '咖啡']),
@@ -3149,7 +3162,7 @@ export type ClimateBand =
 
 const METROPOLIS_IDS = new Set([
   'beijing', 'shanghai', 'guangzhou', 'shenzhen', 'hongkong', 'taipei', 'taibei',
-  'tokyo', 'osaka', 'seoul', 'singapore', 'bangkok', 'london', 'paris', 'newyork',
+  'tokyo', 'osaka', 'seoul', 'singapore', 'bangkok', 'kualalumpur', 'london', 'paris', 'newyork',
   'losangeles', 'sanfrancisco', 'chicago', 'sydney', 'melbourne', 'toronto', 'berlin',
   'amsterdam', 'milan', 'madrid', 'dubai',
 ]);

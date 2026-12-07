@@ -1921,6 +1921,8 @@ export class JourneyWorld implements World {
       // 人都离开这座城了，昨天宣布的那一趟自然作废。
       announceDepartOn: null,
       announceCityId: null,
+      announceModeId: null,
+      announceModeWord: null,
     };
     this.plan = null;
     this.persist();
@@ -2744,7 +2746,8 @@ export class JourneyWorld implements World {
        *
        * 例外照旧：打工期间、以及有急约在身，宁可当天就动身也不把今天锁死。
        */
-      const lockToday = this.awayCrossedDecide && !this.st.work && !urgentPledge;
+      const hasDueAnnounce = Boolean(this.st.announceDepartOn && this.st.announceDepartOn !== moment.dateKey);
+      const lockToday = this.awayCrossedDecide && !this.st.work && !urgentPledge && !hasDueAnnounce;
       this.st = {
         ...this.st,
         stayDateKey: moment.dateKey,
@@ -3028,23 +3031,76 @@ export class JourneyWorld implements World {
        * 也放在回家那两支之前：说好了去 X，第二天不能改口回家。
        */
       if (this.st.announceDepartOn) {
-        const dest = this.st.announceCityId ? this.cityOrNull(this.st.announceCityId) : null;
-        this.st = { ...this.st, announceDepartOn: null, announceCityId: null };
-        await this.moveOn(now, here, dest ? { to: dest } : {});
-        return;
-      }
-
-      if (stayedLongEnough && Math.random() < GO_HOME_CHANCE) {
-        await this.goHome(now, here, 'done');
-        return;
-      }
-      if (stayedLongEnough) {
-        /*
-         * 掷中了，但**今天不走** —— 先说一句，明天早上再动身。
-         * 用户来信里那句「她没有被问过，也没有机会说不」，改的就是这一行。
-         */
-        await this.announceDepart(now, here);
-        return;
+        if (this.st.announceDepartOn !== moment.dateKey) {
+          const dest = this.st.announceCityId ? this.cityOrNull(this.st.announceCityId) : null;
+          const plannedMode = this.st.announceModeId ? modeById(this.st.announceModeId as ModeId) : undefined;
+          const plannedWord = this.st.announceModeWord ?? undefined;
+          let chosenMode = plannedMode;
+          let blockedReason = '';
+          if (dest && chosenMode) {
+            const km = distanceKm(here, dest);
+            const usable = usableModesFor(here, dest, km);
+            const afford = this.affordMode(km, 0.5, here.country !== dest.country, { from: here, to: dest });
+            if (!usable.some((m) => m.id === chosenMode!.id)) {
+              chosenMode = undefined;
+              blockedReason = '原定方式眼下走不通';
+            } else if (chosenMode.id === 'plane' && this.noFly()) {
+              chosenMode = undefined;
+              blockedReason = '眼下盘缠吃紧，暂不坐飞机';
+            } else if (chosenMode.id === 'car' && !this.effectiveHasLicense()) {
+              chosenMode = undefined;
+              blockedReason = '眼下未持有效驾照';
+            } else if (afford && !afford(chosenMode)) {
+              chosenMode = undefined;
+              blockedReason = `眼下盘缠不够买${plannedMode!.name}`;
+            }
+          }
+          if (plannedMode && !chosenMode && dest) {
+            const km = distanceKm(here, dest);
+            const afford = this.affordMode(km, 0.5, here.country !== dest.country, { from: here, to: dest });
+            const fallback = pickMode(here, dest, km, Math.random, this.isTight(), this.noFly(), afford, !this.effectiveHasLicense(), this.effectiveLifeEnergy());
+            if (!fallback) {
+              this.st = { ...this.st, announceDepartOn: null, announceCityId: null, announceModeId: null, announceModeWord: null };
+              this.persist();
+              await this.push(
+                'journey.stay',
+                `announce-blocked-${moment.dateKey}-${dest.id}`,
+                `本来约好今天去${dest.name}（原计划坐${plannedMode.name}），但${blockedReason}，其他方式也暂时买不起，只好先留在${here.name}。`,
+                'debounce',
+              );
+              return;
+            }
+            chosenMode = fallback;
+            await this.push(
+              'journey.departing',
+              `announce-fallback-${moment.dateKey}-${dest.id}`,
+              `原定今天坐${plannedMode.name}去${dest.name}，但${blockedReason}，已改乘${fallback.name}出发。`,
+              'debounce',
+            );
+          }
+          this.st = { ...this.st, announceDepartOn: null, announceCityId: null, announceModeId: null, announceModeWord: null };
+          this.persist();
+          await this.moveOn(now, here, {
+            ...(dest ? { to: dest } : {}),
+            ...(chosenMode ? { mode: chosenMode } : {}),
+            ...(chosenMode && plannedMode && chosenMode.id === plannedMode.id && plannedWord ? { modeWord: plannedWord } : {}),
+          });
+          return;
+        }
+        // 今天刚宣布或约好的次日行程：当天不再重摇也不提前发车，继续过完今日城内日程。
+      } else {
+        if (stayedLongEnough && Math.random() < GO_HOME_CHANCE) {
+          await this.goHome(now, here, 'done');
+          return;
+        }
+        if (stayedLongEnough) {
+          /*
+           * 掷中了，但**今天不走** —— 先说一句，明天早上再动身。
+           * 用户来信里那句「她没有被问过，也没有机会说不」，改的就是这一行。
+           */
+          await this.announceDepart(now, here);
+          return;
+        }
       }
     }
 
@@ -3185,7 +3241,14 @@ export class JourneyWorld implements World {
      * 快慢交给 `pickMode` —— 钱够就坐飞机，钱紧就降级，买不起就地打工（见 `moveOn`）。
      * **坐飞机也是「一段路」，不是传送。**
      */
-    this.st = { ...this.st, returning: true };
+    this.st = {
+      ...this.st,
+      returning: true,
+      announceDepartOn: null,
+      announceCityId: null,
+      announceModeId: null,
+      announceModeWord: null,
+    };
     this.persist();
     this.log?.info(`决定回家了，还差 ${Math.round(km)} 公里，一路往回走。`);
     await this.moveOn(now, from, { toward: home });
@@ -3294,6 +3357,8 @@ export class JourneyWorld implements World {
       // 人都离开这座城了，昨天宣布的那一趟自然作废。
       announceDepartOn: null,
       announceCityId: null,
+      announceModeId: null,
+      announceModeWord: null,
     };
     this.plan = null;
     this.persist();
@@ -3361,6 +3426,8 @@ export class JourneyWorld implements World {
       ...this.st,
       announceDepartOn: local.dateKey,
       announceCityId: picked.city.id,
+      announceModeId: null,
+      announceModeWord: null,
     };
     this.persist();
     await this.push(
@@ -3393,7 +3460,7 @@ export class JourneyWorld implements World {
     const here = this.cityOrNull(this.st.hereId);
     const where = here?.name ?? '这儿';
     const destName = this.st.announceCityId ? this.cityName(this.st.announceCityId) : '下一站';
-    this.st = { ...this.st, announceDepartOn: null, announceCityId: null };
+    this.st = { ...this.st, announceDepartOn: null, announceCityId: null, announceModeId: null, announceModeWord: null };
     this.persist();
     await this.push(
       'journey.stay',
@@ -3663,6 +3730,8 @@ export class JourneyWorld implements World {
       // 人都离开这座城了，昨天宣布的那一趟自然作废。
       announceDepartOn: null,
       announceCityId: null,
+      announceModeId: null,
+      announceModeWord: null,
       // 赴约那一趟**真的走了**，约定才结掉。买不起票那种情况留在 `st.pledge` 里，
       // 明天接着试 —— 她答应了的事，不该因为今天没钱就悄悄消失。
       ...(fulfilled ? { pledge: null } : {}),
@@ -3958,8 +4027,8 @@ export class JourneyWorld implements World {
         return id ? await this.takeInvite(id) : await this.listNearbyInvites();
       }),
       make('journey_go_to', async (args) => {
-        const a = (args ?? {}) as { city?: string; mode?: string };
-        return await this.goTo(a.city ?? '', a.mode ?? '');
+        const a = (args ?? {}) as { city?: string; mode?: string; when?: string };
+        return await this.goTo(a.city ?? '', a.mode ?? '', a.when);
       }),
       make('journey_pet', async (args) => {
         const a = (args ?? {}) as { name?: string; impression?: string };
@@ -4019,8 +4088,16 @@ export class JourneyWorld implements World {
   }
 
 
-  private async goTo(cityName: string, modeWord: string): Promise<{ text: string; isError?: boolean }> {
+  private async goTo(cityName: string, modeWord: string, when?: string): Promise<{ text: string; isError?: boolean }> {
     const now = this.worldNow();
+    const rawWhen = typeof when === 'string' ? when.trim().toLowerCase() : '';
+    if (rawWhen && rawWhen !== 'now' && rawWhen !== 'tomorrow') {
+      return {
+        text: `\`when\` 只能填 \`now\` 或 \`tomorrow\`，不能填「${when}」。想现在出发请省略 \`when\` 或传 \`now\`，想明天早上出发请传 \`tomorrow\`。`,
+        isError: true,
+      };
+    }
+    const departWhen = rawWhen === 'tomorrow' ? 'tomorrow' : 'now';
     const name = cityName.trim();
     if (!name) return { text: '他说了去哪吗？没听清就别动，问一句。', isError: true };
 
@@ -4044,7 +4121,7 @@ export class JourneyWorld implements World {
             isError: true,
           };
         }
-        const r = await this.goTo(owner.name, modeWord);
+        const r = await this.goTo(owner.name, modeWord, departWhen);
         /*
          * 措辞按两种输入分开：「涠洲岛」→「涠洲岛在北海」；
          * 「北海涠洲岛」→ 不要写成「北海涠洲岛在北海」，那是自己绕自己。
@@ -4056,6 +4133,15 @@ export class JourneyWorld implements World {
       }
       return {
         text: `内置城市表里没有「${name}」。换个说法，或者给个近一点的大城市 —— 编一个不存在的地方没意义。`,
+        isError: true,
+      };
+    }
+
+    if (this.st.phase === 'traveling' && departWhen === 'tomorrow') {
+      const next = this.st.leg?.toId ?? '';
+      const nextName = next ? (cityById(next)?.name ?? next) : '下一站';
+      return {
+        text: `还在赶往${nextName}的路上，眼下没法预先定死「明天去${dest.name}」—— 到站安顿后再定下一站，或者省略 \`when\` 先记进心愿。`,
         isError: true,
       };
     }
@@ -4178,7 +4264,13 @@ export class JourneyWorld implements World {
      * 但「他说要坐飞机」这句话不该连同打工一起被挡回来 —— 排在后面的结果是
      * 工做完她按自己挑的方式走，用户的要求凭空消失。约定还在，走法记下来不冲突。
      */
-    if (modeWord.trim()) {
+    if (departWhen === 'tomorrow' && this.st.phase === 'home') {
+      return {
+        text: `目前还在家里（${from.name}），\`when="tomorrow"\` 仅用于旅途留驻期间定好明天下一站；在家要出门请直接省略 \`when\`（或先记进心愿）。`,
+        isError: true,
+      };
+    }
+    if (modeWord.trim() && departWhen !== 'tomorrow') {
       const planned = this.activePledge(now);
       const stop = planned ? this.pledgeStop(planned) : '';
       if (planned && stop === dest.id) {
@@ -4209,44 +4301,20 @@ export class JourneyWorld implements World {
     const holdingPledge = this.activePledge(now);
     /** 目的地跟她答应过的是同一座城：约定不动，出发后推一条说清「只是换了走法」。 */
     let keptPledge: typeof holdingPledge = null;
+    let shouldYieldPledge = false;
     if (holdingPledge) {
-      /*
-       * **他开口了，约定让位**（2026-11-06 长跑抓到的）。
-       *
-       * 原来这里直接拒绝。于是一份「她走不到」的约定把她钉在原地：
-       * goto 档连点 148 次名，成功 1 次 —— 用户明明说了去哪，她被一句
-       * 「还在守约」挡回来一百多次。
-       *
-       * 和 `beginReturn` 同一条道理：陌生人的邀约没有他的话重要。
-       * 作废时推一条事件说清，免得面板上还挂着那句做不到的话。
-       *
-       * **但「目的地没变」不算改去别处**（2026-11-16 读者报告的真实案例）：
-       * 她答应和小岸一起去苏州，用户只是说「买机票吧，别再坐大半天火车」，
-       * 模型调 `go_to { 苏州, 飞机 }` —— 目的地一模一样，这里却把她和小岸的约定
-       * 无条件清了，还推一条「他叫她改去别处」的事件。模型拿到这条跟自己对话
-       * 对不上的事件，花了一整轮去判断它是不是噪音。
-       * 判据只能是城市：同一座城，就当她只是换了走法。
-       */
-      const where = this.cityName(holdingPledge.cityId);
-      /*
-       * 「同一趟」有两种：去最终那座城，或者去**见面城**会合。
-       * 只比 `cityId` 会漏掉后者 —— 她答应先在成都碰头再去苏州，他说「去成都」，
-       * 那份约定会被当成「改去别处」推掉，而人其实正走在约定的路上。
-       */
       const sameTrip = dest.id === holdingPledge.cityId
         || (holdingPledge.meetCityId !== undefined && dest.id === holdingPledge.meetCityId);
       if (sameTrip) {
         keptPledge = holdingPledge;
+        if (departWhen === 'tomorrow') {
+          return {
+            text: `手头上已经跟${this.whoOfPledge(holdingPledge)}约好了要去${this.cityName(holdingPledge.cityId)}（赴约会自动安排出发，不用再用 \`when="tomorrow"\` 另立明天日程；若要改交通方式，省略 \`when\` 即可）。`,
+            isError: true,
+          };
+        }
       } else {
-        const who = this.whoOfPledge(holdingPledge);
-        this.st = { ...this.st, pledge: null };
-        this.persist();
-        await this.push(
-          'journey.pledge',
-          `pledge-yield-${holdingPledge.inviteId}`,
-          `他改了目的地，和${who}约好去${where}那趟只能推了。`,
-          'debounce',
-        );
+        shouldYieldPledge = true;
       }
     }
 
@@ -4313,13 +4381,57 @@ export class JourneyWorld implements World {
       };
     }
 
+    if (departWhen === 'tomorrow' && mode?.id === 'plane' && this.noFly()) {
+      return {
+        text: '眼下盘缠吃紧，明天暂时没法订机票。换别的交通方式，或等手头宽裕些再安排吧。',
+        isError: true,
+      };
+    }
+
     /*
      * **这地方她以前到过没有**（2026-11-24 读者报告：「反复去同一个地方硬说自己没去过」）。
      *
      * 出发之后 `everVisited` 才会更新，所以要在动身之前问。
      * 回执里点一句，省得她把回访说成头一回 —— 那是她随口编，不是世界给的事实。
      */
+    if (shouldYieldPledge && holdingPledge) {
+      const where = this.cityName(holdingPledge.cityId);
+      const who = this.whoOfPledge(holdingPledge);
+      this.st = { ...this.st, pledge: null };
+      this.persist();
+      await this.push(
+        'journey.pledge',
+        `pledge-yield-${holdingPledge.inviteId}`,
+        `他改了目的地，和${who}约好去${where}那趟只能推了。`,
+        'debounce',
+      );
+    }
+
     const beenThere = this.st.everVisited.includes(dest.id);
+
+    if (departWhen === 'tomorrow') {
+      const local = localMoment(now, from.tz);
+      this.st = {
+        ...this.st,
+        announceDepartOn: local.dateKey,
+        announceCityId: dest.id,
+        announceModeId: mode?.id ?? null,
+        announceModeWord: wanted || null,
+      };
+      this.persist();
+      const modeLabel = mode ? `坐${mode.name}` : '按路上情况选合适交通';
+      await this.push(
+        'journey.departing',
+        `depart-plan-${local.dateKey}-${dest.id}-${mode?.id ?? 'auto'}`,
+        `约好明天走了。今天继续留在${from.name}，明天早上从${from.name}去${dest.name}（${modeLabel}，直线约 ${km} 公里）。`
+          + '\n（还没上车，要改去向可再说，想多留一天就用 journey_stay。）',
+        'debounce',
+      );
+      return {
+        text: `已定好明天动身：明天从${from.name}前往${dest.name}（${modeLabel}，约 ${km} 公里）。今天继续留在${from.name}，明天当地 08:00 后再按这个安排出发；还没买票上车，如需变更可用 \`journey_stay\` 撤回或重定。`
+          + (beenThere ? `\n（${dest.name}之前到过 —— 到了也是「又来」，不是头一回。）` : ''),
+      };
+    }
 
     if (this.st.phase === 'home') {
       await this.depart(now, true, { to: dest, mode: mode ?? undefined, modeWord: wanted });

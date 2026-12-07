@@ -141,6 +141,7 @@ const BY_COUNTRY: Record<string, SeasonRegion> = {
   JP: 'eastAsia',
   KR: 'eastAsia',
   TH: 'tropical',
+  MY: 'tropical',
   SG: 'tropical',
   VN: 'eastAsia',
   MX: 'subtropicalEvergreen',
@@ -261,6 +262,7 @@ const CLIMATE: Record<string, SeasonRegion> = {
   /* 热带：没有四季 */
   bangkok: 'tropical',
   singapore: 'tropical',
+  kualalumpur: 'tropical',
   cancun: 'tropical',
   merida: 'tropical',
   honolulu: 'tropical',

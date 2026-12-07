@@ -668,6 +668,10 @@ export interface TripState {
    */
   announceDepartOn: string | null;
   announceCityId: string | null;
+  /** 本次预告/预约动身时指定好的交通方式（可选）；次日按此方式出发，不重摇。 */
+  announceModeId: string | null;
+  /** 本次预告/预约动身时用户点名的具体细分交通词（如房车/高铁/游轮，可选）。 */
+  announceModeWord: string | null;
   /**
    * 已经**提醒过她**的邀约 id（每条只提醒一次，最多留 50 条）。
    *
@@ -731,6 +735,8 @@ export function initialState(homeId: string): TripState {
     decidedOn: null,
     announceDepartOn: null,
     announceCityId: null,
+    announceModeId: null,
+    announceModeWord: null,
     car: null,
     inviteSeen: [],
     inviteNotice: null,
@@ -1086,6 +1092,8 @@ export class StateStore {
       // 老状态里没有这两格：当作「没有等着走的那一趟」。
       announceDepartOn: typeof r.announceDepartOn === 'string' ? r.announceDepartOn : null,
       announceCityId: typeof r.announceCityId === 'string' ? r.announceCityId : null,
+      announceModeId: typeof r.announceModeId === 'string' && r.announceModeId && modeById(r.announceModeId as ModeId) ? r.announceModeId : null,
+      announceModeWord: typeof r.announceModeWord === 'string' && r.announceModeWord ? r.announceModeWord : null,
       // 老状态里没有这一格：当她手上没车。
       car: (() => {
         const v = r.car;

@@ -326,3 +326,19 @@ test('当阳：基础数据、无民航有铁路、景点反查与本地吃食�
   assert.equal(cityOfSpot('关陵')?.id, 'dangyang');
   assert.equal(cityOfSpot('玉泉寺')?.id, 'dangyang');
 });
+
+test('吉隆坡：基础数据、无海港有航空铁路、景点反查、本地吃食与视觉锚点自洽', () => {
+  const kl = cityByName('吉隆坡');
+  assert.ok(kl, '按名字找不到吉隆坡');
+  assert.equal(kl.id, 'kualalumpur');
+  assert.equal(kl.country, 'MY');
+  assert.equal(kl.air, true);
+  assert.equal(kl.rail, true);
+  assert.equal(kl.port, false);
+  assert.ok(kl.spots.length >= 7);
+  assert.ok(kl.foods.includes('椰浆饭') && kl.foods.includes('肉骨茶'));
+  const vLen = [...(VISTA.kualalumpur ?? '')].length;
+  assert.ok(vLen >= 20 && vLen <= 45, `吉隆坡视觉锚点长度越界：${vLen}`);
+  assert.equal(cityOfSpot('黑风洞')?.id, 'kualalumpur');
+  assert.equal(cityOfSpot('石油双塔')?.id, 'kualalumpur');
+});

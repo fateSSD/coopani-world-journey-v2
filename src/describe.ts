@@ -166,7 +166,7 @@ export const TOOL_DECLS = [
   {
     name: 'journey_go_to',
     description:
-      'Depart for a named city (rebooks transport if heading to promised city; queues as wish if already travelling elsewhere).',
+      'Depart now or schedule tomorrow morning (when="tomorrow") for a named city (rebooks promised city; queues as wish if travelling).',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -176,11 +176,16 @@ export const TOOL_DECLS = [
           type: 'string',
           description: 'Optional transport mode (高铁/飞机/自驾/房车/轮船/步行等; omit for auto).',
         },
+        when: {
+          type: 'string',
+          enum: ['now', 'tomorrow'],
+          description: 'When to depart: now (default) or tomorrow.',
+        },
       },
       required: ['city'],
     },
     tags: ['write'] as const,
-    summary: { zh: '指明目的地或交通方式并立即出发（同目的地则仅改签/定方式）。', en: 'Sets off for a city or rebooks transport when destination matches.' },
+    summary: { zh: '指明目的地与方式，立即出发或预约明早动身（同目的地可改签）。', en: 'Departs now or schedules tomorrow morning for a city (rebooks if destination matches).' },
   },
   {
     name: 'journey_pet',

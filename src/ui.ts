@@ -373,6 +373,12 @@ export interface UiSnapshot {
    * 留空是默认状态：这个扩展谁装都行，收件人由装的人自己填。
    */
   readonly feedbackEmail: string;
+  /** Staying 期间预约的「明天动身」计划；非 staying 或无预约时为 null。 */
+  readonly announce?: {
+    readonly on: string;
+    readonly city: string;
+    readonly mode: string | null;
+  } | null;
 }
 
 /** 引导只看一次。清掉它（换浏览器、重装）会再看一遍，不是坏事。 */

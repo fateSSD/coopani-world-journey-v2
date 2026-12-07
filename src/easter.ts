@@ -42,7 +42,7 @@ const inCountry = (city: City, ...codes: string[]): boolean => codes.includes(ci
 export const TROUBLES: readonly Trouble[] = [
   {
     id: 'southeast-pickpocket',
-    fits: (c) => inCountry(c, 'TH', 'SG', 'VN'),
+    fits: (c) => inCountry(c, 'TH', 'SG', 'VN', 'MY'),
     text: (c) => `出事了。${c.name}的夜市里，她的包被人从侧面划开——钱和证件一起没了。
 现在人站在最近的派出所门口，语言不太通，填表填到一半停了。
 **这件事她一个人办不完。** 得有人替她联系、告诉她下一步去哪、或者干脆汇一笔钱过来。`,

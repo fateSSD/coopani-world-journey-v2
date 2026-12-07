@@ -1,5 +1,16 @@
 # 更新日志
 
+## 2.15.16 — 2026-12-07（明日预约动身闭环、吉隆坡 196 城、面板 announce 展示与两轮前后端/UI 审查修复）
+
+- **新 / 修：明日预约动身完整闭环与防误触护栏（`src/world.ts`、`src/ui.ts`、`src/world-webui.ts`、`dist/webui.js`）**：
+  - `journey_go_to` 正式支持 `when="tomorrow"`（含 `announceDepartOn` / `announceCityId` / `announceModeId` / `announceModeWord`），仅预约次日出发而不立刻发车，并于次日自动履行、`journey_stay` 一并撤回四字段、`goHome` 回程分支同步清空既有预约；
+  - `UiSnapshot.announce` 透出明日动身计划，`now` 面板新增 `announceBox` 实时展示下一站、出行方式与计划日期（并补齐 `TEXT.en` 原缺失的 `returnHome`、`resetSpeed`、`resetSpeedTitle`、`returning`、`returnTitle` 等键）；
+  - 紧盘缠触发 `noFly()` 时，`when="tomorrow"` 预约飞机明确返回「眼下盘缠吃紧，明天暂时没法订机票」且拒单门禁置于 `holdingPledge` 之前，确保拒单不毁有效同行约定；次日履行清空 `announce*` 后先 `persist()` 再进 `moveOn()`。
+- **新：新增马来西亚吉隆坡 `kualalumpur`（全量 196 城）与本地 `MY` 餐食目录**（`src/geo/cities.ts`、`src/plan/dayplan.ts`、`cloud/sight-cf/src/pets-page.js`、`site/pets.html`）。
+- **修：前端交互、轮询报错与深色对比度审查收口（`dist/webui.js`、`dist/webui.css`）**：
+  - 轮询失败改为写入独立 `.jr-poll-err` 警告横幅，不再复用 `.jr-alert` 也不再 `app.replaceChildren` 清空整页；`depart` 按钮失败后在 `.finally` 按 `!s.canDepart` 解锁；`invite` 页结合 `b.canPost` 同步禁用状态与不可发原因；修复 `cap.backendCaps || cap.backend || {}` 取值；
+  - `.jr-app` 浅色与两套暗色块补全 `--jr-bad` 与 `color-scheme: dark`，提高 `.jr-ride .jr-bar` 轨道对比度，并紧邻 `.jpe-status-bar.is-bad` 补齐 `.jpe-status-bar.is-warn`。
+
 ## 2.15.15 — 2026-12-06（深色模式全量适配）
 
 - **全量深色模式适配与对比度修复**：

@@ -80,7 +80,7 @@ const REGION_CLIMATE: Record<string, Climate> = {
 const COUNTRY_CLIMATE: Record<string, Climate> = {
   CN: 'temperate',      // 兜底；国内靠下面更细的省份表
   JP: 'humid-mild', KR: 'temperate',
-  TH: 'tropical', SG: 'tropical', VN: 'tropical',
+  TH: 'tropical', SG: 'tropical', VN: 'tropical', MY: 'tropical',
   FR: 'temperate', GB: 'temperate', IT: 'temperate', TR: 'temperate',
   RU: 'cold',
   US: 'temperate', AU: 'temperate', NZ: 'temperate',
