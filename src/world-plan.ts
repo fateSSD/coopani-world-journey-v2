@@ -52,7 +52,7 @@ import { factsFor } from './geo/hotel-facts.ts';
 import { nightIn } from './geo/cities.ts';
 import { playLine } from './geo/city-play.ts';
 import { hotelNightLifeEffect, hotelNightOptions, inferHotelActionFromText, spotRideOptions } from './plan/leisure.ts';
-import { StateStore, initialState, type TripState, type HomeReason, type Pledge, type Ask, type CarTier, type PlanPatch } from './state.ts';
+import { StateStore, initialState, type TripState, type HomeReason, type Pledge, type Ask, type CarTier, type PlanPatch, type DayDigest } from './state.ts';
 import {
   PENDING_DIR, PENDING_WARN_FILES, PUBLIC_FILE, LIVE_FILE,
   readPending, settle, publicSnapshot, rideParagraph, parseLive,
@@ -100,7 +100,7 @@ import {
   slotClock, slotBrief, coverLine, whoOf, namesIn, impressionAsk, festivalCities,
   photoProtocolOf, shouldCropWatermark, gist, homeReasonText, weatherLine,
   partWord, seededRandom, modeIdOf, roadText, matchSpot, todayPilgrimLines, clockInText,
-  pilgrimNote, beatText, lifeBusyUntilFromView, lifeNeedsCareFromView,
+  pilgrimNote, beatText, stripClashClock, lifeBusyUntilFromView, lifeNeedsCareFromView, dailyErrandHint,
   type LifeScheduleView,
 } from './helpers.ts';
 export * from './helpers.ts';
@@ -372,7 +372,15 @@ export const planMethods: Record<string, any> = {
    */
   markVisitDepth(city: City, now: Date): void {
     if (!city.slots.length) return;
-    const days = this.stayDayIndex(now);
+    const wfMode = this.cfg.weekdaySpotMode ?? 'normal';
+    const useSpotProgress = Boolean(this.cfg.waitMode || wfMode !== 'normal');
+    const days = useSpotProgress
+      ? (() => {
+          const m = localMoment(now, city.tz);
+          const todayDone = this.st.coreSpotDayKey === m.dateKey && m.decimal >= 14.5 ? 1 : 0;
+          return (this.st.spotDaysConsumed ?? 0) + todayDone;
+        })()
+      : this.stayDayIndex(now);
     const need = Math.ceil(city.slots.length / 2);
     const cur = new Set(this.st.unfinished ?? []);
     if (days >= need) cur.delete(city.id);
@@ -389,6 +397,97 @@ export const planMethods: Record<string, any> = {
     const to = localMoment(now, c.tz).dateKey;
     const diff = (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000;
     return Number.isFinite(diff) ? Math.max(0, Math.round(diff)) : 0;
+  },
+
+  /**
+   * 跨天覆盖 `this.plan` 之前，把昨晚那一天真实排过的景点与餐食收成最近摘要，
+   * 给「今天上线后补写前日日记」提供具体去处，写过之后即在 `nowSummary` 隐去。
+   */
+  /** 从当日作息表提炼紧凑摘要（剔除当天因 rest 取消的未出行活动）。 */
+  buildDayDigest(plan: DayPlan | null, city: City, now: Date): DayDigest | null {
+    if (!plan || !plan.beats.length) return null;
+    const r = this.st.rest;
+    const resting = r && r.dateKey === plan.dateKey;
+    const spots: string[] = [];
+    const seenSpots = new Set<string>();
+    for (const b of plan.beats) {
+      if (b.kind !== 'activity' && b.kind !== 'sunrise') continue;
+      if (resting && b.kind === 'activity' && b.at >= r.from) continue;
+      const raw = (b.spot || (b.kind === 'sunrise' ? '看日出' : spotFromBeat(b.what)) || stripClashClock(b.what, b.at))
+        .replace(/。{2,}/g, '。')
+        .replace(/[。\s]+$/, '')
+        .trim();
+      if (!raw || seenSpots.has(raw)) continue;
+      seenSpots.add(raw);
+      spots.push(raw);
+      if (spots.length >= 3) break;
+    }
+    const mealCandidates = [
+      ...plan.beats.filter((b) => b.kind === 'lunch' || b.kind === 'dinner'),
+      ...plan.beats.filter((b) => b.kind === 'breakfast'),
+    ];
+    const meals: string[] = [];
+    const seenMeals = new Set<string>();
+    for (const b of mealCandidates) {
+      const raw = stripClashClock(b.what, b.at)
+        .replace(/。{2,}/g, '。')
+        .replace(/[。\s]+$/, '')
+        .trim();
+      if (!raw || seenMeals.has(raw)) continue;
+      seenMeals.add(raw);
+      meals.push(raw);
+      if (meals.length >= 2) break;
+    }
+    if (!spots.length && !meals.length) return null;
+    const pl = this.activePledge(now);
+    const mate = pl && pl.arrivedAt && pl.cityId === city.id ? this.whoOfPledge(pl) : null;
+    return {
+      dateKey: plan.dateKey,
+      cityId: city.id,
+      cityName: city.name,
+      spots,
+      meals,
+      ...(mate ? { mate } : {}),
+      archivedAt: now.toISOString(),
+    };
+  },
+
+  /** 归档昨日（或刚结束当日）的轻量行程摘要，支持冷重启时由持久化的 `lastDayDigest` 补救。 */
+  archiveDayDigest(plan: DayPlan | null, city: City, now: Date, prebuilt: DayDigest | null = null): void {
+    const entry = (plan ? this.buildDayDigest(plan, city, now) : null) ?? prebuilt;
+    if (!entry) return;
+    const prev = (this.st.dayDigests ?? []).filter((d: DayDigest) => d.dateKey !== entry.dateKey);
+    const next = [...prev, entry].sort((a, b) => a.dateKey.localeCompare(b.dateKey)).slice(-2);
+    this.st = { ...this.st, dayDigests: next };
+  },
+
+  /** 等你模式下，自当前城落地当日起累计在线达标（>= waitDayMinMinutes）的天数。 */
+  effectiveStayDays(now: Date): number {
+    if (!this.st.stayStartedAt) return 0;
+    const c = this.cityOrNull(this.st.hereId);
+    if (!c) return 0;
+    const minMs = Math.max(15, Math.min(240, Math.round(Number(this.cfg.waitDayMinMinutes) || 60))) * 60_000;
+    const fromKey = localMoment(new Date(this.st.stayStartedAt), c.tz).dateKey;
+    const toKey = localMoment(now, c.tz).dateKey;
+    let count = 0;
+    for (const [key, ms] of Object.entries(this.st.onlineDayMs ?? {})) {
+      if (key >= fromKey && key <= toKey && Number(ms) >= minMs) count += 1;
+    }
+    return count;
+  },
+
+  /** 等你模式下，自本趟出发当日起累计在线达标（>= waitDayMinMinutes）的天数。 */
+  effectiveTripDays(now: Date): number {
+    if (!this.st.tripStartedAt) return 0;
+    const c = this.cityOrNull(this.st.hereId) ?? this.resolveHome().city;
+    const minMs = Math.max(15, Math.min(240, Math.round(Number(this.cfg.waitDayMinMinutes) || 60))) * 60_000;
+    const fromKey = localMoment(new Date(this.st.tripStartedAt), c.tz).dateKey;
+    const toKey = localMoment(now, c.tz).dateKey;
+    let count = 0;
+    for (const [key, ms] of Object.entries(this.st.onlineDayMs ?? {})) {
+      if (key >= fromKey && key <= toKey && Number(ms) >= minMs) count += 1;
+    }
+    return count;
   },
 
 
@@ -698,7 +797,28 @@ export const planMethods: Record<string, any> = {
      * 传种子随机之后，重建是幂等的：同城同日同 shape，结果一模一样。
      * 这不只是修重复推送 —— 已经发生过的事不该因为一次重启被改写。
      */
-    const planSeed = `${seed}|plan|${moment.dateKey}|${shape}|${startHour}`;
+    const wfMode = this.cfg.weekdaySpotMode ?? 'normal';
+    // 按目的地当地日历星期几判定工作日，避免跨时区或宿主跨零点半路切档。
+    const localDow = new Date(`${moment.dateKey}T12:00:00Z`).getUTCDay();
+    const isWeekdayLocal = localDow >= 1 && localDow <= 5;
+    const weekdayPolicy = isWeekdayLocal ? wfMode : 'normal';
+    const casualSpotsOnly = weekdayPolicy === 'casual';
+    const skipDaySpots = weekdayPolicy === 'meals_only';
+    const useSpotProgress = Boolean(this.cfg.waitMode || wfMode !== 'normal');
+
+    // 先结掉之前留下的核心地标排程日（只有真正按常规消耗过地标的那一天才计入 spotDaysConsumed）
+    if (this.st.coreSpotDayKey && this.st.coreSpotDayKey !== moment.dateKey) {
+      this.st = {
+        ...this.st,
+        spotDaysConsumed: (this.st.spotDaysConsumed ?? 0) + 1,
+        coreSpotDayKey: null,
+      };
+      this.persist();
+    }
+    const dayIdxForPlan = useSpotProgress ? (this.st.spotDaysConsumed ?? 0) : this.stayDayIndex(now);
+
+    const seedModeSuffix = weekdayPolicy === 'normal' ? '' : `|${weekdayPolicy}`;
+    const planSeed = `${seed}|plan|${moment.dateKey}|${shape}|${startHour}${seedModeSuffix}`;
     const prevPlan = this.plan;
     const fresh = planDay({
       // 同城同时段的邻居，只进叙事，不参与任何计算。
@@ -712,12 +832,14 @@ export const planMethods: Record<string, any> = {
       startHour,
       lodging,
       weather: w,
+      casualSpotsOnly,
+      skipDaySpots,
       /*
        * **第几天决定今天去哪儿。**
-       * 到达当天是 0，第二天是 1 —— 直接拿停留天数当索引，
-       * 每天换一批地标，不会连着两天排同一个（群友 2026-11-01 反馈的那个问题）。
+       * 到达当天是 0，第二天是 1 —— 开启等你模式或工作日省景点时按实际走过的地标天数递增，
+       * 工作日不会把核心地标序号空推过去。
        */
-      dayIndex: this.stayDayIndex(now),
+      dayIndex: dayIdxForPlan,
       // 手上有车就开车去景点（2026-11-06）。买车/租车发生在出发那一步。
       /* 档位要一起传下去 —— 只传油种的话，排程永远按 comfort 算油钱。 */
       car: this.st.car ? { fuel: this.st.car.fuel, tier: this.st.car.tier } : null,
@@ -766,6 +888,11 @@ export const planMethods: Record<string, any> = {
      *
      * 判据用 `lastBeatKey` 里那个时刻：它之前的是已经说过的话，之后的是还没到的。
      */
+    if (!casualSpotsOnly && !skipDaySpots && this.st.coreSpotDayKey !== moment.dateKey && fresh.beats.some((b) => b.kind === 'activity')) {
+      this.st = { ...this.st, coreSpotDayKey: moment.dateKey };
+      this.persist();
+    }
+
     /*
      * **先给刚排出来的表打上她改过的补丁，再跟已推出的段合并。**
      *
@@ -801,6 +928,14 @@ export const planMethods: Record<string, any> = {
           ],
         }
       : patched;
+
+    if (this.st.phase === 'staying') {
+      const snapDigest = this.buildDayDigest(this.plan, c, now);
+      if (snapDigest) {
+        this.st = { ...this.st, lastDayDigest: snapDigest };
+        this.persist();
+      }
+    }
 
     await this.syncPlanWithLife?.(now, c);
 
@@ -957,26 +1092,40 @@ export const planMethods: Record<string, any> = {
     if (key === this.st.lastBeatKey) return;
 
     const prevKey = this.st.lastBeatKey;
+    const isSameDayContinuation = Boolean(prevKey && prevKey.startsWith(`${dateKey}|`));
+    const isCrossDayReviewBoot = !isSameDayContinuation && this.pendingReviewDateKey === dateKey;
+    const awaySpanMs = Math.max(0, Number(this.awayReviewMs) || 0);
+    this.awayReviewMs = 0;
+    if (this.pendingReviewDateKey === dateKey) this.pendingReviewDateKey = null;
+
     const skipped = due.filter((b) => `${dateKey}|${b.kind}|${b.at}` !== prevKey).length - 1;
 
     this.st = { ...this.st, lastBeatKey: key };
     this.persist();
 
-    /* 计算本次新跨过的节拍：同一天从 prevKey 往后切（含跨进睡点前的晚饭/洗浴）；跨天/首次只结算当前节拍，不回溯堆积。 */
-    let newlyDue = [last];
-    if (prevKey && prevKey.startsWith(`${dateKey}|`)) {
+    /*
+     * 计算本次新跨过的节拍：
+     * - 先保留完整区间 `fullMissed` 给合并离线补记与首处景点补拍；
+     * - 再截断出 `newlyDue` 反哺 `life` 五维（最多最近 4 拍）。
+     * - 当跨天夜间开机或当日停机重启且离线 >= 90 分钟时，同样收拢当日已过的非唤醒节拍。
+     */
+    let fullMissed: Beat[] = [last];
+    if (isSameDayContinuation && prevKey) {
       const prevIdx = due.findIndex((b) => `${dateKey}|${b.kind}|${b.at}` === prevKey);
       if (prevIdx >= 0) {
-        newlyDue = due.slice(prevIdx + 1);
+        fullMissed = due.slice(prevIdx + 1);
       } else {
         const prevAt = Number(prevKey.split('|')[2]);
         if (Number.isFinite(prevAt)) {
           const after = due.filter((b) => b.at > prevAt);
-          if (after.length) newlyDue = after;
+          if (after.length) fullMissed = after;
         }
       }
-      if (newlyDue.length > 6) newlyDue = newlyDue.slice(-4);
+    } else if (isCrossDayReviewBoot || (awaySpanMs >= 90 * 60_000 && this.st.stayDateKey === dateKey)) {
+      const meaningful = due.filter((b) => b.kind !== 'wake' && b.kind !== 'arrive');
+      if (meaningful.length) fullMissed = meaningful;
     }
+    const newlyDue = fullMissed.length > 6 ? fullMissed.slice(-4) : fullMissed;
 
     /*
      * 旅行节点反哺 life 五维（不扣钱，请客模式同样生效）必须在 `sleep`/`arrive` 提前 return 之前执行，
@@ -1032,6 +1181,91 @@ export const planMethods: Record<string, any> = {
           this.queueLifeEffect?.('回酒店落脚歇息', { vitalsDelta: hotelBonus });
         }
       }
+    }
+
+    const hasDayContent = fullMissed.some(
+      (b) => b.kind === 'activity' || b.kind === 'sunrise' || b.kind === 'breakfast' || b.kind === 'lunch' || b.kind === 'dinner',
+    );
+    const useUnifiedReview = awaySpanMs >= 90 * 60_000
+      && last.kind !== 'arrive'
+      && hasDayContent
+      && (
+        fullMissed.length >= 2
+        || (fullMissed.length === 1 && fullMissed[0].kind === 'activity' && localNow - fullMissed[0].at >= 1.5)
+      );
+
+    if (useUnifiedReview) {
+      const cleanBeat = (b: Beat): string =>
+        stripClashClock(b.what, b.at).replace(/。{2,}/g, '。').replace(/[。\s]+$/, '');
+      const actAll = fullMissed.filter((b) => b.kind === 'activity');
+      const dedupedActs: Beat[] = [];
+      for (const a of actAll) {
+        const key = a.spot?.trim();
+        if (!key) {
+          dedupedActs.push(a);
+          continue;
+        }
+        const existingIdx = dedupedActs.findIndex((x) => x.spot?.trim() === key);
+        if (existingIdx < 0) {
+          dedupedActs.push(a);
+        } else if (dedupedActs[existingIdx].until === undefined && a.until !== undefined) {
+          dedupedActs[existingIdx] = a;
+        }
+      }
+      const pickedActs = dedupedActs.length > 2 ? [dedupedActs[0], dedupedActs[dedupedActs.length - 1]] : dedupedActs;
+      const actItems = pickedActs.map((a) => {
+        const clean = cleanBeat(a);
+        return a.spot && !clean.includes(a.spot) ? `${a.spot}（${clean}）` : clean;
+      });
+      const hasSunrise = !actItems.length && fullMissed.some((b) => b.kind === 'sunrise');
+      const actsClause = actItems.length
+        ? `白天出门去了：${actItems.join('、')}`
+        : hasSunrise
+          ? '早起去看了场日出'
+          : '';
+      const meals = fullMissed.filter((b) => b.kind === 'breakfast' || b.kind === 'lunch' || b.kind === 'dinner');
+      const lastMeal = meals.length ? meals[meals.length - 1] : null;
+      const mealClause = lastMeal ? `吃饭这块：${cleanBeat(lastMeal)}` : '';
+      const tail = last.kind === 'sleep'
+        ? '这会儿天晚了，已经睡下了。'
+        : last.kind === 'hotel'
+          ? `${cleanBeat(last)}。`
+          : last.kind === 'night'
+            ? `${cleanBeat(last)}，准备收工回酒店了。`
+            : last.kind === 'breakfast' || last.kind === 'lunch' || last.kind === 'dinner'
+              ? '刚吃完这顿正缓着。'
+              : '刚才忙完这一阵，这会儿正喘口气。';
+
+      const hours = Math.round(awaySpanMs / 3_600_000);
+      const mins = Math.max(1, Math.round(awaySpanMs / 60_000));
+      const awayLabel = hours >= 2 ? `${hours} 个小时` : `${mins} 分钟`;
+      const summaryParts = [actsClause, mealClause].filter(Boolean).join('；');
+      const segStart = Math.round((fullMissed[0]?.at ?? last.at) * 10);
+      const segEnd = Math.round(last.at * 10);
+      const reviewKey = `away-review-${dateKey}-${segStart}-${segEnd}`;
+
+      const firstAct = actAll[0];
+      const canBackfillPhoto = this.cfg.offlineBackfillPhoto !== false && Boolean(firstAct);
+      const backfillSpot = firstAct ? (firstAct.spot ?? spotFromBeat(firstAct.what)) : '';
+      const backfillHour = firstAct ? Math.round(firstAct.at * 60) / 60 : Math.round(localNow * 60) / 60;
+      const reviewOfferTail = canBackfillPhoto && typeof this.autoPhotoOfferLine === 'function'
+        ? this.autoPhotoOfferLine(city, backfillHour, dateKey, backfillSpot, plan.weather, false, '')
+        : '';
+      this.pendingBackfillPhoto = reviewOfferTail && firstAct
+        ? { cityId: city.id, dateKey, hour: backfillHour, spot: backfillSpot }
+        : null;
+
+      const reviewText = `${city.name}，当地 ${fmtHour(localNow)}。你离开的这 ${awayLabel}里，${summaryParts}。${tail}${reviewOfferTail}`;
+      await this.push('journey.beat', reviewKey, reviewText, 'flush', undefined, { tags: ['snapshot'] });
+
+      if (canBackfillPhoto) {
+        if (typeof this.triggerAutoPhoto === 'function') {
+          this.triggerAutoPhoto(city, backfillHour, dateKey, backfillSpot, plan.weather);
+        } else {
+          void this.maybePhoto(city, backfillHour, dateKey, backfillSpot, plan.weather);
+        }
+      }
+      return;
     }
 
     // 阈值给 5。
@@ -1284,6 +1518,8 @@ export const planMethods: Record<string, any> = {
       ...this.st,
       rest: { dateKey: moment.dateKey, from: moment.decimal, reason: why },
     };
+    const restDigest = this.buildDayDigest(this.plan, here, now);
+    if (restDigest) this.st = { ...this.st, lastDayDigest: restDigest };
     this.persist();
 
     /*
@@ -2004,6 +2240,10 @@ export const planMethods: Record<string, any> = {
     const spots = here.slots;
     const hit = matchSpot(spots, want);
     if (!hit) {
+      const errandTip = dailyErrandHint(want);
+      if (errandTip) {
+        return { text: errandTip, isError: true };
+      }
       const few = spots.slice(0, 8).join('、');
       return {
         text: `${here.name}没有「${want}」。这座城能去的是：${few}。`
@@ -2023,7 +2263,7 @@ export const planMethods: Record<string, any> = {
        * 本地一日游等于还是没通。现在改成**新增一格**，时段取下一个合理的。
        */
       const isBare = this.st.phase === 'home'
-        && !this.plan.beats.some((b) => b.kind === 'activity');
+        || !this.plan.beats.some((b) => b.kind === 'activity');
       if (!isBare) {
         return {
           text: `今天该逛的都逛完了（这会儿当地 ${fmtHour(nowHour)}）。要加地方就明天说，或者用 journey_go_to 换一座城。`,
@@ -2053,12 +2293,14 @@ export const planMethods: Record<string, any> = {
         what,
         spot: hit,
       };
+      const nextDigest = this.buildDayDigest(this.plan, here, now);
       this.st = {
         ...this.st,
         planPatches: [
           ...this.st.planPatches.filter((x) => x.dateKey === added.dateKey && x.at !== at),
           added,
         ],
+        ...(nextDigest ? { lastDayDigest: nextDigest } : {}),
       };
       this.persist();
       return {
@@ -2118,12 +2360,14 @@ export const planMethods: Record<string, any> = {
       spot: hit,
       ...(fromSpot ? { fromSpot } : {}),
     };
+    const patchDigest = this.buildDayDigest(this.plan, here, this.worldNow());
     this.st = {
       ...this.st,
       planPatches: [
         ...this.st.planPatches.filter((x) => x.dateKey === patch.dateKey && x.at !== at),
         patch,
       ],
+      ...(patchDigest ? { lastDayDigest: patchDigest } : {}),
     };
     this.persist();
 
@@ -2377,6 +2621,11 @@ export const planMethods: Record<string, any> = {
       };
       this.persist();
       this.plan = this.applyPlanPatches(this.plan, here.id, moment.dateKey);
+      const slotDigest = this.buildDayDigest(this.plan, here, this.worldNow());
+      if (slotDigest) {
+        this.st = { ...this.st, lastDayDigest: slotDigest };
+        this.persist();
+      }
       const left = this.plan.beats
         .filter((b) => b.at > moment.decimal)
         .map((b) => `${slotClock(b.at)} ${slotBrief(b.what)}`)
@@ -2453,6 +2702,11 @@ export const planMethods: Record<string, any> = {
     };
     this.persist();
     this.plan = this.applyPlanPatches(this.plan, here.id, moment.dateKey);
+    const editDigest = this.buildDayDigest(this.plan, here, this.worldNow());
+    if (editDigest) {
+      this.st = { ...this.st, lastDayDigest: editDigest };
+      this.persist();
+    }
 
     const after = this.plan.beats
       .filter((b) => b.at > moment.decimal)

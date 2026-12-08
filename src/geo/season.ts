@@ -149,6 +149,18 @@ const BY_COUNTRY: Record<string, SeasonRegion> = {
   TR: 'mediterranean',
   US: 'centralEurope',
   CA: 'centralEurope',
+  ES: 'mediterranean',
+  PT: 'mediterranean',
+  GR: 'mediterranean',
+  IS: 'northEurope',
+  SK: 'centralEurope',
+  HR: 'mediterranean',
+  SI: 'centralEurope',
+  RS: 'centralEurope',
+  BA: 'centralEurope',
+  ME: 'mediterranean',
+  BG: 'centralEurope',
+  RO: 'eastEurope',
 };
 
 /**
@@ -304,6 +316,56 @@ const CLIMATE: Record<string, SeasonRegion> = {
    */
   mexicocity: 'subtropicalEvergreen',
   guanajuato: 'subtropicalEvergreen',
+
+  /* ---- 2026-12-08 新增海外 43 城（西欧/南欧/中东欧/巴尔干/冰岛/澳/日韩/泰） ---- */
+  /* 西班牙 / 葡萄牙 / 希腊 / 意大利地中海沿岸与南部岛城 */
+  barcelona: 'mediterranean',
+  madrid: 'mediterranean',
+  lisbon: 'mediterranean',
+  athens: 'mediterranean',
+  thessaloniki: 'mediterranean',
+  santorini: 'mediterranean',
+  florence: 'mediterranean',
+  naples: 'mediterranean',
+  siena: 'mediterranean',
+  pisa: 'mediterranean',
+  palermo: 'mediterranean',
+  catania: 'mediterranean',
+  syracuse: 'mediterranean',
+  bari: 'mediterranean',
+  matera: 'mediterranean',
+  dubrovnik: 'mediterranean',
+  split: 'mediterranean',
+  kotor: 'mediterranean',
+  /* 意大利北部与中欧 / 德国 / 斯洛伐克 / 巴尔干内陆 */
+  venice: 'centralEurope',
+  milan: 'centralEurope',
+  bologna: 'centralEurope',
+  verona: 'centralEurope',
+  graz: 'centralEurope',
+  frankfurt: 'centralEurope',
+  stuttgart: 'centralEurope',
+  rothenburg: 'centralEurope',
+  brno: 'centralEurope',
+  karlovyvary: 'centralEurope',
+  bratislava: 'centralEurope',
+  kosice: 'centralEurope',
+  zagreb: 'centralEurope',
+  ljubljana: 'centralEurope',
+  belgrade: 'centralEurope',
+  novisad: 'centralEurope',
+  sarajevo: 'centralEurope',
+  sofia: 'centralEurope',
+  bucharest: 'centralEurope',
+  /* 阿尔卑斯山地 */
+  innsbruck: 'alpine',
+  bled: 'alpine',
+  /* 北欧与北大西洋 */
+  reykjavik: 'northEurope',
+  /* 亚洲与南半球 */
+  chiangmai: 'tropical',
+  busan: 'eastAsia',
+  melbourne: 'southTemperate',
 };
 
 /*

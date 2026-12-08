@@ -786,3 +786,21 @@ export function pledgeWaitDays(
   return Math.max(0, Math.floor(waitedMs / 86_400_000));
 }
 
+const DAILY_ERRAND_PLACE_RE = /超市|菜场|菜市场|农贸市场|生鲜店|生鲜超市|便利店|商场|购物中心|商圈|百货|药店|医院|诊所|快递|驿站|银行|理发|发廊|洗车|加油站|楼下|附近|家门口|小区里|食堂|餐厅|饭馆|小吃店|奶茶|咖啡店|咖啡馆|早餐店|面馆|夜市|大排档/;
+const DAILY_FOOD_PLACE_RE = /食堂|餐厅|饭馆|小吃店|奶茶|咖啡店|咖啡馆|早餐店|面馆|夜市|大排档/;
+
+/**
+ * 在城市匹配与景点匹配都落空之后调用：
+ * 识别「超市 / 菜场 / 便利店 / 商场 / 附近 / 食堂 / 咖啡」等日常去处，
+ * 避免继续把旅游城市表或 8 个景点名单甩给她，改为指路 `journey_set_slot` / `journey_eat` / `journey_taste`。
+ */
+export function dailyErrandHint(rawPlace: string): string | null {
+  const s = String(rawPlace ?? '').trim();
+  if (!s || !DAILY_ERRAND_PLACE_RE.test(s)) return null;
+  const actText = /^[去到回逛进买吃喝]/.test(s) ? s : `去${s}`;
+  const foodTip = DAILY_FOOD_PLACE_RE.test(s)
+    ? '；如果已经点好/吃上了想记一笔吃的，直接用 `journey_eat` 或 `journey_taste`'
+    : '；要是顺便买了喝吃了东西，也可以用 `journey_eat` 或 `journey_taste` 记下口味';
+  return `「${s}」属于日常去处，不需要换城市、也不用硬挑景区景点。要登记进今天的安排，直接调用 \`journey_set_slot\`，把 \`time\` 填成比当前当地时刻晚一点的钟点（例如 \`"16:00"\` 或 \`"19:30"\`）、\`what="${actText}"\` 写进日程就行${foodTip}。`;
+}
+

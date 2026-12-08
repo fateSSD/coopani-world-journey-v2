@@ -672,6 +672,20 @@ export interface TripState {
   announceModeId: string | null;
   /** 本次预告/预约动身时用户点名的具体细分交通词（如房车/高铁/游轮，可选）。 */
   announceModeWord: string | null;
+  /** 预告「明天动身回家」标记；与 announceDepartOn 配套，次日调用 goHome('done') 而非 moveOn。 */
+  announceReturn?: boolean;
+  /** 等你模式下当日夜间重摇/撤回的持久化防抖键（`dateKey|waitDays`），避免重启或 60 秒后反悔重判。 */
+  eveningStayCheckedKey?: string | null;
+  /** 最近 1–2 天的日摘要归档（供跨天后在 nowSummary 里补写前日日记用）。 */
+  dayDigests?: readonly DayDigest[];
+  /** 最近一次当天排程的紧凑快照，用于跨天冷重启 `rebuildPlan` 覆盖内存前补救归档前日摘要。 */
+  lastDayDigest?: DayDigest | null;
+  /** 按当地日期键累计的真实在线陪伴毫秒数（不计入关机离线时段）。 */
+  onlineDayMs?: Readonly<Record<string, number>>;
+  /** 当前所在城市已走完的核心地标排程天数（进新城 / 回家清零）。 */
+  spotDaysConsumed?: number;
+  /** 当天已按核心地标排程的当地 dateKey，跨天或次日重排时兑现进 spotDaysConsumed。 */
+  coreSpotDayKey?: string | null;
   /**
    * 已经**提醒过她**的邀约 id（每条只提醒一次，最多留 50 条）。
    *
@@ -686,6 +700,16 @@ export interface TripState {
    * 不能「有新的就推」。这个字段就是那个计数器。
    */
   inviteNotice: { day: string; n: number } | null;
+}
+
+export interface DayDigest {
+  readonly dateKey: string;
+  readonly cityId: string;
+  readonly cityName: string;
+  readonly spots: readonly string[];
+  readonly meals: readonly string[];
+  readonly mate?: string | null;
+  readonly archivedAt: string;
 }
 
 export function initialState(homeId: string): TripState {
@@ -737,6 +761,13 @@ export function initialState(homeId: string): TripState {
     announceCityId: null,
     announceModeId: null,
     announceModeWord: null,
+    announceReturn: false,
+    eveningStayCheckedKey: null,
+    dayDigests: [],
+    lastDayDigest: null,
+    onlineDayMs: {},
+    spotDaysConsumed: 0,
+    coreSpotDayKey: null,
     car: null,
     inviteSeen: [],
     inviteNotice: null,
@@ -1094,6 +1125,74 @@ export class StateStore {
       announceCityId: typeof r.announceCityId === 'string' ? r.announceCityId : null,
       announceModeId: typeof r.announceModeId === 'string' && r.announceModeId && modeById(r.announceModeId as ModeId) ? r.announceModeId : null,
       announceModeWord: typeof r.announceModeWord === 'string' && r.announceModeWord ? r.announceModeWord : null,
+      announceReturn: r.announceReturn === true,
+      eveningStayCheckedKey: typeof r.eveningStayCheckedKey === 'string' && r.eveningStayCheckedKey
+        ? r.eveningStayCheckedKey
+        : null,
+      dayDigests: Array.isArray(r.dayDigests)
+        ? (r.dayDigests as unknown[])
+          .flatMap((x): DayDigest[] => {
+            if (!x || typeof x !== 'object') return [];
+            const o = x as Record<string, unknown>;
+            if (typeof o.dateKey !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(o.dateKey)) return [];
+            if (typeof o.cityId !== 'string' || !o.cityId) return [];
+            const spots = Array.isArray(o.spots)
+              ? o.spots.filter((s): s is string => typeof s === 'string' && !!s.trim()).slice(0, 4)
+              : [];
+            const meals = Array.isArray(o.meals)
+              ? o.meals.filter((m): m is string => typeof m === 'string' && !!m.trim()).slice(0, 3)
+              : [];
+            return [{
+              dateKey: o.dateKey,
+              cityId: o.cityId,
+              cityName: typeof o.cityName === 'string' && o.cityName ? o.cityName : (cityById(o.cityId)?.name ?? o.cityId),
+              spots,
+              meals,
+              ...(typeof o.mate === 'string' && o.mate ? { mate: o.mate.slice(0, 40) } : {}),
+              archivedAt: typeof o.archivedAt === 'string' ? o.archivedAt : '',
+            }];
+          })
+          .slice(-2)
+        : [],
+      lastDayDigest: (() => {
+        const x = r.lastDayDigest;
+        if (!x || typeof x !== 'object') return null;
+        const o = x as Record<string, unknown>;
+        if (typeof o.dateKey !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(o.dateKey)) return null;
+        if (typeof o.cityId !== 'string' || !o.cityId) return null;
+        const spots = Array.isArray(o.spots)
+          ? o.spots.filter((s): s is string => typeof s === 'string' && !!s.trim()).slice(0, 4)
+          : [];
+        const meals = Array.isArray(o.meals)
+          ? o.meals.filter((m): m is string => typeof m === 'string' && !!m.trim()).slice(0, 3)
+          : [];
+        return {
+          dateKey: o.dateKey,
+          cityId: o.cityId,
+          cityName: typeof o.cityName === 'string' && o.cityName ? o.cityName : (cityById(o.cityId)?.name ?? o.cityId),
+          spots,
+          meals,
+          ...(typeof o.mate === 'string' && o.mate ? { mate: o.mate.slice(0, 40) } : {}),
+          archivedAt: typeof o.archivedAt === 'string' ? o.archivedAt : '',
+        };
+      })(),
+      onlineDayMs: (() => {
+        const m = r.onlineDayMs;
+        if (!m || typeof m !== 'object' || Array.isArray(m)) return {};
+        const out: Record<string, number> = {};
+        for (const [k, v] of Object.entries(m as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b)).slice(-400)) {
+          if (/^\d{4}-\d{2}-\d{2}$/.test(k) && typeof v === 'number' && Number.isFinite(v) && v > 0) {
+            out[k] = Math.min(86_400_000, Math.round(v));
+          }
+        }
+        return out;
+      })(),
+      spotDaysConsumed: Number.isFinite(Number(r.spotDaysConsumed)) && Number(r.spotDaysConsumed) >= 0
+        ? Math.min(999, Math.floor(Number(r.spotDaysConsumed)))
+        : 0,
+      coreSpotDayKey: typeof r.coreSpotDayKey === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(r.coreSpotDayKey)
+        ? r.coreSpotDayKey
+        : null,
       // 老状态里没有这一格：当她手上没车。
       car: (() => {
         const v = r.car;

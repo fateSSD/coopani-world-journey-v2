@@ -41,6 +41,7 @@ interface HotelFact {
   readonly flags: readonly string[];
   readonly amen: readonly string[];
   readonly around: readonly { readonly n: string; readonly km: number }[];
+  readonly tier?: 'luxury' | 'view' | 'budget' | 'dingy';
 }
 
 interface CityFacts {
@@ -154,7 +155,7 @@ export function factsFor(cityId: string): HotelPoi[] {
       /* 有价就是真价（TourMind 的 `min_price`）。0 表示没查到，不能当「免费」。 */
       cost: h.price > 0 ? h.price : null,
       rating: '',
-      tier: tierOf(h.price) ?? tierOfStar(h.star),
+      tier: h.tier ?? tierOf(h.price) ?? tierOfStar(h.star),
       star: h.star,
       /*
        * **这里的 `amen` 是英文 key（`pool` / `onsen` / `restaurant`），不是中文标签。**

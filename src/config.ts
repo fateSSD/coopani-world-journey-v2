@@ -402,6 +402,14 @@ export interface JourneyConfigSection extends WorldSection {
   promptMaxSnapshots: number;
   /** 允许模型通过工具直接修改生图提示词与多模型方案（默认关闭以省 Token，面板编辑器始终可用）。 */
   allowModelEditPrompts: boolean;
+  /** 离线错过当天白天景点时，开机自动补拍一张留影（按当时计划时段出图；方案 A 无后台认知时改为事件附带拍照提示）。 */
+  offlineBackfillPhoto: boolean;
+  /** 等你模式（陪玩留存）：按真实在线陪过的有效天数计算一城停留与出门周数上限，并在达标后先预告次日离开。 */
+  waitMode: boolean;
+  /** 等你模式下，单个自然日累计在线满多少分钟才记为「陪过 1 个有效日」。 */
+  waitDayMinMinutes: number;
+  /** 工作日（周一至周五）白天排程模式：normal 正常排地标 / casual 闲逛不占核心景点名额 / meals_only 仅三餐与夜宿。 */
+  weekdaySpotMode: 'normal' | 'casual' | 'meals_only';
 }
 
 export const JOURNEY_DEFAULTS = (): JourneyConfigSection => ({
@@ -493,6 +501,10 @@ export const JOURNEY_DEFAULTS = (): JourneyConfigSection => ({
   promptAutoSwitch: true,
   promptMaxSnapshots: 30,
   allowModelEditPrompts: false,
+  offlineBackfillPhoto: true,
+  waitMode: false,
+  waitDayMinMinutes: 60,
+  weekdaySpotMode: 'normal',
 });
 
 /**
@@ -566,6 +578,31 @@ export function journeyConfigGroups(): ConfigGroup[] {
             minimum: 1,
             maximum: 52,
             'x-suffix': '周',
+          },
+          'worlds.journey.waitMode': {
+            type: 'boolean',
+            title: '等你模式（陪玩留存）',
+            description: '默认关（按世界日历算天数）。打开后改按你实际在线陪过的「有效日」判一城待够没有和出门周数，且待够或打算回家先预告明天、不悄悄直接走。',
+            default: false,
+            'x-hot': true,
+          },
+          'worlds.journey.waitDayMinMinutes': {
+            type: 'integer',
+            title: '有效陪伴日门槛',
+            description: '仅打开「等你模式」后生效：一个自然日累计在线满多少分钟才算陪她过完一天。调小适合晚间短玩，调大适合长期陪跑。',
+            minimum: 15,
+            maximum: 240,
+            default: 60,
+            'x-suffix': '分钟',
+            'x-hot': true,
+          },
+          'worlds.journey.weekdaySpotMode': {
+            type: 'string',
+            title: '工作日白天景点策略',
+            description: '默认正常逛地标（normal）。选闲逛占位（casual）工作日改逛日常街区、不耗核心景点且保留补记和照片；选仅三餐（meals_only）工作日不排白天景点。',
+            enum: ['normal', 'casual', 'meals_only'],
+            default: 'normal',
+            'x-hot': true,
           },
         },
       },
@@ -744,6 +781,13 @@ export function journeyConfigGroups(): ConfigGroup[] {
               + '内核主导（auto）：宿主支持后台认知时由内核直接写词出图；暂不支持时只在到达景点或长途中段提醒主对话，由她亲自决定是否调 journey_photo（挂机不聊天时可能不出图）。',
             enum: ['template', 'auto'],
             default: 'template',
+          },
+          'worlds.journey.offlineBackfillPhoto': {
+            type: 'boolean',
+            title: '开机补拍错过景点照片',
+            description: '打开（默认）时，离线错过当天白天景点会在上线补记时顺手补拍一张白天留影（方案 A 改为附带留影机会）；关掉则只补文字不补图。',
+            default: true,
+            'x-hot': true,
           },
           'worlds.journey.promptAutoSwitch': {
             type: 'boolean',

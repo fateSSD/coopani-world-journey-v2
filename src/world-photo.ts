@@ -2647,8 +2647,24 @@ export const photoMethods: Record<string, any> = {
     const scene = this.photoSceneNow();
     if (!scene.ok) return { text: `拍不了：${scene.reason}。让他过一会儿再问。` };
 
+    const pendingBackfill = this.pendingBackfillPhoto;
+    const useBackfill = Boolean(
+      pendingBackfill
+      && !scene.onRoad
+      && view === 'ground'
+      && subject === 'ground'
+      && pendingBackfill.cityId === scene.city.id
+      && pendingBackfill.dateKey === scene.dateKey
+      && !this.photos.has(scene.dateKey, scene.city.id)
+      && !focus.trim()
+      && !describe.trim()
+      && (scene.hour >= 20 || scene.hour < 7 || Boolean(prompt.trim()) || Boolean(title.trim())),
+    );
+    const shootHour = useBackfill && pendingBackfill ? pendingBackfill.hour : scene.hour;
+    const shootSpot = useBackfill && pendingBackfill && pendingBackfill.spot ? pendingBackfill.spot : scene.spot;
+
     const res = await this.maybePhoto(
-      scene.city, scene.hour, scene.dateKey, scene.spot,
+      scene.city, shootHour, scene.dateKey, shootSpot,
       this.weatherForCity(scene.city.id, scene.dateKey),
       true,
       scene.onRoad,
@@ -2665,7 +2681,8 @@ export const photoMethods: Record<string, any> = {
     );
 
     if (res.ok) {
-      const hour = Math.floor(scene.hour);
+      if (useBackfill) this.pendingBackfillPhoto = null;
+      const hour = Math.floor(shootHour);
       const seesImage = Boolean(this.host?.modelFacts?.accepts?.('image/png'));
       const noHallucinate = seesImage
         ? '别描述画面里没看清的细节（你只能按真正看到的画面说）'

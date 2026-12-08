@@ -171,6 +171,8 @@ export interface UiSnapshot {
   readonly timeline: readonly UiTimelineItem[];
   readonly trip: {
     readonly days: number;
+    readonly stayDays?: number;
+    readonly waitMode?: boolean;
     readonly visited: number;
     readonly spent: number;
     readonly budget: number;
@@ -378,6 +380,7 @@ export interface UiSnapshot {
     readonly on: string;
     readonly city: string;
     readonly mode: string | null;
+    readonly isReturn?: boolean;
   } | null;
 }
 

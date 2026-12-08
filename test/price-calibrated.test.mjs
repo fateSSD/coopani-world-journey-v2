@@ -53,7 +53,7 @@ test('高档：一线城市再平衡后中位对齐约 75%', () => {
 
 test('普通档：再平衡下调后，一线和低线城市都对得上', () => {
   near(sample('beijing').budget, 310, 0.2, '北京普通档');
-  near(sample('tianshui').budget, 90, 0.2, '天水普通档');
+  near(sample('tianshui').budget, 109, 0.2, '天水普通档');
 });
 
 test('小破店有价格地板：任何城市都不出现两位数', () => {

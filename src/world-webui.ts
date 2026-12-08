@@ -1403,9 +1403,12 @@ export const webUiMethods: Record<string, any> = {
         : null,
       timeline: this.uiTimeline(moment.decimal, mode),
       trip: {
-        days: this.st.tripStartedAt
-          ? Math.max(1, Math.round((now.getTime() - Date.parse(this.st.tripStartedAt)) / 86_400_000))
-          : 0,
+        days: this.cfg.waitMode && this.st.tripStartedAt
+          ? this.effectiveTripDays(now)
+          : (this.st.tripStartedAt
+            ? Math.max(1, Math.round((now.getTime() - Date.parse(this.st.tripStartedAt)) / 86_400_000))
+            : 0),
+        ...(this.cfg.waitMode ? { waitMode: true, stayDays: this.effectiveStayDays(now) } : {}),
         visited: this.st.everVisited.length,
         spent: this.st.spent,
         budget: this.cfg.budget,
@@ -1607,11 +1610,12 @@ export const webUiMethods: Record<string, any> = {
       latestVersion: this.versionCheck.state().latest,
       versionOutdated: this.versionCheck.state().outdated,
       feedbackEmail: this.cfg.feedbackEmail.trim(),
-      announce: (this.st.phase === 'staying' && this.st.announceDepartOn && this.st.announceCityId)
+      announce: (this.st.phase === 'staying' && this.st.announceDepartOn && (this.st.announceCityId || this.st.announceReturn))
         ? {
           on: this.st.announceDepartOn,
-          city: this.cityName(this.st.announceCityId),
+          city: this.st.announceReturn ? home.name : this.cityName(this.st.announceCityId!),
           mode: this.st.announceModeId ? (modeById(this.st.announceModeId)?.name ?? this.st.announceModeId) : null,
+          ...(this.st.announceReturn ? { isReturn: true } : {}),
         }
         : null,
     };

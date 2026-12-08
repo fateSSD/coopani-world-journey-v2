@@ -180,6 +180,8 @@ export const purseMethods: Record<string, any> = {
       announceCityId: null,
       announceModeId: null,
       announceModeWord: null,
+      announceReturn: false,
+      returnReason: null,
     };
     this.persist();
     await this.push(
@@ -1601,6 +1603,7 @@ export const purseMethods: Record<string, any> = {
          * 时区按**目的地**算：晚上落脚的、写日记的那一天，是到了那儿之后的一天。
          */
         this.diaryLine(now, to ?? here),
+        this.yesterdayDigestLine(to ?? here, now),
         this.currentNowPhotoTag(),
       ].filter(Boolean).join('\n') + `\n${NOW_TAIL}`;
     }
@@ -1650,6 +1653,7 @@ export const purseMethods: Record<string, any> = {
          * 这一趟的一部分。
          */
         this.diaryLine(now, here),
+        this.yesterdayDigestLine(here, now),
         this.currentNowPhotoTag(),
       ].filter(Boolean).join('\n') + `\n${NOW_TAIL}`;
     }
@@ -1726,6 +1730,10 @@ export const purseMethods: Record<string, any> = {
        * 中午看到「今天还没写」就动笔，那篇会写成半天的流水。
        */
       this.diaryLine(now, here),
+      this.yesterdayDigestLine(here, now),
+      this.cfg.waitMode
+        ? `等你模式开着：${here.name}已过 ${this.stayDaysSoFar(now)} 晚，陪着逛过 ${this.effectiveStayDays(now)} 个有效日（单日累计满 ${Math.max(15, Math.min(240, Math.round(Number(this.cfg.waitDayMinMinutes) || 60)))} 分钟记 1 天）。`
+        : '',
       /*
        * 天气：**停留/路上用作息表那一份，在家用家里那一份**（2026-11-17）。
        *
@@ -1835,11 +1843,20 @@ export const purseMethods: Record<string, any> = {
        * 那件事在第三天就只剩一句被截断的上下文。
        */
       typeof this.withUserLine === 'function' ? this.withUserLine() : '',
-      this.st.phase === 'staying' && this.st.announceDepartOn && this.st.announceCityId
+      this.st.phase === 'staying' && this.st.announceDepartOn && (this.st.announceCityId || this.st.announceReturn)
         ? (() => {
-          const nextName = this.cityName(this.st.announceCityId);
+          const nextName = this.st.announceReturn
+            ? this.resolveHome().city.name
+            : this.cityName(this.st.announceCityId!);
           const nextMode = this.st.announceModeId ? modeById(this.st.announceModeId as ModeId)?.name : null;
           const isSameDay = this.st.announceDepartOn === localMoment(now, here.tz).dateKey;
+          if (this.st.announceReturn) {
+            const atLimit = this.st.returnReason === 'limit';
+            const altTip = atLimit ? '' : '，或用 journey_go_to 改去别处';
+            return isSameDay
+              ? `已定好明天动身回家：明天 08:00 后从${here.name}回${nextName}，今天还没出发；想多留几天可用 journey_stay 留下${altTip}。`
+              : `已定好今天动身回家：今天 08:00 后从${here.name}回${nextName}；想留下可用 journey_stay 撤回。`;
+          }
           return isSameDay
             ? `已定好明天动身：去${nextName}${nextMode ? `（${nextMode}）` : ''}，今天还没出发；要改去别处可再定（journey_go_to when="tomorrow"），不想走可用 journey_stay 留下。`
             : `已定好今天动身：今天 08:00 后从${here.name}出发去${nextName}${nextMode ? `（${nextMode}）` : ''}；要改去别处可再定，不想走可用 journey_stay 留下。`;
@@ -1944,6 +1961,42 @@ export const purseMethods: Record<string, any> = {
     } catch {
       return false;
     }
+  },
+
+  /**
+   * 仅当开启日记且存在尚未补写的前日日程摘要时注入一行客观素材；
+   * 写完该日日记后 `!this.diary.read(d.dateKey)` 自动转假，立即退出上下文。
+   */
+  yesterdayDigestLine(here: City, now: Date): string {
+    if (this.cfg.diaryEnabled === false) return '';
+    if (this.st.phase === 'home' && this.lifeActive()) return '';
+    const list = this.st.dayDigests;
+    if (!list?.length) return '';
+    const todayKey = localMoment(now, here.tz).dateKey;
+    const todayUtc = Date.parse(`${todayKey}T00:00:00Z`);
+    for (let i = list.length - 1; i >= 0; i--) {
+      const d = list[i];
+      if (!d || !d.dateKey || d.dateKey >= todayKey) continue;
+      const dUtc = Date.parse(`${d.dateKey}T00:00:00Z`);
+      const daysAgo = Number.isFinite(todayUtc) && Number.isFinite(dUtc)
+        ? Math.round((todayUtc - dUtc) / 86_400_000)
+        : 99;
+      if (daysAgo < 1 || daysAgo > 3) continue;
+      if (this.diary.read(d.dateKey)) continue;
+      const parts: string[] = [];
+      if (d.spots.length) parts.push(`逛过 ${d.spots.join('、')}`);
+      if (d.meals.length) {
+        const cleanMeals = d.meals
+          .map((m) => m.replace(/^(早饭|午饭|晚饭|夜宵|加餐)[，,：:\s]+/, '').trim())
+          .filter(Boolean);
+        if (cleanMeals.length) parts.push(`吃了 ${cleanMeals.join('、')}`);
+      }
+      if (d.mate) parts.push(`跟${d.mate}一块待着`);
+      if (!parts.length) continue;
+      const dayLabel = daysAgo === 1 ? '前一天' : `${daysAgo} 天前`;
+      return `${dayLabel}（${d.dateKey}）在${d.cityName}${parts.join('，')}（那天的日记还没补写，要补记的话直接传 \`dateKey="${d.dateKey}"\`）。`;
+    }
+    return '';
   },
 
   diaryLine(now: Date, here: City): string {

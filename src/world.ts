@@ -123,7 +123,7 @@ import {
   slotClock, slotBrief, coverLine, whoOf, namesIn, impressionAsk, festivalCities,
   photoProtocolOf, shouldCropWatermark, gist, homeReasonText, weatherLine,
   partWord, seededRandom, modeIdOf, roadText, matchSpot, todayPilgrimLines,
-  pilgrimNote, beatText, lifeBusyUntilFromView,
+  pilgrimNote, beatText, lifeBusyUntilFromView, dailyErrandHint,
 } from './helpers.ts';
 export * from './helpers.ts';
 
@@ -365,6 +365,27 @@ export class JourneyWorld implements World {
    * 是因为 `advanceBeats` 从 `stayTick` 里调，那条链上的签名已经很深了。
    */
   private awayMs = 0;
+
+  /**
+   * 同一轮巡检里交给 `advanceBeats` 判定「是否走合并式离线补记」的真实离线毫秒。
+   * 单日 >= 90 分钟或跨天过 9 点开机时会触发，用完当即清零，绝不泄漏到下一拍。
+   */
+  private awayReviewMs = 0;
+
+  /**
+   * 跨天开机且当地已过 09:00 时，先由 `stayTick` 重建当日表并推完 `journey.day`，
+   * 再把当天的 dateKey 传给随后的 `advanceBeats` 做整段补记，避免被当成「刚过零点」。
+   */
+  private pendingReviewDateKey: string | null = null;
+
+  /** 上一次累加 `onlineDayMs` 时的真实毫秒，用于剥离 `SEEN_SAVE_MS` 节流避免重复计入在线分钟。 */
+  private lastOnlineCountMs = 0;
+
+  /** 离线跨段补记附带「此刻留影实况」时记下的白天待补拍坐标，供晚间用户随后呼 `journey_photo` 对齐白昼景区。 */
+  private pendingBackfillPhoto: { cityId: string; dateKey: string; hour: number; spot: string } | null = null;
+
+  /** 上次观测到的 `weekdaySpotMode` 配置值，用于热切换时刷新当日排程。 */
+  private lastWeekdaySpotMode: 'normal' | 'casual' | 'meals_only' | null = null;
 
   /**
    * 这一拍之所以「今天不判发车」，是因为**离线期间跨过了当地的决定点**（2026-11-15）。
@@ -875,6 +896,25 @@ export class JourneyWorld implements World {
     const here = this.cityOrNull(this.st.hereId);
     const todayKey = here ? localMoment(real, here.tz).dateKey : null;
     const st = this.st;
+    const refTz = (here ?? this.resolveHome().city).tz;
+    const beforeDayKey = localMoment(new Date(real.getTime() + driftMs), refTz).dateKey;
+    const afterDayKey = localMoment(real, refTz).dateKey;
+    const dayShift = Math.round((Date.parse(`${afterDayKey}T00:00:00Z`) - Date.parse(`${beforeDayKey}T00:00:00Z`)) / 86_400_000);
+    const shiftedOnlineDayMs = (() => {
+      const src = st.onlineDayMs ?? {};
+      if (!dayShift || !Object.keys(src).length) return src;
+      const out: Record<string, number> = {};
+      for (const [k, v] of Object.entries(src)) {
+        const nk = /^\d{4}-\d{2}-\d{2}$/.test(k) ? shiftDateKey(k, dayShift) : k;
+        out[nk] = Math.min(86_400_000, (out[nk] ?? 0) + Number(v || 0));
+      }
+      return out;
+    })();
+    const shiftedCoreSpotKey = st.coreSpotDayKey && dayShift
+      ? (/^\d{4}-\d{2}-\d{2}$/.test(st.coreSpotDayKey) ? shiftDateKey(st.coreSpotDayKey, dayShift) : null)
+      : st.coreSpotDayKey;
+    this.lastOnlineCountMs = real.getTime();
+    this.pendingBackfillPhoto = null;
     this.st = {
       ...st,
       clock: { realEpoch: real.toISOString(), worldEpoch: real.toISOString(), speed },
@@ -897,6 +937,8 @@ export class JourneyWorld implements World {
             ...(st.pledge.meetCityId ? { meetArrivedAt: move(st.pledge.meetArrivedAt ?? null) } : {}),
           }
         : null,
+      onlineDayMs: shiftedOnlineDayMs,
+      coreSpotDayKey: shiftedCoreSpotKey ?? null,
       stayDateKey: st.stayDateKey === null ? null : (todayKey ?? st.stayDateKey),
       decidedOn: st.decidedOn === null ? null : (todayKey ?? st.decidedOn),
       lastBeatKey: null,   // 日期变了，去重键要跟着作废
@@ -960,6 +1002,7 @@ export class JourneyWorld implements World {
     this.lastWithUser = Boolean(this.cfg.withUser);
     this.lastPayFromLife = Boolean(this.cfg.moneyEnabled && this.cfg.payFromLife !== false);
     this.lastSyncedPayFromLife = Boolean(this.cfg.payFromLife);
+    this.lastWeekdaySpotMode = (this.cfg.weekdaySpotMode ?? 'normal');
 
     /*
      * **读完状态再认一次家**（2026-11-24）。
@@ -1086,7 +1129,16 @@ export class JourneyWorld implements World {
      */
     this.lastHubUrl = normHubBaseUrl(this.cfg.hubUrl);
     try {
-      if (this.st.phase === 'staying') await this.rebuildPlan(this.worldNow());
+      if (this.st.phase === 'staying') {
+        const bootNow = this.worldNow();
+        const bootCity = this.cityOrNull(this.st.hereId);
+        const bootKey = bootCity ? localMoment(bootNow, bootCity.tz).dateKey : null;
+        if (bootCity && bootKey && this.st.stayDateKey && this.st.stayDateKey !== bootKey && this.st.lastDayDigest?.dateKey === this.st.stayDateKey) {
+          this.archiveDayDigest(null, bootCity, bootNow, this.st.lastDayDigest);
+          this.persist();
+        }
+        await this.rebuildPlan(bootNow);
+      }
     } finally {
       await this.reportHere();
     }
@@ -1142,6 +1194,8 @@ export class JourneyWorld implements World {
     this.heartTimer = null;
     this.reportRetryTimer = null;
     this.versionTimer = null;
+    this.lastOnlineCountMs = 0;
+    this.pendingBackfillPhoto = null;
     this.unsubHubAuthFailure?.();
     this.unsubHubAuthFailure = null;
     this.host = null;
@@ -1398,12 +1452,21 @@ export class JourneyWorld implements World {
       const realNowMs = this.realNow().getTime();
       const seenAt = this.st.lastSeenAt ? Date.parse(this.st.lastSeenAt) : Number.NaN;
       this.awayMs = Number.isFinite(seenAt) ? Math.max(0, realNowMs - seenAt) : 0;
+      this.awayReviewMs = this.st.phase === 'staying' && this.awayMs >= 90 * 60_000 ? this.awayMs : 0;
       const worldAwayMs = this.awayMs * prevSpeed;
       // 每拍重算，别让上一拍的结论漏到这一拍（见 `awayCrossedDecide` 的声明）。
       this.awayCrossedDecide = false;
       this.awayCrossedMs = 0;
+      this.accumulateOnlineMs(this.worldNow(), realNowMs);
       this.markSeen(realNowMs);
       const now = this.worldNow();
+      if (this.pendingReviewDateKey) {
+        const curCity = this.cityOrNull(this.st.hereId);
+        const curKey = curCity ? localMoment(now, curCity.tz).dateKey : '';
+        if (this.st.phase !== 'staying' || !curKey || this.pendingReviewDateKey !== curKey) {
+          this.pendingReviewDateKey = null;
+        }
+      }
       /*
        * 车费结算放在**三个 phase 分支之前**。
        *
@@ -1449,6 +1512,15 @@ export class JourneyWorld implements World {
         if (!payNow) {
           const n = this.purgePendingSpendTickets();
           if (n > 0) this.log?.info(`已关闭扣她钱包，清理掉 ${n} 张尚未结算的旅途扣款条子。`);
+        }
+      }
+      const wfModeNow = this.cfg.weekdaySpotMode ?? 'normal';
+      if (this.lastWeekdaySpotMode === null) {
+        this.lastWeekdaySpotMode = wfModeNow;
+      } else if (wfModeNow !== this.lastWeekdaySpotMode) {
+        this.lastWeekdaySpotMode = wfModeNow;
+        if (this.st.phase === 'staying') {
+          await this.rebuildPlan(now);
         }
       }
       const hubNow = normHubBaseUrl(this.cfg.hubUrl);
@@ -1537,17 +1609,21 @@ export class JourneyWorld implements World {
        * `lastSeenAt` 不用在这儿动：上面 `markSeen()` 已经把它推到当前时刻了。
        */
       if (this.awayMs >= 6 * 3_600_000) {
-        const note = this.awayNote();
-        if (note) {
-          const hours = Math.round(this.awayMs / 3_600_000);
-          this.log?.info(`他离开了 ${hours} 小时，说一句这段时间的事。`);
-          await this.push('journey.beat', `away-${hours}-${now.toISOString().slice(0, 13)}`, note, 'flush');
+        if (this.willEmitStayReview(now)) {
+          this.awayMs = 0;
+        } else {
+          const note = this.awayNote();
+          if (note) {
+            const hours = Math.round(this.awayMs / 3_600_000);
+            this.log?.info(`他离开了 ${hours} 小时，说一句这段时间的事。`);
+            await this.push('journey.beat', `away-${hours}-${now.toISOString().slice(0, 13)}`, note, 'flush');
+          }
+          /*
+           * 一段离开只说一次。`lastSeenAt` 在上面已经推到当前时刻了，
+           * 这里只清内存值 —— 否则同一轮里后面再读一次 `awayMs` 还会当成离线。
+           */
+          this.awayMs = 0;
         }
-        /*
-         * 一段离开只说一次。`lastSeenAt` 在上面已经推到当前时刻了，
-         * 这里只清内存值 —— 否则同一轮里后面再读一次 `awayMs` 还会当成离线。
-         */
-        this.awayMs = 0;
       }
       /*
        * 这里原来还有一段「`lastTickAt` 为空时补一个」——2026-11-13 删掉了。
@@ -1923,7 +1999,15 @@ export class JourneyWorld implements World {
       announceCityId: null,
       announceModeId: null,
       announceModeWord: null,
+      announceReturn: false,
+      spotDaysConsumed: 0,
+      coreSpotDayKey: null,
+      dayDigests: [],
     };
+    this.awayReviewMs = 0;
+    this.pendingReviewDateKey = null;
+    this.pendingBackfillPhoto = null;
+    this.st = { ...this.st, eveningStayCheckedKey: null };
     this.plan = null;
     this.persist();
 
@@ -2491,6 +2575,14 @@ export class JourneyWorld implements World {
       stayStartedAt: arrivedAt.toISOString(),
       stayDateKey: arriveMoment.dateKey,
       lastBeatKey: null,
+      spotDaysConsumed: 0,
+      coreSpotDayKey: null,
+      announceDepartOn: null,
+      announceCityId: null,
+      announceModeId: null,
+      announceModeWord: null,
+      announceReturn: false,
+      eveningStayCheckedKey: null,
       // 方向在**到站时**结算，不是出发时 —— 出发时 to 已经定了，但这一段的走向
       // 要等走完才算「上一段」。下一段选点就是靠这两个值决定往哪边继续。
       heading: fromCity ? bearingDeg(fromCity, to) : this.st.heading,
@@ -2507,6 +2599,9 @@ export class JourneyWorld implements World {
           ? { ...atMeet, meetArrivedAt: atMeet.meetArrivedAt ?? arrivedAt.toISOString() }
           : null,
     };
+    this.awayReviewMs = 0;
+    this.pendingReviewDateKey = null;
+    this.pendingBackfillPhoto = null;
     /*
      * 到站这一笔（2026-11-08）：到见面城不算，**真的一起走到了才算**。
      * 熟络度只在这一刻涨 —— 「约好了但没见成」不该算关系。
@@ -2706,6 +2801,11 @@ export class JourneyWorld implements World {
       // 钱紧的时候**换一家**。原来 `rebuildPlan` 里是 `this.plan?.lodging ?? roll()`，
       // 只要 plan 还在就永远复用第一天的房型 —— 结果预算早超了还在住「这几天最贵的一间」。
       // 正常情况不换（一个地方住几天本来就该是同一家），只有紧了才重新掷。
+      if (this.plan && this.plan.dateKey === this.st.stayDateKey) {
+        this.archiveDayDigest(this.plan, here, now);
+      } else if (this.st.stayDateKey && this.st.lastDayDigest?.dateKey === this.st.stayDateKey) {
+        this.archiveDayDigest(null, here, now, this.st.lastDayDigest);
+      }
       if (this.isTight()) this.plan = null;
       /*
        * 租的车走一天（2026-11-06）。
@@ -2752,6 +2852,7 @@ export class JourneyWorld implements World {
         ...this.st,
         stayDateKey: moment.dateKey,
         lastBeatKey: null,
+        eveningStayCheckedKey: null,
         decidedOn: lockToday ? moment.dateKey : null,
       };
       if (lockToday) {
@@ -2810,6 +2911,10 @@ export class JourneyWorld implements World {
           : '这一带今天没有正常的日出日落。'),
         'flush',
       );
+      if (this.awayReviewMs >= 90 * 60_000 && moment.decimal >= 9) {
+        this.pendingReviewDateKey = moment.dateKey;
+        await this.advanceBeats(now, here, moment.decimal, moment.dateKey);
+      }
       return;
     }
 
@@ -2830,12 +2935,15 @@ export class JourneyWorld implements World {
 
       this.st = { ...this.st, decidedOn: moment.dateKey };
       this.persist();
-      const startedDaysAgo = this.st.tripStartedAt
-        ? (now.getTime() - Date.parse(this.st.tripStartedAt)) / 86_400_000
-        : 0;
+      const startedDaysAgo = this.cfg.waitMode
+        ? this.effectiveTripDays(now)
+        : this.st.tripStartedAt
+          ? (now.getTime() - Date.parse(this.st.tripStartedAt)) / 86_400_000
+          : 0;
       // 按周算：一周七天，和设置项的单位对上（2026-11-04 由「月」改成「周」）。
-      const overWeeks = startedDaysAgo / 7 >= this.cfg.maxTripWeeks;
-      const stayDays = this.stayDaysSoFar(now);
+      const overWeeks = this.cfg.maxTripWeeks > 0 && startedDaysAgo / 7 >= this.cfg.maxTripWeeks;
+      const stayDays = this.cfg.waitMode ? this.effectiveStayDays(now) : this.stayDaysSoFar(now);
+      const nightsHere = this.stayDaysSoFar(now);
 
       /*
        * 打工期间：今天不走。到点了才收工。
@@ -2850,6 +2958,7 @@ export class JourneyWorld implements World {
        * 现在回程也会停一天打工，挣到路费再走。工钱还没结的时候谁都别放她走。
        */
       if (this.st.work) {
+        await this.flushPendingStayReview(now, here, moment.decimal, moment.dateKey, lifeSch);
         if (now.getTime() >= Date.parse(this.st.work.until)) await this.endWork(now, here);
         return;
       }
@@ -2862,7 +2971,8 @@ export class JourneyWorld implements World {
          * 回程走完 —— 但「当初为什么回」是几天前定的事，得从 `returnReason` 里捞。
          * 走到家这一刻手上已经没有这个信息，不留这一笔就一律算成「待够了」。
          */
-        if (stayDays >= 1) await this.goHome(now, here, this.st.returnReason ?? 'called');
+        await this.flushPendingStayReview(now, here, moment.decimal, moment.dateKey, lifeSch);
+        if (nightsHere >= 1) await this.goHome(now, here, this.st.returnReason ?? 'called');
         return;
       }
 
@@ -2873,6 +2983,7 @@ export class JourneyWorld implements World {
        * 往前挪一座城不是勇敢，是把路走死。真实的背包客会先停下来挣。
        */
       if (this.purseStage() === 'empty') {
+        await this.flushPendingStayReview(now, here, moment.decimal, moment.dateKey, lifeSch);
         /*
          * 这一趟已经打过够多次工了：钱还是不够，那就先回去。
          * 不加这一条的话她永远不回家 —— 模拟里 144 天打了 17 次工。
@@ -2994,30 +3105,44 @@ export class JourneyWorld implements World {
            * 所以这里不走 `moveOn(afterPledge)`（那是「接着玩下一站」），
            * 而是交给 `goHome('limit')` 收尾。
            */
+          await this.flushPendingStayReview(now, here, moment.decimal, moment.dateKey, lifeSch);
           if (overWeeks) {
-            await this.goHome(now, here, 'limit');
+            if (this.cfg.waitMode) await this.announceReturnHome(now, here, 'limit');
+            else await this.goHome(now, here, 'limit');
             return;
           }
           await this.moveOn(now, here, { afterPledge: pledge });
           return;
         }
         // 天数没满：今天不走，等它满。
+        await this.flushPendingStayReview(now, here, moment.decimal, moment.dateKey, lifeSch);
         return;
       }
 
-      /*
-       * 出门到上限了 —— **但排在赴约之后**。
-       *
-       * 2026-11-15 Mr.Q 定的顺序：「在外面接了别人的约，我设的时间到了，
-       * 也该以守约为准，守完这趟再往回赶。」
-       *
-       * 原来这条压在赴约之前，于是她 13:17 在佛山住下、13:18 就被上限掐回家，
-       * 顺手把还在进行中的约定作废 —— 房钱白花，约也没守成。
-       *
-       * 没有约的时候它仍然是硬上限：一触发就回家，和「回家路上」同一个性质。
-       */
+      // 等你模式下前一天已经预告了今天回家：按约定执行返程，不再被后续 overWeeks 二次延迟。
+      if (this.st.announceDepartOn && this.st.announceDepartOn !== moment.dateKey && this.st.announceReturn) {
+        await this.flushPendingStayReview(now, here, moment.decimal, moment.dateKey, lifeSch);
+        const reason = this.st.returnReason ?? 'done';
+        this.st = {
+          ...this.st,
+          announceDepartOn: null,
+          announceCityId: null,
+          announceModeId: null,
+          announceModeWord: null,
+          announceReturn: false,
+        };
+        this.persist();
+        await this.goHome(now, here, reason);
+        return;
+      }
+
       if (overWeeks) {
-        await this.goHome(now, here, 'limit');
+        await this.flushPendingStayReview(now, here, moment.decimal, moment.dateKey, lifeSch);
+        if (this.cfg.waitMode) {
+          if (!this.st.announceDepartOn) await this.announceReturnHome(now, here, 'limit');
+        } else {
+          await this.goHome(now, here, 'limit');
+        }
         return;
       }
 
@@ -3032,6 +3157,21 @@ export class JourneyWorld implements World {
        */
       if (this.st.announceDepartOn) {
         if (this.st.announceDepartOn !== moment.dateKey) {
+          await this.flushPendingStayReview(now, here, moment.decimal, moment.dateKey, lifeSch);
+          if (this.st.announceReturn) {
+            const reason = this.st.returnReason ?? 'done';
+            this.st = {
+              ...this.st,
+              announceDepartOn: null,
+              announceCityId: null,
+              announceModeId: null,
+              announceModeWord: null,
+              announceReturn: false,
+            };
+            this.persist();
+            await this.goHome(now, here, reason);
+            return;
+          }
           const dest = this.st.announceCityId ? this.cityOrNull(this.st.announceCityId) : null;
           const plannedMode = this.st.announceModeId ? modeById(this.st.announceModeId as ModeId) : undefined;
           const plannedWord = this.st.announceModeWord ?? undefined;
@@ -3060,7 +3200,7 @@ export class JourneyWorld implements World {
             const afford = this.affordMode(km, 0.5, here.country !== dest.country, { from: here, to: dest });
             const fallback = pickMode(here, dest, km, Math.random, this.isTight(), this.noFly(), afford, !this.effectiveHasLicense(), this.effectiveLifeEnergy());
             if (!fallback) {
-              this.st = { ...this.st, announceDepartOn: null, announceCityId: null, announceModeId: null, announceModeWord: null };
+              this.st = { ...this.st, announceDepartOn: null, announceCityId: null, announceModeId: null, announceModeWord: null, announceReturn: false };
               this.persist();
               await this.push(
                 'journey.stay',
@@ -3078,7 +3218,7 @@ export class JourneyWorld implements World {
               'debounce',
             );
           }
-          this.st = { ...this.st, announceDepartOn: null, announceCityId: null, announceModeId: null, announceModeWord: null };
+          this.st = { ...this.st, announceDepartOn: null, announceCityId: null, announceModeId: null, announceModeWord: null, announceReturn: false };
           this.persist();
           await this.moveOn(now, here, {
             ...(dest ? { to: dest } : {}),
@@ -3090,16 +3230,42 @@ export class JourneyWorld implements World {
         // 今天刚宣布或约好的次日行程：当天不再重摇也不提前发车，继续过完今日城内日程。
       } else {
         if (stayedLongEnough && Math.random() < GO_HOME_CHANCE) {
-          await this.goHome(now, here, 'done');
+          await this.flushPendingStayReview(now, here, moment.decimal, moment.dateKey, lifeSch);
+          if (this.cfg.waitMode) await this.announceReturnHome(now, here, 'done');
+          else await this.goHome(now, here, 'done');
           return;
         }
         if (stayedLongEnough) {
-          /*
-           * 掷中了，但**今天不走** —— 先说一句，明天早上再动身。
-           * 用户来信里那句「她没有被问过，也没有机会说不」，改的就是这一行。
-           */
+          await this.flushPendingStayReview(now, here, moment.decimal, moment.dateKey, lifeSch);
           await this.announceDepart(now, here);
           return;
+        }
+      }
+    }
+
+    if (
+      this.cfg.waitMode
+      && this.st.decidedOn === moment.dateKey
+      && !this.st.announceDepartOn
+      && !this.st.work
+      && !this.st.returning
+      && !this.activePledge(now)
+      && this.purseStage() !== 'empty'
+      && !busyForDepart
+      && !meetCooling
+    ) {
+      const waitDays = this.effectiveStayDays(now);
+      const waitKey = `${moment.dateKey}|${waitDays}`;
+      if (waitDays >= STAY_DAYS_MIN && this.st.eveningStayCheckedKey !== waitKey) {
+        this.st = { ...this.st, eveningStayCheckedKey: waitKey };
+        this.persist();
+        const tripDays = this.effectiveTripDays(now);
+        const overLimit = this.cfg.maxTripWeeks > 0 && tripDays / 7 >= this.cfg.maxTripWeeks;
+        const shouldMove = waitDays >= STAY_DAYS_MAX || Math.random() > STAY_ONE_MORE;
+        if (overLimit || (shouldMove && Math.random() < GO_HOME_CHANCE)) {
+          await this.announceReturnHome(now, here, overLimit ? 'limit' : 'done');
+        } else if (shouldMove) {
+          await this.announceDepart(now, here);
         }
       }
     }
@@ -3248,6 +3414,7 @@ export class JourneyWorld implements World {
       announceCityId: null,
       announceModeId: null,
       announceModeWord: null,
+      announceReturn: false,
     };
     this.persist();
     this.log?.info(`决定回家了，还差 ${Math.round(km)} 公里，一路往回走。`);
@@ -3359,7 +3526,14 @@ export class JourneyWorld implements World {
       announceCityId: null,
       announceModeId: null,
       announceModeWord: null,
+      announceReturn: false,
+      spotDaysConsumed: 0,
+      coreSpotDayKey: null,
+      eveningStayCheckedKey: null,
     };
+    this.awayReviewMs = 0;
+    this.pendingReviewDateKey = null;
+    this.pendingBackfillPhoto = null;
     this.plan = null;
     this.persist();
 
@@ -3422,12 +3596,16 @@ export class JourneyWorld implements World {
       return;
     }
     const local = localMoment(now, here.tz);
+    const waitKey = `${local.dateKey}|${this.effectiveStayDays(now)}`;
     this.st = {
       ...this.st,
       announceDepartOn: local.dateKey,
       announceCityId: picked.city.id,
       announceModeId: null,
       announceModeWord: null,
+      announceReturn: false,
+      returnReason: null,
+      eveningStayCheckedKey: waitKey,
     };
     this.persist();
     await this.push(
@@ -3440,16 +3618,37 @@ export class JourneyWorld implements World {
     this.log?.info(`打算明天从${here.name}去${picked.city.name}，先等一晚。`);
   }
 
+  /** 等你模式下：即使触发回家，也先给一晚缓冲预告，次日 08:00 后再走 `goHome`。 */
+  private async announceReturnHome(now: Date, here: City, reason: HomeReason): Promise<void> {
+    const home = this.resolveHome().city;
+    const local = localMoment(now, here.tz);
+    const waitKey = `${local.dateKey}|${this.effectiveStayDays(now)}`;
+    this.st = {
+      ...this.st,
+      announceDepartOn: local.dateKey,
+      announceCityId: home.id,
+      announceModeId: null,
+      announceModeWord: null,
+      announceReturn: true,
+      returnReason: reason,
+      eveningStayCheckedKey: waitKey,
+    };
+    this.persist();
+    const reasonNote = reason === 'limit'
+      ? `这一趟有效陪伴也到 ${this.cfg.maxTripWeeks} 周上限了，打算明天早上往${home.name}回。`
+      : `${here.name}也待得差不多了，打算明天早上动身回${home.name}。`;
+    const altAction = reason === 'limit'
+      ? ''
+      : '；要改去别处也可用 `journey_go_to`';
+    await this.push(
+      'journey.departing',
+      `depart-return-${local.dateKey}-${here.id}`,
+      `${reasonNote}\n（还没买票上车。如果还想多逛一天，用 \`journey_stay\` 说一声就能留下${altAction}。）`,
+      'flush',
+    );
+    this.log?.info(`等你模式下预告明天从${here.name}回${home.name}（原因：${reason}）。`);
+  }
 
-  /**
-   * 再待一天 —— 把昨晚宣布的那一趟撤掉。（2026-11-15）
-   *
-   * 撤掉之后就当她今天没说过要走：明天早上八点重新判，可能又掷中，也可能不走。
-   *
-   * **不设次数上限**：想赖多久是她的事。真正封顶的是 `maxTripWeeks`（出门周数）和钱，
-   * 那两条已经够硬；再叠一个人为配额，某天她会突然被「配额用完」赶走 ——
-   * 一个她自己不知道的规则，比一个明确的截止更伤人。
-   */
   private async stayOneMoreDay(reason: string): Promise<string> {
     const why = reason.trim();
     if (!why) return '（想再待一天，但得说清为什么 —— 一句话就行。）';
@@ -3459,18 +3658,39 @@ export class JourneyWorld implements World {
     const now = this.worldNow();
     const here = this.cityOrNull(this.st.hereId);
     const where = here?.name ?? '这儿';
-    const destName = this.st.announceCityId ? this.cityName(this.st.announceCityId) : '下一站';
-    this.st = { ...this.st, announceDepartOn: null, announceCityId: null, announceModeId: null, announceModeWord: null };
+    const local = here ? localMoment(now, here.tz) : null;
+    const waitKey = local ? `${local.dateKey}|${this.effectiveStayDays(now)}` : this.st.eveningStayCheckedKey ?? null;
+    const wasReturn = Boolean(this.st.announceReturn);
+    const destName = wasReturn
+      ? this.resolveHome().city.name
+      : this.st.announceCityId
+        ? this.cityName(this.st.announceCityId)
+        : '下一站';
+    this.st = {
+      ...this.st,
+      announceDepartOn: null,
+      announceCityId: null,
+      announceModeId: null,
+      announceModeWord: null,
+      announceReturn: false,
+      eveningStayCheckedKey: waitKey,
+      ...(wasReturn ? { returnReason: null } : {}),
+    };
     this.persist();
+    const msgLead = wasReturn
+      ? `明天回${destName}的那趟先撤了，在${where}再待一天。`
+      : `那一趟撤了：不去${destName}了，在${where}再待一天。`;
     await this.push(
       'journey.stay',
       `stay-${now.getTime().toString(36)}`,
-      `那一趟撤了：不去${destName}了，在${where}再待一天。`
+      `${msgLead}`
       + `\n自己的说法：${why}`
-      + '\n（明天早上会重新想一次 —— 到时候可能还是走。）',
+      + '\n（明天会再看一眼情况 —— 到时候可能还是走。）',
       'debounce',
     );
-    return `那一趟撤了，在${where}再待一天。明天早上再定走不走。`;
+    return wasReturn
+      ? `明天回${destName}的安排先撤了，在${where}再多待一阵。`
+      : `那一趟撤了，在${where}再待一天。明天早上再定走不走。`;
   }
 
 
@@ -3732,10 +3952,17 @@ export class JourneyWorld implements World {
       announceCityId: null,
       announceModeId: null,
       announceModeWord: null,
+      announceReturn: false,
+      spotDaysConsumed: 0,
+      coreSpotDayKey: null,
       // 赴约那一趟**真的走了**，约定才结掉。买不起票那种情况留在 `st.pledge` 里，
       // 明天接着试 —— 她答应了的事，不该因为今天没钱就悄悄消失。
       ...(fulfilled ? { pledge: null } : {}),
+      eveningStayCheckedKey: null,
     };
+    this.awayReviewMs = 0;
+    this.pendingReviewDateKey = null;
+    this.pendingBackfillPhoto = null;
     this.plan = null;
     this.persist();
 
@@ -4131,6 +4358,12 @@ export class JourneyWorld implements World {
           : `「${name}」在${owner.name}。先到${owner.name}，到了再安排去那儿。`;
         return { ...r, text: `${head}\n${r.text}` };
       }
+      if (this.st.phase !== 'traveling') {
+        const errandTip = dailyErrandHint(name);
+        if (errandTip) {
+          return { text: errandTip, isError: true };
+        }
+      }
       return {
         text: `内置城市表里没有「${name}」。换个说法，或者给个近一点的大城市 —— 编一个不存在的地方没意义。`,
         isError: true,
@@ -4239,7 +4472,9 @@ export class JourneyWorld implements World {
      * 顺序也和 `stayTick` 对齐 —— 上限压过约定。
      */
     if (this.st.tripStartedAt && this.cfg.maxTripWeeks > 0) {
-      const weeks = (now.getTime() - Date.parse(this.st.tripStartedAt)) / (7 * 86_400_000);
+      const weeks = this.cfg.waitMode
+        ? this.effectiveTripDays(now) / 7
+        : (now.getTime() - Date.parse(this.st.tripStartedAt)) / (7 * 86_400_000);
       if (weeks >= this.cfg.maxTripWeeks) {
         return {
           text: `这一趟已经走了 ${Math.floor(weeks)} 周，到了「最多 ${this.cfg.maxTripWeeks} 周」的上限 ——`
@@ -4417,6 +4652,8 @@ export class JourneyWorld implements World {
         announceCityId: dest.id,
         announceModeId: mode?.id ?? null,
         announceModeWord: wanted || null,
+        announceReturn: false,
+        returnReason: null,
       };
       this.persist();
       const modeLabel = mode ? `坐${mode.name}` : '按路上情况选合适交通';
@@ -4679,6 +4916,79 @@ export class JourneyWorld implements World {
    * **注意灯不是健康检查。** 它说的是「上一次发生了什么」：
    * 天气没网时也会是红，照片没配接口是灰而不是红（那不是故障，是没启用）。
    */
+  private accumulateOnlineMs(now: Date, realNowMs: number): void {
+    const prev = this.lastOnlineCountMs;
+    this.lastOnlineCountMs = realNowMs;
+    if (prev <= 0 || this.st.phase !== 'staying') return;
+    const delta = realNowMs - prev;
+    if (delta <= 0 || delta > AWAY_CROSS_MIN_MS) return;
+    const city = this.cityOrNull(this.st.hereId) ?? this.resolveHome().city;
+    const dateKey = localMoment(now, city.tz).dateKey;
+    const scaledDelta = delta * this.speedNow();
+    const curMap = { ...(this.st.onlineDayMs ?? {}) };
+    curMap[dateKey] = Math.min(86_400_000, (curMap[dateKey] ?? 0) + scaledDelta);
+    const maxKeep = Math.max(400, (Number(this.cfg.maxTripWeeks) || 12) * 7 + 14);
+    const keys = Object.keys(curMap).sort();
+    if (keys.length > maxKeep) {
+      for (const k of keys.slice(0, keys.length - maxKeep)) delete curMap[k];
+    }
+    this.st = { ...this.st, onlineDayMs: curMap };
+  }
+
+  private async flushPendingStayReview(
+    now: Date,
+    here: City,
+    localNow: number,
+    dateKey: string,
+    lifeSch: ReturnType<JourneyWorld['readLifeSchedule']> | null,
+  ): Promise<void> {
+    if (this.awayReviewMs < 90 * 60_000) return;
+    if (!this.plan || this.plan.dateKey !== dateKey) {
+      await this.rebuildPlan(now, 'full', 0, here);
+    }
+    await this.syncPlanWithLife(now, here, lifeSch);
+    await this.advanceBeats(now, here, localNow, dateKey);
+  }
+
+  private willEmitStayReview(now: Date): boolean {
+    if (this.st.phase !== 'staying' || this.awayReviewMs < 90 * 60_000) return false;
+    const here = this.cityOrNull(this.st.hereId);
+    if (!here) return false;
+    const moment = localMoment(now, here.tz);
+    if (this.st.stayDateKey !== moment.dateKey) {
+      return moment.decimal >= 9;
+    }
+    const plan = this.plan;
+    if (!plan) return false;
+    const r = this.st.rest;
+    const resting = r && r.dateKey === moment.dateKey;
+    const due = plan.beats.filter((b) => b.at <= moment.decimal && !(resting && b.kind === 'activity' && b.at >= r.from));
+    if (!due.length) return false;
+    const last = due[due.length - 1];
+    if (last.kind === 'arrive') return false;
+    const key = `${moment.dateKey}|${last.kind}|${last.at}`;
+    if (key === this.st.lastBeatKey) return false;
+    const prevKey = this.st.lastBeatKey;
+    let fullMissed = due;
+    if (prevKey && prevKey.startsWith(`${moment.dateKey}|`)) {
+      const prevIdx = due.findIndex((b) => `${moment.dateKey}|${b.kind}|${b.at}` === prevKey);
+      if (prevIdx >= 0) fullMissed = due.slice(prevIdx + 1);
+      else {
+        const prevAt = Number(prevKey.split('|')[2]);
+        fullMissed = Number.isFinite(prevAt) ? due.filter((b) => b.at > prevAt) : due;
+      }
+    } else {
+      fullMissed = due.filter((b) => b.kind !== 'wake' && b.kind !== 'arrive');
+    }
+    const hasDayContent = fullMissed.some(
+      (b) => b.kind === 'activity' || b.kind === 'sunrise' || b.kind === 'breakfast' || b.kind === 'lunch' || b.kind === 'dinner',
+    );
+    return hasDayContent && (
+      fullMissed.length >= 2
+      || (fullMissed.length === 1 && fullMissed[0].kind === 'activity' && moment.decimal - fullMissed[0].at >= 1.5)
+    );
+  }
+
   private npCache: { at: number; value: NowPlaying | null } | null = null;
 
 }

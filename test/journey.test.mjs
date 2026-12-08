@@ -1702,9 +1702,9 @@ test('住宿价格要跟着城市走，别让纽约和天水一个价', () => {
   assert.ok(view('newyork') > view('tokyo'), '纽约该比东京贵');
   assert.ok(view('tokyo') > view('chengdu'), '东京该比成都贵');
   assert.ok(view('chengdu') > view('tianshui'), '成都该比天水贵');
-  // 量级跟再平衡后口径对得上（容差 25%）
-  assert.ok(Math.abs(view('newyork') - 6220) / 6220 < 0.25, `纽约 ${view('newyork')} 离预期 6220 太远`);
-  assert.ok(Math.abs(view('tianshui') - 310) / 310 < 0.25, `天水 ${view('tianshui')} 离预期 310 太远`);
+  // 量级跟再平衡及欧美极值收敛口径对得上（容差 25%）
+  assert.ok(Math.abs(view('newyork') - 3470) / 3470 < 0.25, `纽约 ${view('newyork')} 离预期 3470 太远`);
+  assert.ok(Math.abs(view('tianshui') - 390) / 390 < 0.25, `天水 ${view('tianshui')} 离预期 390 太远`);
   // 不传系数时保持池内基准价格
   assert.equal(rollLodging(() => 0.8, false).price, 560);
 });

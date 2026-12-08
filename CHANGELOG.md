@@ -1,5 +1,16 @@
 # 更新日志
 
+## 2.15.17 — 2026-12-08（249 城扩编、离线补记与等你模式 / 工作日排程与审查修复）
+
+- **新：扩展至 249 座真实城市与酒店实景资料**（`src/geo/cities.ts`、`src/geo/climate.ts`、`src/geo/hotel-facts.ts`、`src/geo/season.ts`、`data/hotel-facts.json`、`cloud/sight-cf/src/pets-page.js`、`site/pets.html`）。
+- **新 / 修：离线分段补记、跨天冷重启摘要归档与晚间补拍对齐**（`src/world.ts`、`src/world-plan.ts`、`src/world-photo.ts`、`src/world-purse.ts`）：
+  - 新增持久化 `lastDayDigest` 防止跨天冷重启被 `rebuildPlan` 覆盖导致昨日摘要丢失，剔除 `rest` 取消的活动并限制前日摘要 3 天内有效、剥离饭点前缀；
+  - 补齐 `willEmitStayReview` 与 `stayTick` 早退路径的一致性，避免离线回顾被早退分支吞掉；晚间补记放出白昼留影实况后记录 `pendingBackfillPhoto`，供主对话随即调用 `journey_photo` 时对齐白天景点与钟点。
+- **新 / 修：等你模式（`waitMode`）与工作日分级排程（`weekdaySpotMode`）**（`src/config.ts`、`src/state.ts`、`src/plan/dayplan.ts`、`src/world-plan.ts`、`src/world.ts`、`src/world-webui.ts`、`src/ui.ts`）：
+  - `accumulateOnlineMs` 仅在 `staying` 计入并按倍速 `speedNow()` 换算、留存上限扩至 400 天、`alignToReal` 同步平移日期键、`stop()` 清零计时锚点；
+  - `eveningStayCheckedKey` 持久化防止撤回后 60 秒或重启反悔；`waitMode` 超周先发 `announceReturnHome('limit')` 预告且不诱导 `journey_go_to`；`uiSnapshot()` 透出 `waitMode`、`stayDays` 与 `announce.isReturn`；
+  - 工作日按目的地 `moment.dateKey` 判定，`meals_only` 跳过日出与节日外出格并支持 `journey_plan_change` 临时加格，晚到 0 景点不占 `coreSpotDayKey`，`normal` 模式恢复原 `planSeed` 兼容；修复 `dailyErrandHint` 不误伤 `回家` 且不给出无效 `time="现在"`。
+
 ## 2.15.16 — 2026-12-07（明日预约动身闭环、吉隆坡 196 城、面板 announce 展示与两轮前后端/UI 审查修复）
 
 - **新 / 修：明日预约动身完整闭环与防误触护栏（`src/world.ts`、`src/ui.ts`、`src/world-webui.ts`、`dist/webui.js`）**：
