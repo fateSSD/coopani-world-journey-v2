@@ -843,7 +843,15 @@ export class StateStore {
          * 认不出就当没有（`undefined`），到站时补记一次，不静默吞掉这一趟的票钱。
          */
         const fare = Number((L as Record<string, unknown>).fare);
-        leg = { ...(L as unknown as Journey), fare: Number.isFinite(fare) && fare > 0 ? Math.round(fare) : undefined };
+        const crossCityCharter = (L as Record<string, unknown>).crossCityCharter === true;
+        const extIdRaw = (L as Record<string, unknown>).externalRideId;
+        const externalRideId = typeof extIdRaw === 'string' && extIdRaw.trim() ? extIdRaw.trim().slice(0, 64) : undefined;
+        leg = {
+          ...(L as unknown as Journey),
+          fare: Number.isFinite(fare) && fare >= 0 ? Math.round(fare) : undefined,
+          ...(crossCityCharter ? { crossCityCharter: true } : {}),
+          ...(externalRideId ? { externalRideId } : {}),
+        };
       }
     }
 
@@ -976,17 +984,31 @@ export class StateStore {
               && (o.status === 'applied' || o.status === 'rejected')
               && Number.isFinite(Number(o.fare));
           })
-          .map((a) => ({
-            id: a.id,
-            at: typeof a.at === 'string' ? a.at : '',
-            fare: Math.round(Number(a.fare)),
-            dateKey: a.dateKey,
-            status: a.status,
-            ...(a.kind === 'rental' ? { kind: 'rental' as const } : {}),
-            ...(typeof a.reason === 'string' ? { reason: a.reason } : {}),
-            ...(a.atClamped === true ? { atClamped: true } : {}),
-            ...(typeof a.note === 'string' && a.note ? { note: a.note } : {}),
-          }))
+          .map((a) => {
+            const o = a as unknown as Record<string, unknown>;
+            const kind = o.kind === 'normal' || o.kind === 'rare' || o.kind === 'special' || o.kind === 'rental'
+              ? o.kind
+              : undefined;
+            const crossCity = o.crossCity === true;
+            const fromCityId = typeof o.fromCityId === 'string' && o.fromCityId ? o.fromCityId : undefined;
+            const toCityId = typeof o.toCityId === 'string' && o.toCityId ? o.toCityId : undefined;
+            const distanceKmVal = Number(o.distanceKm);
+            return {
+              id: a.id,
+              at: typeof a.at === 'string' ? a.at : '',
+              fare: Math.round(Number(a.fare)),
+              dateKey: a.dateKey,
+              status: a.status,
+              ...(kind ? { kind } : {}),
+              ...(crossCity ? { crossCity: true } : {}),
+              ...(fromCityId ? { fromCityId } : {}),
+              ...(toCityId ? { toCityId } : {}),
+              ...(Number.isInteger(distanceKmVal) && distanceKmVal > 0 ? { distanceKm: distanceKmVal } : {}),
+              ...(typeof a.reason === 'string' ? { reason: a.reason } : {}),
+              ...(a.atClamped === true ? { atClamped: true } : {}),
+              ...(typeof a.note === 'string' && a.note ? { note: a.note } : {}),
+            };
+          })
           .slice(-APPLIED_KEEP)
         : [],
       /*

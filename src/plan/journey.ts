@@ -57,6 +57,8 @@ export interface Journey {
    * **老状态里没有这一格** —— 读不到时到站按算式补记一次，不静默吞掉。
    */
   readonly fare?: number;
+  readonly crossCityCharter?: boolean;
+  readonly externalRideId?: string;
   readonly createdAt: string;
 }
 
@@ -482,6 +484,34 @@ export function usableModesFor(from: City, to: City, km = distanceKm(from, to)):
  * **选目的地的时候必须先问这一句。** 不然会选出一座走不到的城市，
  * 然后在下游卡住 —— 表现不是报错，是她站在原地不动，或者凭空传送。
  */
+const ISLAND_GROUPS: Readonly<Record<string, string>> = {
+  haikou: 'hainan',
+  sanya: 'hainan',
+  honolulu: 'hawaii',
+  santorini: 'santorini',
+  palermo: 'sicily',
+  catania: 'sicily',
+  syracuse: 'sicily',
+  sapporo: 'hokkaido',
+};
+
+/** 判定两座城市之间是否支持跨城包车（同陆路且不跨海岛）。 */
+export function canCrossCityCharter(from: City, to: City): { ok: boolean; reason?: string } {
+  if (from.id === to.id) {
+    return { ok: false, reason: `她就在${to.name}，不算跨城。` };
+  }
+  if (!landLinked(from.country, to.country)) {
+    return { ok: false, reason: `${from.name}到${to.name}隔海/跨洋没有直连公路，没法跨城包车，改坐飞机或轮船吧。` };
+  }
+  if ((from.region === '中国台湾') !== (to.region === '中国台湾')) {
+    return { ok: false, reason: `${from.name}到${to.name}中间隔着海峡，没有陆路可走，没法跨城包车。` };
+  }
+  if ((ISLAND_GROUPS[from.id] ?? '') !== (ISLAND_GROUPS[to.id] ?? '')) {
+    return { ok: false, reason: `${from.name}到${to.name}中间隔着海，没法直接跨城包车。` };
+  }
+  return { ok: true };
+}
+
 export function canTravel(from: City, to: City, km = distanceKm(from, to)): boolean {
   return usableModes(from, to, km).length > 0;
 }

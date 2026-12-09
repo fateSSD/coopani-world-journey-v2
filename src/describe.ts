@@ -174,7 +174,7 @@ export const TOOL_DECLS = [
         city: { type: 'string', description: 'City name.' },
         mode: {
           type: 'string',
-          description: 'Optional transport mode (高铁/飞机/自驾/房车/轮船/步行等; omit for auto).',
+          description: 'Optional transport mode (高铁/飞机/自驾/房车/跨城包车/轮船/步行等; omit for auto).',
         },
         when: {
           type: 'string',

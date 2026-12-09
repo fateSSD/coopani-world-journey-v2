@@ -57,7 +57,7 @@ import { StateStore, initialState, type TripState, type HomeReason, type Pledge,
 import {
   PENDING_DIR, PENDING_WARN_FILES, PUBLIC_FILE, LIVE_FILE,
   readPending, settle, publicSnapshot, rideParagraph, parseLive,
-  type LiveRide, type RideNotice,
+  type LiveRide, type RideApplied, type RideNotice,
 } from './bridge.ts';
 import { DiaryStore, type DiaryEntry } from './diary.ts';
 import {
@@ -1103,20 +1103,20 @@ export const purseMethods: Record<string, any> = {
    * 留着「先记账、下次再结算」的中间态，就要处理「中间崩了」；一个 tick 内
    * 扫完就写进 state，中间没有可崩的窗口。
    */
-  settleRides(): void {
-    if (!this.cfg.bridgeSpend && !this.cfg.bridgeDiary) return;
+  settleRides(): readonly RideApplied[] {
+    if (!this.cfg.bridgeSpend && !this.cfg.bridgeDiary) return [];
 
     const read = readPending(this.opts.dataDir);
     if (read.problem) {
       this.log?.warn(read.problem);
-      return;
+      return [];
     }
     if (read.files.length > PENDING_WARN_FILES) {
       this.log?.warn(`待结算目录里有 ${read.files.length} 个文件，对方可能一直没删。`);
     }
     if (!read.files.length) {
       this.unsettledRideFare = 0;
-      return;
+      return [];
     }
 
     const c = this.cityOrNull(this.st.hereId) ?? this.resolveHome().city;
@@ -1140,10 +1140,14 @@ export const purseMethods: Record<string, any> = {
     const prevIds = new Set(prevApplied.map((a) => a.id));
     const prevSpent = this.st.spent;
     const changed = r.spent !== prevSpent || r.applied.length !== prevApplied.length;
-    if (!changed) return;
+    if (!changed) return [];
 
     this.st = { ...this.st, spent: r.spent, rideApplied: r.applied };
     this.persist();
+
+    const newlyAppliedCrossCity = r.applied.filter(
+      (a) => a.status === 'applied' && a.crossCity === true && !prevIds.has(a.id),
+    );
 
     // 开了「花鱼自己的钱」时，第三方打车与房车租赁入账同步向模拟鱼生递条子，避免只记旅行账不扣现金。
     if (this.cfg.moneyEnabled && this.cfg.payFromLife) {
@@ -1160,12 +1164,12 @@ export const purseMethods: Record<string, any> = {
      * 不是一屏同名通知。
      */
     const notices = r.notices;
-    if (!notices.length) return;
+    if (!notices.length) return newlyAppliedCrossCity;
     if (notices.length <= 3) {
       for (const n of notices) {
         void this.push('journey.ride', `ride-${n.id}`, n.text, 'flush');
       }
-      return;
+      return newlyAppliedCrossCity;
     }
     const rejected = notices.filter((n) => n.kind === 'rejected').length;
     const odd = notices.length - rejected;
@@ -1179,6 +1183,7 @@ export const purseMethods: Record<string, any> = {
       `打车那边交上来 ${notices.length} 条，${parts.join('、')}。细节在日志里。`,
       'flush',
     );
+    return newlyAppliedCrossCity;
   },
 
 
@@ -1260,6 +1265,7 @@ export const purseMethods: Record<string, any> = {
             fromName: leg?.from?.name ?? this.st.leg.fromId,
             toName: leg?.to?.name ?? this.st.leg.toId,
             modeId: this.st.leg.modeId,
+            ...(this.st.leg.crossCityCharter ? { crossCityCharter: true } : {}),
             ...(this.st.leg.seatId ? { seatId: this.st.leg.seatId } : {}),
             ...(this.st.leg.seat ? { seat: this.st.leg.seat } : {}),
             ...(typeof this.st.leg.seatMult === 'number' ? { seatMult: this.st.leg.seatMult } : {}),
@@ -1309,9 +1315,9 @@ export const purseMethods: Record<string, any> = {
    *
    * 过期自己判 —— 不等对方写 `active:false`。它崩了，卡片不能永远挂在首页。
    */
-  readLive(): LiveRide | null {
+  readLive(forceFresh = false): LiveRide | null {
     const real = this.realNow().getTime();
-    if (real - this.liveCache.at < 1000) return this.liveCache.value;
+    if (!forceFresh && real - this.liveCache.at < 1000) return this.liveCache.value;
     let value: LiveRide | null = null;
     try {
       const file = join(this.opts.dataDir, LIVE_FILE);
@@ -1336,7 +1342,7 @@ export const purseMethods: Record<string, any> = {
    */
   charterNow(): LiveRide | null {
     const live = this.readLive();
-    if (!live || live.service !== 'charter' || !live.to) return null;
+    if (!live || live.service !== 'charter' || live.crossCity || !live.to) return null;
     return live;
   },
 

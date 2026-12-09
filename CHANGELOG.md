@@ -1,5 +1,13 @@
 # 更新日志
 
+## 2.15.18 — 2026-12-09（跨城包车联动：对接鱼鱼出行 2.0.0+）
+
+- **新：跨城包车完整接入与鱼鱼出行 `2.0.0+` 联调对齐（跨城契约保持兼容）**（`src/bridge.ts`、`src/plan/journey.ts`、`src/geo/amap.ts`、`src/helpers.ts`、`src/state.ts`、`src/world-purse.ts`、`src/world-webui.ts`、`src/describe.ts`、`src/world.ts`）：
+  - **车费桥与状态契约**：引入 `CROSS_CITY_FARE_MAX = 50_000` 专供 `crossCity === true` 跨城单使用（普通单保持 `FARE_MAX = 20_000` 与严格 7 字段白名单）；扩展 `validateRide` / `settle` / `parseLive` / `publicSnapshot` 透传 `crossCity` / `fromCityId` / `toCityId` / `distanceKm` 与在途时间窗，`rideParagraph` 将跨城单渲染为独立 `**特殊事件**：...` 段落（防重复前缀/车费）；`StateStore.load()` 保留 `leg.fare: 0`、`crossCityCharter` 与 `externalRideId`；
+  - **跨海校验、里程估算与工具引导**：新增 `canCrossCityCharter` 拦截跨海行程（同岛城互通）及 `estimateRoadKm`（优先高德驾车路线 API 并带缓存，离线或无 key 兜底直线 `× 1.25`）；复用 `journey_go_to(mode="跨城包车"|"包车")` 返回 `toCityId`、`distanceKm` 及三步调用引导（不新建 `leg`、不预扣路费），稳守 `<= 23` 工具数与 Token 预算上限并同步 `describe.json`；
+  - **在途接管与防双扣到站闭环**：`tick()` 监听 `<dataDir>/ride-live.json` 自动切入 `traveling`（`seatId: 'cross-city-charter'`、`fare: 0`，不虚构 `st.car`）；收到对应 `ride-pending` 后单次结费并切城，高倍速单 tick 跳过在途时由 `handleSettledCrossCityCharters` 合成到站，已转往第三城则只记账不瞬移，`worldArriveAt + 30 分钟` 触发超时兜底；`charterNow()` 忽略跨城单避免干扰市内通勤，`uiSnapshot` 与 `roadText` 适配「跨城包车」展示；
+  - 新增专项测试 `test/cross-city-charter.test.mjs`（9/9 通过），全量 123 组单元测试 1,459/1,459 通过，兼容对接 `coopani-world-fish-ride` 2.0.0+。
+
 ## 2.15.17 — 2026-12-08（249 城扩编、离线补记与等你模式 / 工作日排程与审查修复）
 
 - **新：扩展至 249 座真实城市与酒店实景资料**（`src/geo/cities.ts`、`src/geo/climate.ts`、`src/geo/hotel-facts.ts`、`src/geo/season.ts`、`data/hotel-facts.json`、`cloud/sight-cf/src/pets-page.js`、`site/pets.html`）。

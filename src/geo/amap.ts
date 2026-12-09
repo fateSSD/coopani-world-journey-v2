@@ -39,6 +39,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { isForeign, type City } from './cities.ts';
+import { distanceKm } from './distance.ts';
 
 export interface Forecast {
   /** `YYYY-MM-DD`，当地日期。 */
@@ -497,4 +498,51 @@ export async function fetchOpenMeteo(
   } catch {
     return null;
   }
+}
+
+const ROAD_KM_CACHE = new Map<string, number>();
+
+/** 清空本地高德驾车里程缓存（测试或热切 key 时调用）。 */
+export function clearRoadKmCache(): void {
+  ROAD_KM_CACHE.clear();
+}
+
+/**
+ * 估算两城间真实公路里程（km）。
+ * 国内配了高德 key 时优先走高德驾车路径规划；海外、未配 key 或超时失败降级为 `round(直线 × 1.25)`。
+ */
+export async function estimateRoadKm(
+  from: City,
+  to: City,
+  amapKey = '',
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ km: number; source: 'amap' | 'estimate' }> {
+  const fallbackKm = Math.max(1, Math.round(distanceKm(from, to) * 1.25));
+  const key = amapKey.trim();
+  if (!key || isForeign(from) || isForeign(to)) {
+    return { km: fallbackKm, source: 'estimate' };
+  }
+  const cacheKey = `${from.id}|${to.id}`;
+  const cached = ROAD_KM_CACHE.get(cacheKey);
+  if (cached) return { km: cached, source: 'amap' };
+
+  try {
+    const url = `https://restapi.amap.com/v3/direction/driving?origin=${from.lon},${from.lat}`
+      + `&destination=${to.lon},${to.lat}&strategy=0&extensions=base&key=${encodeURIComponent(key)}`;
+    const res = await fetchImpl(url, { signal: AbortSignal.timeout(TIMEOUT_MS) });
+    if (!res.ok) return { km: fallbackKm, source: 'estimate' };
+    const o = await res.json() as {
+      status?: string;
+      route?: { paths?: { distance?: string | number }[] };
+    };
+    const rawDist = Number(o?.route?.paths?.[0]?.distance);
+    if (o?.status === '1' && Number.isFinite(rawDist) && rawDist > 0) {
+      const km = Math.max(1, Math.round(rawDist / 1000));
+      ROAD_KM_CACHE.set(cacheKey, km);
+      return { km, source: 'amap' };
+    }
+  } catch {
+    /* 降级为直线经验倍率 */
+  }
+  return { km: fallbackKm, source: 'estimate' };
 }

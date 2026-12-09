@@ -51,6 +51,9 @@ export const PUBLIC_FILE = 'journey-public.json';
  */
 export const FARE_MAX = 20_000;
 
+/** 跨城包车（20–5000 km 含豪华档）单笔上限。 */
+export const CROSS_CITY_FARE_MAX = 50_000;
+
 /** 超过预算这个比例 → 记账但提醒。不是拒收：钱真花了不能不记。 */
 export const FARE_ODD_PCT = 0.1;
 
@@ -78,7 +81,7 @@ export const PENDING_WARN_FILES = 500;
 
 export type RideKind = 'normal' | 'rare' | 'special' | 'rental';
 
-/** 白名单后的七个字段。多的一律不认。 */
+/** 白名单后的字段（跨城包车 `crossCity === true` 时额外放行四个跨城字段）。 */
 export interface RideRecord {
   schema: 1;
   id: string;
@@ -89,6 +92,10 @@ export interface RideRecord {
   kind: RideKind;
   /** 细节全在这里，原样引用进日记。空串表示对方没写，日记就不提这一条。 */
   note: string;
+  crossCity?: boolean;
+  fromCityId?: string;
+  toCityId?: string;
+  distanceKm?: number;
 }
 
 export type RideStatus = 'applied' | 'rejected';
@@ -107,6 +114,10 @@ export interface RideApplied {
   readonly atClamped?: boolean;
   /** `rental` 表示房车等租赁账单，日记独立渲染不混入「叫了 N 次车」。 */
   readonly kind?: RideKind;
+  readonly crossCity?: boolean;
+  readonly fromCityId?: string;
+  readonly toCityId?: string;
+  readonly distanceKm?: number;
   /** 通过校验的记录才有；被拒的留着也没人能引用。 */
   readonly note?: string;
 }
@@ -224,12 +235,27 @@ export function validateRide(pf: PendingFile, ctx: ValidateContext): ValidateRes
   const cityId = typeof o.cityId === 'string' ? o.cityId.trim().toLowerCase() : '';
   if (!cityId || !ctx.cityExists(cityId)) return { ok: false, reason: 'city' };
 
+  const crossCity = o.crossCity === true;
+  const maxFare = crossCity ? CROSS_CITY_FARE_MAX : FARE_MAX;
   const fare = Number(o.fare);
-  if (!Number.isInteger(fare) || fare <= 0 || fare > FARE_MAX) return { ok: false, reason: 'fare' };
+  if (!Number.isInteger(fare) || fare <= 0 || fare > maxFare) return { ok: false, reason: 'fare' };
 
   const kind = o.kind;
   if (kind !== 'normal' && kind !== 'rare' && kind !== 'special' && kind !== 'rental') {
     return { ok: false, reason: 'kind' };
+  }
+
+  let fromCityId: string | undefined;
+  let toCityId: string | undefined;
+  let distanceKmVal: number | undefined;
+  if (crossCity) {
+    toCityId = typeof o.toCityId === 'string' ? o.toCityId.trim().toLowerCase() : '';
+    if (!toCityId || !ctx.cityExists(toCityId)) return { ok: false, reason: 'city' };
+    const rawFrom = typeof o.fromCityId === 'string' ? o.fromCityId.trim().toLowerCase() : '';
+    if (rawFrom && !ctx.cityExists(rawFrom)) return { ok: false, reason: 'city' };
+    fromCityId = rawFrom || cityId;
+    const kmRaw = Number(o.distanceKm);
+    if (Number.isInteger(kmRaw) && kmRaw > 0 && kmRaw <= 10_000) distanceKmVal = kmRaw;
   }
 
   /*
@@ -254,6 +280,7 @@ export function validateRide(pf: PendingFile, ctx: ValidateContext): ValidateRes
       fare,
       kind,
       note: noteRaw.slice(0, NOTE_MAX),
+      ...(crossCity ? { crossCity: true, fromCityId, toCityId, ...(distanceKmVal ? { distanceKm: distanceKmVal } : {}) } : {}),
     },
   };
 }
@@ -345,6 +372,14 @@ export function settle(input: SettleInput): SettleResult {
       dateKey,
       status: 'applied',
       ...(rec.kind === 'rental' ? { kind: 'rental' as const } : {}),
+      ...(rec.crossCity
+        ? {
+          crossCity: true,
+          ...(rec.fromCityId ? { fromCityId: rec.fromCityId } : {}),
+          ...(rec.toCityId ? { toCityId: rec.toCityId } : {}),
+          ...(rec.distanceKm ? { distanceKm: rec.distanceKm } : {}),
+        }
+        : {}),
       ...(atClamped ? { atClamped: true } : {}),
       ...(rec.note ? { note: rec.note } : {}),
     });
@@ -389,6 +424,7 @@ export interface PublicInput {
     readonly fromId: string; readonly toId: string;
     readonly fromName: string; readonly toName: string;
     readonly modeId: string;
+    readonly crossCityCharter?: boolean;
     readonly seatId?: string;
     readonly seat?: string;
     readonly seatMult?: number;
@@ -482,7 +518,7 @@ export function publicSnapshot(input: PublicInput): Record<string, unknown> {
         toId: input.leg.toId,
         fromName: input.leg.fromName,
         toName: input.leg.toName,
-        modeId: input.leg.modeId,
+        modeId: input.leg.crossCityCharter ? 'charter' : input.leg.modeId,
         ...(input.leg.seatId ? { seatId: input.leg.seatId } : {}),
         ...(input.leg.seat ? { seat: input.leg.seat } : {}),
         ...(typeof input.leg.seatMult === 'number' ? { seatMult: input.leg.seatMult } : {}),
@@ -534,14 +570,15 @@ export function rideParagraph(applied: readonly RideApplied[], dateKey: string):
   const rows = applied.filter((a) => a.status === 'applied' && a.dateKey === dateKey && a.note);
   if (!rows.length) return '';
 
-  const rentals = rows.filter((a) => a.kind === 'rental');
-  const rides = rows.filter((a) => a.kind !== 'rental');
+  const specialRows = rows.filter((a) => a.kind === 'rental' || a.crossCity === true);
+  const rides = rows.filter((a) => a.kind !== 'rental' && !a.crossCity);
   const chunks: string[] = [];
 
-  for (const r of rentals) {
-    const n = (r.note ?? '').trim();
-    const tail = /[。．.！!？?]$/u.test(n) ? n : `${n}。`;
-    const line = n.includes(String(r.fare)) ? tail : `${tail}租金 ${r.fare} 元。`;
+  for (const r of specialRows) {
+    const cleaned = (r.note ?? '').trim().replace(/^\*\*特殊事件\*\*[：:\s]*/, '').trim();
+    const tail = /[。．.！!？?]$/u.test(cleaned) ? cleaned : `${cleaned}。`;
+    const suffix = r.kind === 'rental' ? `租金 ${r.fare} 元。` : `车费 ${r.fare} 元。`;
+    const line = cleaned.includes(String(r.fare)) ? tail : `${tail}${suffix}`;
     chunks.push(`\n\n**特殊事件**：${line}`);
   }
 
@@ -588,12 +625,24 @@ export interface LiveRide {
   readonly progress: number;
   readonly secondsToPickup: number;
   readonly secondsToDropoff: number;
+  readonly crossCity?: boolean;
+  readonly fromCityId?: string;
+  readonly toCityId?: string;
+  readonly distanceKm?: number;
+  readonly hours?: number;
+  readonly worldStartedAt?: string;
+  readonly worldArriveAt?: string;
 }
 
 const str = (v: unknown, max = 40): string => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 const num = (v: unknown, max: number): number => {
   const n = Number(v);
   return Number.isFinite(n) ? Math.max(0, Math.min(max, n)) : 0;
+};
+const isoField = (v: unknown): string | undefined => {
+  if (typeof v !== 'string') return undefined;
+  const t = v.trim();
+  return t && Number.isFinite(Date.parse(t)) ? new Date(t).toISOString() : undefined;
 };
 
 /**
@@ -613,6 +662,25 @@ export function parseLive(value: unknown, realNow: number): LiveRide | null {
   const id = str(o.id, ID_MAX);
   if (!id) return null;
 
+  const crossFields: Partial<LiveRide> = (() => {
+    if (o.crossCity !== true) return {};
+    const fromCityId = str(o.fromCityId, 40).toLowerCase();
+    const toCityId = str(o.toCityId, 40).toLowerCase();
+    const kmNum = Number(o.distanceKm);
+    const hrsNum = Number(o.hours);
+    const ws = isoField(o.worldStartedAt);
+    const wa = isoField(o.worldArriveAt);
+    return {
+      crossCity: true,
+      ...(fromCityId ? { fromCityId } : {}),
+      ...(toCityId ? { toCityId } : {}),
+      ...(Number.isInteger(kmNum) && kmNum > 0 && kmNum <= 5_000 ? { distanceKm: kmNum } : {}),
+      ...(Number.isFinite(hrsNum) && hrsNum > 0 && hrsNum <= 168 ? { hours: hrsNum } : {}),
+      ...(ws ? { worldStartedAt: ws } : {}),
+      ...(wa ? { worldArriveAt: wa } : {}),
+    };
+  })();
+
   return {
     id,
     // 只有 `charter` 会被前端当成包车；其余（含缺失、空串、没见过的值）都是叫车。
@@ -623,9 +691,10 @@ export function parseLive(value: unknown, realNow: number): LiveRide | null {
     from: str(o.from, 30),
     to: str(o.to, 30),
     cityName: str(o.cityName, 20),
-    fare: num(o.fare, FARE_MAX),
+    fare: num(o.fare, CROSS_CITY_FARE_MAX),
     progress: num(o.progress, 100),
     secondsToPickup: num(o.secondsToPickup, 86_400),
     secondsToDropoff: num(o.secondsToDropoff, 86_400),
+    ...crossFields,
   };
 }

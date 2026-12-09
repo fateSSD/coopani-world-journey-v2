@@ -468,6 +468,13 @@ export function modeIdOf(word: string): ModeId | null {
   return null;
 }
 
+/** 识别用户或模型点名要走第三方「跨城包车」。 */
+export function isCrossCityCharterWord(word: string): boolean {
+  const s = (word ?? '').trim();
+  if (!s) return false;
+  return /(?:跨城)?包车|cross[\s_-]*city[\s_-]*charter|\bcharter\b/i.test(s);
+}
+
 /** 从用户或她点名的交通方式词中提取舱位偏好（如「主题游轮」「海景游轮」「全景观光专列」「房车」「内河游轮」）。 */
 export function seatHintOf(word: string): string | null {
   const s = (word ?? '').trim();
@@ -504,6 +511,17 @@ export function roadText(  modeId: string, idx: number, leg: Journey, from: City
   switch (modeId) {
     case 'car':
     case 'motorcycle':
+      if (modeId === 'car' && (leg.crossCityCharter || leg.seatId === 'cross-city-charter')) {
+        if (idx === 0) return night
+          ? `包车师傅稳稳赶着夜路往${to.name}去，进服务区停了十分钟歇脚接热水。${route}，${tail}`
+          : `包车一路顺畅，沿途窗外的地貌慢慢换了模样，中途在服务区稍作歇脚。${route}，${tail}`;
+        if (idx === 1) return night
+          ? `夜色里包车还在往前跑，后座靠着歇了会儿，对面偶尔掠过几束车灯。${tail}`
+          : `在路边服务区歇了会顺道垫了口热的，包车继续沿着公路往${to.name}方向走。${tail}`;
+        return night
+          ? `夜路上前头路牌已经指着${to.name}了，包车快开到这一程终点。${tail}`
+          : `窗外路牌已经写着${to.name}的方向，这一趟包车快到了。${tail}`;
+      }
       if (modeId === 'car' && (leg.seatId === 'campervan' || leg.seat === '房车自驾')) {
         if (idx === 0) return night
           ? `开进服务区营地停好房车，接上电桩，夜里风静，车厢暖灯很柔和。${route}，${tail}`

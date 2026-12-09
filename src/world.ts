@@ -25,9 +25,9 @@ import { spotKindLine } from './geo/spot-profile.ts';
 import { distanceKm } from './geo/distance.ts';
 import { modeById, hoursFor, type ModeId, type TravelMode, type SeatGrade } from './geo/modes.ts';
 import { localMoment, humanHours, localHour, shiftDateKey, tzOffsetLabel, utcFromLocal } from './clock.ts';
-import { AmapWeather, feelOf, type Forecast } from './geo/amap.ts';
+import { AmapWeather, estimateRoadKm, feelOf, type Forecast } from './geo/amap.ts';
 import { bodyFeeling, climateOfCity } from './geo/climate.ts';
-import { bearingDeg } from './geo/distance.ts';
+import { bearingDeg, distanceKm, waypoints } from './geo/distance.ts';
 import { readNowPlaying, songLine, cityMentioned, type NowPlaying } from './music-peer.ts';
 import { rollTrouble } from './easter.ts';
 import { makeSchedule, scheduleText } from './plan/timetable.ts';
@@ -46,7 +46,7 @@ import {
 import { HotelDirectory } from './geo/hotels.ts';
 import { EateryDirectory } from './geo/eatery.ts';
 import {
-  pickDestination, pickMode, canTravel, usableModesFor, buildJourney, progressOf, remainingRealHours, citiesOf,
+  pickDestination, pickMode, canTravel, canCrossCityCharter, usableModesFor, buildJourney, progressOf, remainingRealHours, citiesOf,
   beatMarks, beatKey, sentProgress, beatGapText, BEAT_GAP_DEFAULT, pickGrade,
   type Journey,
 } from './plan/journey.ts';
@@ -67,7 +67,7 @@ import { StateStore, initialState, type TripState, type HomeReason, type Pledge,
 import {
   PENDING_DIR, PENDING_WARN_FILES, PUBLIC_FILE, LIVE_FILE,
   readPending, settle, publicSnapshot, rideParagraph, parseLive,
-  type LiveRide, type RideNotice,
+  type LiveRide, type RideApplied, type RideNotice,
 } from './bridge.ts';
 import type { RvBridgeTimingOpts } from './rv-bridge.ts';
 import { DiaryStore, type DiaryEntry } from './diary.ts';
@@ -123,7 +123,7 @@ import {
   slotClock, slotBrief, coverLine, whoOf, namesIn, impressionAsk, festivalCities,
   photoProtocolOf, shouldCropWatermark, gist, homeReasonText, weatherLine,
   partWord, seededRandom, modeIdOf, roadText, matchSpot, todayPilgrimLines,
-  pilgrimNote, beatText, lifeBusyUntilFromView, dailyErrandHint,
+  pilgrimNote, beatText, lifeBusyUntilFromView, dailyErrandHint, isCrossCityCharterWord,
 } from './helpers.ts';
 export * from './helpers.ts';
 
@@ -1473,7 +1473,9 @@ export class JourneyWorld implements World {
        * 三个分支各有 `return`，写进任何一支都会有另一支的人永远不结算 ——
        * 而「在家打个车」恰恰是最常见的场景。
        */
-      this.settleRides();
+      const settledCrossCity = this.settleRides();
+      await this.handleSettledCrossCityCharters(now, settledCrossCity);
+      await this.syncCrossCityCharterFromLive(now);
       // 先扣除超过 12 小时世界时间的大段停机离线时间，必须在下面 awayNote 清空 awayMs 之前执行。
       this.creditPledgeOffline(now, worldAwayMs);
       /*
@@ -2264,6 +2266,147 @@ export class JourneyWorld implements World {
 
   /* ---------------- 在路上 ---------------- */
 
+  private async syncCrossCityCharterFromLive(now: Date): Promise<void> {
+    const live = this.readLive(true);
+    if (!live || live.service !== 'charter' || live.crossCity !== true) return;
+    if (!live.fromCityId || !live.toCityId || live.fromCityId === live.toCityId) return;
+    if (this.st.phase === 'traveling') return;
+    if (this.st.hereId !== live.fromCityId) return;
+    if ((this.st.rideApplied ?? []).some((a) => a.id === live.id)) return;
+
+    const from = cityById(live.fromCityId);
+    const to = cityById(live.toCityId);
+    if (!from || !to || !canCrossCityCharter(from, to).ok) return;
+
+    const km = live.distanceKm && live.distanceKm > 0
+      ? Math.round(live.distanceKm)
+      : Math.max(20, Math.round(distanceKm(from, to) * 1.25));
+    const startMs = live.worldStartedAt && Number.isFinite(Date.parse(live.worldStartedAt))
+      ? Date.parse(live.worldStartedAt)
+      : now.getTime();
+    const hoursRaw = live.hours && live.hours > 0
+      ? live.hours
+      : (live.worldArriveAt && Number.isFinite(Date.parse(live.worldArriveAt))
+        ? Math.max(0.5, (Date.parse(live.worldArriveAt) - startMs) / 3_600_000)
+        : Math.max(4, Math.min(48, Math.ceil(km / 55))));
+    const durationWorldHours = Math.round(hoursRaw * 10) / 10;
+    const arriveMs = live.worldArriveAt && Number.isFinite(Date.parse(live.worldArriveAt)) && Date.parse(live.worldArriveAt) > startMs
+      ? Date.parse(live.worldArriveAt)
+      : startMs + durationWorldHours * 3_600_000;
+    const via = waypoints(from, to, 90).map((c) => c.id);
+    const leg: Journey = {
+      id: `${startMs.toString(36)}-${to.id}`,
+      fromId: from.id,
+      toId: to.id,
+      modeId: 'car',
+      km,
+      seatId: 'cross-city-charter',
+      seat: '跨城包车',
+      seatMult: 1,
+      fare: 0,
+      crossCityCharter: true,
+      externalRideId: live.id,
+      durationWorldHours,
+      departedAt: new Date(startMs).toISOString(),
+      arriveAt: new Date(arriveMs).toISOString(),
+      speed: this.speedNow(),
+      viaIds: via,
+      createdAt: now.toISOString(),
+    };
+    const tripVisited = this.st.tripVisited.includes(to.id)
+      ? this.st.tripVisited
+      : [...this.st.tripVisited, to.id];
+    const wasHome = this.st.phase === 'home';
+    this.st = {
+      ...this.st,
+      phase: 'traveling',
+      hereId: from.id,
+      tripHomeId: this.st.tripHomeId ?? this.st.homeId,
+      leg,
+      tripStartedAt: this.st.tripStartedAt ?? new Date(startMs).toISOString(),
+      tripVisited,
+      ...(wasHome ? { restingUntil: null, homeAt: null, homeReason: null, returning: false, returnReason: null } : {}),
+      lastBeatKey: null,
+      roadMarks: [],
+      stayDateKey: null,
+      stayStartedAt: null,
+      decidedOn: null,
+      announceDepartOn: null,
+      announceCityId: null,
+      announceModeId: null,
+      announceModeWord: null,
+      announceReturn: false,
+      spotDaysConsumed: 0,
+      coreSpotDayKey: null,
+      eveningStayCheckedKey: null,
+      dayDigests: [],
+    };
+    this.awayReviewMs = 0;
+    this.pendingReviewDateKey = null;
+    this.pendingBackfillPhoto = null;
+    this.plan = null;
+    this.persist();
+
+    const departLocal = localMoment(new Date(startMs), from.tz);
+    await this.push(
+      'journey.depart',
+      `depart-charter-${live.id}`,
+      `${from.name}当地 ${fmtHour(departLocal.decimal)}，跨城包车动身去${to.name}，全程约 ${km} 公里，预计 ${humanHours(durationWorldHours)}。`
+      + (this.cfg.withUser ? '\n今天也是他跟你一块走（叙事同行，聊天和日记里自然说「我们」）。' : ''),
+      'flush',
+    );
+    this.log?.info(`跨城包车启动：${from.name} → ${to.name}（${km} km，rideId=${live.id}）。`);
+  }
+
+  private async handleSettledCrossCityCharters(now: Date, settledCrossCity: readonly RideApplied[]): Promise<void> {
+    for (const a of settledCrossCity) {
+      if (this.st.phase === 'traveling' && this.st.leg?.crossCityCharter && this.st.leg.externalRideId === a.id) {
+        await this.arrive(now, this.st.leg);
+        continue;
+      }
+      if (this.st.phase !== 'traveling' && a.fromCityId && a.toCityId && this.st.hereId === a.fromCityId && a.fromCityId !== a.toCityId) {
+        const from = cityById(a.fromCityId);
+        const to = cityById(a.toCityId);
+        if (!from || !to) continue;
+        const startMs = a.at && Number.isFinite(Date.parse(a.at)) ? Date.parse(a.at) : now.getTime();
+        const km = a.distanceKm && a.distanceKm > 0
+          ? a.distanceKm
+          : Math.max(20, Math.round(distanceKm(from, to) * 1.25));
+        const synthLeg: Journey = {
+          id: `${startMs.toString(36)}-${to.id}`,
+          fromId: from.id,
+          toId: to.id,
+          modeId: 'car',
+          km,
+          seatId: 'cross-city-charter',
+          seat: '跨城包车',
+          seatMult: 1,
+          fare: 0,
+          crossCityCharter: true,
+          externalRideId: a.id,
+          durationWorldHours: Math.max(0.5, Math.round(((now.getTime() - startMs) / 3_600_000) * 10) / 10),
+          departedAt: new Date(startMs).toISOString(),
+          arriveAt: now.toISOString(),
+          speed: this.speedNow(),
+          viaIds: waypoints(from, to, 90).map((c) => c.id),
+          createdAt: now.toISOString(),
+        };
+        const tripVisited = this.st.tripVisited.includes(to.id)
+          ? this.st.tripVisited
+          : [...this.st.tripVisited, to.id];
+        this.st = {
+          ...this.st,
+          tripHomeId: this.st.tripHomeId ?? this.st.homeId,
+          tripStartedAt: this.st.tripStartedAt ?? new Date(startMs).toISOString(),
+          tripVisited,
+          ...(this.st.phase === 'home' ? { restingUntil: null, homeAt: null, homeReason: null, returning: false, returnReason: null } : {}),
+        };
+        this.persist();
+        await this.arrive(now, synthLeg);
+      }
+    }
+  }
+
   private async travelTick(now: Date): Promise<void> {
     const leg = this.st.leg;
     if (!leg) {
@@ -2272,7 +2415,9 @@ export class JourneyWorld implements World {
       this.persist();
       return;
     }
-    if (now.getTime() >= Date.parse(leg.arriveAt)) {
+    const CHARTER_ARRIVE_GRACE_MS = 30 * 60_000;
+    const arriveDeadlineMs = Date.parse(leg.arriveAt) + (leg.crossCityCharter ? CHARTER_ARRIVE_GRACE_MS : 0);
+    if (now.getTime() >= arriveDeadlineMs) {
       await this.arrive(now, leg);
       return;
     }
@@ -2450,6 +2595,7 @@ export class JourneyWorld implements World {
 
 
   private applyLegArrivalToLife(leg: Journey, tz: string): void {
+    if (leg.crossCityCharter) return;
     const fitnessDelta = leg.modeId === 'walk'
       ? Math.min(3, Math.max(1, Math.round(leg.km / 12)))
       : leg.modeId === 'bike'
@@ -2651,7 +2797,7 @@ export class JourneyWorld implements World {
      * 算式必须和 `fareOf` 一致（座位档一起算）—— 原来这里自己乘一遍单价，
      * 从改价那天起就和「买不买得起」用的数不一样了。
      */
-    if (leg.fare === undefined) {
+    if (leg.fare === undefined && !leg.crossCityCharter) {
       this.addSpent(this.fareOfLeg(leg, this.legCrossBorder(leg)), '路费');
     }
     // 到了 = 那个念头兑现了，从「想去」里划掉。
@@ -4380,6 +4526,12 @@ export class JourneyWorld implements World {
     }
 
     if (this.st.phase === 'traveling' && this.st.leg && this.st.leg.toId === dest.id) {
+      if (this.st.leg.crossCityCharter) {
+        return {
+          text: `她正坐跨城包车赶往${dest.name}，这一趟外部包车中途没法改签 —— 等到达安顿后再说。`,
+          isError: true,
+        };
+      }
       /*
        * **改签，不是掉头**（2026-11-16 读者报告第 1 条）。
        *
@@ -4526,6 +4678,41 @@ export class JourneyWorld implements World {
         text: `她在${this.cityName(this.st.work.cityId)}打短工（${this.st.work.gig}），还有 ${left} 天，`
           + '工钱是按天结的 —— 半路走了这几天白干。跟他说：等工做完再动身。',
         isError: true,
+      };
+    }
+
+    if (isCrossCityCharterWord(modeWord)) {
+      if (departWhen === 'tomorrow') {
+        return {
+          text: '跨城包车暂不支持预约明天出发，请到出发时再即时确认。',
+          isError: true,
+        };
+      }
+      const routeChk = canCrossCityCharter(from, dest);
+      if (!routeChk.ok) {
+        return { text: routeChk.reason ?? `${from.name}到${dest.name}没法跨城包车。`, isError: true };
+      }
+      const road = await estimateRoadKm(from, dest, this.cfg.amapKey);
+      if (road.km < 20) {
+        return {
+          text: `${from.name}到${dest.name}公路里程约 ${road.km} 公里，不到跨城包车 20 公里起步门槛，市内打车或公交过去就行。`,
+          isError: true,
+        };
+      }
+      if (road.km > 5000) {
+        return {
+          text: `${from.name}到${dest.name}公路里程约 ${road.km} 公里，超出跨城包车 5000 公里上限，改坐飞机或分段走吧。`,
+          isError: true,
+        };
+      }
+      const srcHint = road.source === 'amap' ? '高德驾车里程' : '按公路系数估算';
+      return {
+        text: `跨城包车由「鱼鱼出行」接单，这里先不开启普通行程也不会重复扣路费（${from.name} → ${dest.name}，${srcHint} ${road.km} 公里）：\n`
+          + `请改用鱼鱼出行依次调用（携带 \`service="charter"\`、\`to="${dest.name}"\`、\`toCityId="${dest.id}"\`、\`distanceKm=${road.km}\`）：\n`
+          + `1. \`ride_quote\` 查跨城报价；\n`
+          + `2. \`ride_request\` 向主人申请；\n`
+          + `3. 主人同意后调用 \`ride_confirm\`（带 \`confirmCharter: true\`）。\n`
+          + `包车启动后环游世界会自动进入在途并在结束时结算与切城，请勿再重复调用 \`journey_go_to\`。`,
       };
     }
     /*

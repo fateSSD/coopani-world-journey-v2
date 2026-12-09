@@ -1322,14 +1322,15 @@ export const webUiMethods: Record<string, any> = {
       const m = modeById(L.modeId);
       const leftHours = Math.max(0, (Date.parse(L.arriveAt) - now.getTime()) / 3_600_000);
       // 班次是算出来的（同线路同日固定），面板上跟出发事件里说的是同一趟车。
-      const sched = from && to
+      const isCharterLeg = Boolean(L.crossCityCharter || L.seatId === 'cross-city-charter');
+      const sched = !isCharterLeg && from && to
         ? makeSchedule(L.modeId, from, to, localMoment(new Date(L.departedAt), from.tz).dateKey, L.km, L.durationWorldHours, L.seat)
         : null;
       leg = {
         from: from?.name ?? L.fromId,
         to: to?.name ?? L.toId,
-        mode: m?.name ?? L.modeId,
-        code: scheduleText(L.modeId, sched),
+        mode: isCharterLeg ? '跨城包车' : (m?.name ?? L.modeId),
+        code: isCharterLeg ? '' : scheduleText(L.modeId, sched),
         seatId: L.seatId,
         seat: L.seat,
         seatMult: L.seatMult,
