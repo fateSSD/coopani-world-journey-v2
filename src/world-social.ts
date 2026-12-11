@@ -89,7 +89,7 @@ import {
   PLEDGE_TRAVEL_WINDOW_MS, MEET_WAIT_WINDOW_MS, PLEDGE_OFFLINE_THRESHOLD_MS, ASK_TTL_MS, ASK_COOLDOWN_MS,
   MEET_RETRY_MS, MEET_RETRY_MAX_MS,
   ENV_PROMPT_FILE, PKG_VERSION, TICK_MAX_MS, TICK_WORLD_BUDGET_MS, TICK_MIN_MS,
-  HEARTBEAT_MS, SEEN_SAVE_MS, REPORT_RETRY_MS, STAY_DAYS_MIN, STAY_DAYS_MAX,
+  HEARTBEAT_MS, SEEN_SAVE_MS, REPORT_RETRY_MS, STAY_DAYS_MIN, STAY_DAYS_MAX, PARTY_MAX,
   DECIDE_HOUR, STAY_ONE_MORE, GO_HOME_CHANCE, HOME_RADIUS_KM, NOW_TAIL,
   FARE_PER_KM, TRAIN_FAST, TRAIN_SLOW, MEALS_PER_DAY, TIGHT_THRESHOLD,
   PURSE_TIGHT, PURSE_LOW, PURSE_EMPTY, LOW_KM, WORK_DAYS, WORK_PAY_RATE,
@@ -1024,13 +1024,18 @@ export const socialMethods: Record<string, any> = {
     void ackTakenInvites(meet, ackPairs.length ? [] : [one.id], ackPairs);
     this.queueLifeEffect?.('有人接了同行邀约', { vitalsDelta: { social: 12, fun: 6 } });
     /*
-     * 有人接了话 —— 今天这一拍重开（2026-11-20，见 `reopenTodayDecision`）。
+     * 有人接了话 —— **先看凑齐没有**（2026-12-11 Mr.Q）。
      *
-     * 原来认领完就没了下文：`pledge` 写进了状态，但「今天走不走」早上八点已经
-     * 判过并且记进 `decidedOn`，于是她照原计划逛完一整天，明天早上才动身 ——
-     * 而那条事件的语气是「这就得往那儿走」。说了不走，比不说更难受。
+     * 原话：「以前决定过的一次旅游最多六个鱼，可是现在变成只要一个鱼接单就直接出发了」。
+     * 病根是这一句无条件 `reopenTodayDecision`：第一只鱼接下，当天就收拾东西动身，
+     * 剩下四个位置形同虚设 —— 别人还没来得及看见那条邀约，她已经走了。
+     *
+     * 现在：**接满 `PARTY_MAX - 1` 个人才当天走；没满就明早照常出发**。
+     * 不是「不去了」，是「等一晚，看还有没有人来」。
      */
-    const reopen = this.reopenTodayDecision(now);
+    const filled = allNames.length >= PARTY_MAX - 1;
+    const seatsLeft = Math.max(0, PARTY_MAX - 1 - allNames.length);
+    const reopen = filled ? this.reopenTodayDecision(now) : 'wait';
     await this.push(
       'journey.invite',
       `invite-taken-${one.id}`,
@@ -1046,10 +1051,12 @@ export const socialMethods: Record<string, any> = {
           : `\n也得真的往${dest.name}走 —— 路上该多久是多久，不是明天就到。`))
       + (reopen === 'reopened'
         // 重开了决策 ≠ 一定走得了（买不起票、路不通都可能拦下）。所以只说「这就安排」，不替她说「已经上路」。
-        ? `\n（今天剩下的行程会放下 —— 她这就收拾东西去赶车/赶飞机。）`
+        ? `\n（人凑齐了，今天剩下的行程会放下 —— 她这就收拾东西去赶车/赶飞机。）`
         : reopen === 'at-hour'
           ? `\n（今天的决策点还没到 —— 到点会重新判一次，多半直接动身。）`
-          : '')
+          : filled
+            ? ''
+            : `\n（还空着 ${seatsLeft} 个位置，先不动身 —— 明天早上照常出发；这之前还有人想一起，都还来得及。）`)
       + `\n（那边也是这么走的：${useMeet ? `先在${useMeet.name}碰头，` : ''}到了各待 ${one.days} 天，谁先到谁等。）`,
       'flush',
     );

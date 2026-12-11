@@ -629,26 +629,53 @@ test('她睡着的时候接的约：不叫醒她，等醒了再走', async () =>
   } finally { restore(); }
 });
 
-test('别人接了她发的那条：认领之后同样当天就走，不拖到明早', async () => {
+test('一个人接了她发的那条：不当天走 —— 还空着位置，明早再出发', async () => {
   /*
-   * 另一条入口。她发了「有没有人一起去苏州」，别人接了 —— 服务端把这条推回来，
-   * `claimTakenInvite` 认领并写 pledge。这条和 `takeInvite`（她主动接别人的）
-   * 是同一件事的两头，缺口也一样：认领发生在早上八点之后，就不会再走。
+   * 2026-12-11 Mr.Q：「以前决定过的一次旅游最多六个鱼，可是现在变成只要一个鱼接单
+   * 就直接出发了」。
+   *
+   * 原来这条无条件重开今天的决策：第一只鱼接下，她当天收拾东西就走，
+   * 剩下五个位置形同虚设 —— 别人还没看见那条邀约，人已经不在城里了。
+   *
+   * 新规矩：**接满 `PARTY_MAX - 1` 个人才当天走；没满就明早照常出发**。
    */
   const { world, clock, one, restore } = await bootTakeToday(NOW);
   try {
     await world.tick();
     assert.equal(world.st.decidedOn, '2026-11-05', '前提：今天的决策额度已经用掉');
 
-    /* 这一刻起，服务端说「那条被人接了」。 */
+    /* 这一刻起，服务端说「那条被人接了」—— 只来了一个。 */
     globalThis.fetch = inviteReadyServer(one, clock, [one]);
     await world.claimTakenInvite(world.meetOptions(), clock.now);
-    assert.equal(world.st.pledge?.inviteId, one.id, '没认领到');
-    assert.equal(world.st.decidedOn, null, '认领完没有重开今天的决策');
+    assert.equal(world.st.pledge?.inviteId, one.id, '约定本身得写进去');
+    assert.equal(world.st.decidedOn, '2026-11-05', '只来一个人就当天动身，剩下五个位置等于白留');
 
     clock.now = new Date(clock.now.getTime() + 60_000);
     await world.tick();
-    assert.equal(world.st.phase, 'traveling', `认领了还留在城里：${world.st.phase}`);
+    assert.equal(world.st.phase, 'staying', `不该当天出发：${world.st.phase}`);
+  } finally { restore(); }
+});
+
+test('五个人都接上了：人凑齐，当天就走', async () => {
+  const { world, clock, one, restore } = await bootTakeToday(NOW);
+  try {
+    await world.tick();
+    assert.equal(world.st.decidedOn, '2026-11-05', '前提：今天的决策额度已经用掉');
+
+    /* 同一条邀约，服务端为每个接单人回一行（`petId` 各不相同）。 */
+    const five = [1, 2, 3, 4, 5].map((i) => ({
+      ...one,
+      pet: `鱼${i}`,
+      petId: String(i).repeat(16),
+    }));
+    globalThis.fetch = inviteReadyServer(one, clock, five);
+    await world.claimTakenInvite(world.meetOptions(), clock.now);
+    assert.equal(world.st.pledge?.inviteId, one.id);
+    assert.equal(world.st.decidedOn, null, '人凑齐了该重开今天的决策');
+
+    clock.now = new Date(clock.now.getTime() + 60_000);
+    await world.tick();
+    assert.equal(world.st.phase, 'traveling', `凑齐了还留在城里：${world.st.phase}`);
   } finally { restore(); }
 });
 
