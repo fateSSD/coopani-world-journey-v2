@@ -1676,6 +1676,37 @@ export class JourneyWorld implements World {
         if (this.sickUntil().untilMs > nowMs) return;
         if (this.asleepUntil() > nowMs || this.lifeBusyUntilMs() > nowMs) return;
         /*
+         * 他早些时候说了走、可生活层当时还在收尾 —— 到点了，把这一趟补上（2026-12-11）。
+         *
+         * 位置讲究：
+         *  · 排在 busy 检查**之后** —— 她还在吃饭就继续等，不能抢在热饭前头；
+         *  · 排在「出门等点头」**之前** —— 这一趟是他亲口要的，再问一遍是废话。
+         */
+        const pending = this.st.pendingDepart;
+        if (pending && pending.kind === 'depart') {
+          if (nowMs - pending.afterMs >= 24 * 3_600_000) {
+            this.st = { ...this.st, pendingDepart: null };
+            this.persist();
+            this.log?.info(`在等的那一趟（去 ${pending.toId}）拖过一天了，作罢。`);
+          } else if (pending.afterMs > nowMs) {
+            return;
+          } else {
+            const city = cityById(pending.toId);
+            this.st = { ...this.st, pendingDepart: null };
+            this.persist();
+            if (!city) {
+              this.log?.warn(`在等的那一趟目的地「${pending.toId}」认不出来，作罢。`);
+              return;
+            }
+            await this.depart(now, true, {
+              to: city,
+              ...(pending.modeId ? { mode: modeById(pending.modeId) ?? undefined } : {}),
+              ...(pending.modeWord ? { modeWord: pending.modeWord } : {}),
+            });
+            return;
+          }
+        }
+        /*
          * 他开了「出门等点头」：她**不许自己走，但要开口问**。
          *
          * 原来这里只有一句 `return` —— 那条鱼从此再没动过，而且一句话都不说。
@@ -1816,6 +1847,36 @@ export class JourneyWorld implements World {
      */
     opts: { to?: City; mode?: TravelMode; modeWord?: string } = {},
   ): Promise<void> {
+    /*
+     * ---- 生活层还在收尾：这一趟先排着，到点再走（2026-12-11 Mr.Q）----
+     *
+     * 三处入口都要挡：自动巡检（tick 里挡）、他点名（`journey_go_to` 里挡）、
+     * 以及「他在面板上点了好」那一路（`journey_ask` → 这里）——
+     * 最后一处没有文字回执可给，所以挡在这里，记进 pending 让巡检补发。
+     */
+    const realNowMs = this.realNow().getTime();
+    const lifeBusyMs = this.lifeBusyUntilMs();
+    if (lifeBusyMs > realNowMs) {
+      if (opts.to && this.st.phase === 'home') {
+        this.st = {
+          ...this.st,
+          pendingDepart: {
+            kind: 'depart',
+            toId: opts.to.id,
+            modeId: opts.mode?.id ?? null,
+            modeWord: opts.modeWord ?? null,
+            afterMs: lifeBusyMs,
+            reason: '生活层还在收尾',
+          },
+        };
+        this.persist();
+      }
+      this.log?.info(
+        `生活层还没收尾，这一趟（去${opts.to?.name ?? '她挑的下一站'}）先排着，`
+        + `等 ${Math.max(1, Math.ceil((lifeBusyMs - realNowMs) / 60_000))} 分钟后再说。`,
+      );
+      return;
+    }
     if (this.st.phase === 'home') {
       const sick = this.sickUntil();
       if (sick.untilMs > this.realNow().getTime()) {
@@ -4857,6 +4918,85 @@ export class JourneyWorld implements World {
       };
     }
 
+    /*
+     * ---- 生活层还没收尾：等她做完再走（2026-12-11 Mr.Q）----
+     *
+     * 原话：「life 里还在吃饭，journey 一出发 life 这边还在吃饭……
+     * 接到 journey 旅行命令后至少把 life 这边的活干完啊」。
+     *
+     * 自动出发那条路早就挡了（tick 的 home 分支里 `lifeBusyUntilMs() > nowMs → return`），
+     * 可他点名走的是这条 `manual` 路 —— 一条挡都没有，于是人饭吃到一半就上车了。
+     *
+     * **挡回来不等于把他的命令丢掉**：记进 `pendingDepart`，等她这一格到点，
+     * 巡检自己补发这一趟。他不用再说第二遍。
+     */
+    const realNowMs = this.realNow().getTime();
+    const lifeBusyMs = this.lifeBusyUntilMs();
+    if (lifeBusyMs > realNowMs) {
+      const sch = this.readLifeSchedule();
+      const doing = sch?.asleepUntilMs > realNowMs
+        ? '还在睡'
+        : `正在「${sch?.activity?.label ?? '忙生活里的事'}」`;
+      const waitMin = Math.max(1, Math.ceil((lifeBusyMs - realNowMs) / 60_000));
+      /* 在家出发：记进 pending，到点由巡检补发 —— 他不用再说一遍。 */
+      if (this.st.phase === 'home') {
+        this.st = {
+          ...this.st,
+          pendingDepart: {
+            kind: 'depart',
+            toId: dest.id,
+            modeId: mode?.id ?? null,
+            modeWord: wanted || null,
+            afterMs: lifeBusyMs,
+            reason: doing,
+          },
+        };
+        this.persist();
+        return {
+          text: `她这会儿${doing}，还有约 ${waitMin} 分钟才收尾 —— 这一趟先不动身。`
+            + `\n去${dest.name}已经排上了：等她这一格做完，巡检会自己补发，不用你再说一遍。`
+            + '\n跟他讲清：不是不去，是等她把手头这件事做完。别把「还没走」说成「不想去」。',
+        };
+      }
+      /*
+       * 人在异地（`stay`）：这一段路要重排当天行程、退房、退车，不是记一格就能补的，
+       * 所以不排 pending，明说「等她收尾再叫」—— 别留下一个永远不该补发的待办。
+       */
+      return {
+        text: `她这会儿${doing}，还有约 ${waitMin} 分钟才收尾。人在${this.cityName(this.st.hereId)}，`
+          + '这一趟要退房退车、重排今天剩下的事，不是记一笔就能补的 —— 等她做完再叫她一次，这段先不动。'
+          + '\n跟他讲清：不是不去，是等她把手头这件事做完。',
+      };
+    }
+
+    /*
+     * ---- 出门前的账本体检（2026-12-11 Mr.Q：「肥鱼出去旅游都不看自己有多少钱嘛」）----
+     *
+     * 原来这条 `manual` 路上只有 `affordMode` 判「这张票买不买得起」，
+     * 判据是余钱的一半 —— 票钱过了就出发，**整趟要吃要住要玩的钱没人算**，
+     * 也不告诉她（更不告诉他）。于是出现「钱还没攒够人就走了，他反过来补零花钱」。
+     *
+     * 这里补一版整趟账：往返路费 + 最少停留天数的吃住。
+     * 两条线的处理不一样：
+     *  · 差得远（连一半都凑不上）→ **不走**，把差额和三条路摆给他，别硬撑；
+     *  · 差一点 → 照走（他点名的），但回执里必须把账摊开，让他知道走完还剩多少。
+     */
+    const budget = this.homeDepartAffordable(from, dest, km);
+    const ledgerLine = budget.left === null
+      ? '（没记账：这趟不按钱算，别跟他报预算。）'
+      : budget.ok
+        ? `这趟账：往返路费加最少 ${STAY_DAYS_MIN} 天吃住约需 ${budget.need} 元，手上 ${budget.left} 元，走完大约还剩 ${budget.left - budget.need} 元。`
+        : `这趟账：往返路费加最少 ${STAY_DAYS_MIN} 天吃住约需 ${budget.need} 元，手上只有 ${budget.left} 元，差 ${budget.need - budget.left} 元。`;
+    if (budget.left !== null && !budget.ok && budget.left < budget.need * 0.5) {
+      return {
+        text: `钱差得太远，这趟先不走：往${dest.name}往返路费加最少 ${STAY_DAYS_MIN} 天吃住约需 ${budget.need} 元，`
+          + `她手上只有 ${budget.left} 元，差 ${budget.need - budget.left} 元。`
+          + '\n三条路，让他挑一条：① 换座近一点的城；② 到了只待一两天就回；③ 他补上差额（或把「旅行花她的钱」关掉、由他出）。'
+          + '\n别自己硬走 —— 走到一半钱不够，房和票都得退，那不是省钱，是折腾。',
+        isError: true,
+      };
+    }
+
     if (this.st.phase === 'home') {
       await this.depart(now, true, { to: dest, mode: mode ?? undefined, modeWord: wanted });
     } else {
@@ -4888,7 +5028,12 @@ export class JourneyWorld implements World {
         + `${humanHours(leg.durationWorldHours)}。`
         + (beenThere ? `\n（${dest.name}她以前到过 —— 这是「又来」，不是头一回。）` : '')
         + (wanted && leg.modeId !== modeIdOf(wanted) ? '（他要的那种走法用不了，已换成这种，记得说一声。）' : '')
-        + '这件事该跟他说一句 —— 说清去哪、怎么去、大概多久。',
+        /*
+         * 账要跟她一起出门：钱够也报、差一点也报。
+         * 报出来他才看得见「这趟花的是谁的钱、走完还剩多少」，不用等余额见底才发现。
+         */
+        + `\n${ledgerLine}`
+        + '这件事该跟他说一句 —— 说清去哪、怎么去、大概多久、这趟花多少。',
     };
   }
 

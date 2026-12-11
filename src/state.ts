@@ -654,6 +654,29 @@ export interface TripState {
    * 这里记一笔，节拍那边看到就跳过。跨天不影响：键里带日期。
    */
   ateKeys: readonly string[];
+  /**
+   * 「他说走，可生活层那件事还没做完」——等她收尾之后要补的那一趟。
+   *
+   * 2026-12-11 Mr.Q 报：「life 里还在吃饭，journey 一出发 life 这边还在吃饭……
+   * 接到 journey 旅行命令后至少把 life 这边的活干完啊」。
+   *
+   * 病根：自动出发那条路上早就挡了 `lifeBusyUntilMs()`，可**他开口点名
+   * （`journey_go_to` / 他说「好」）走的是 `manual` 那条**，一条没挡 ——
+   * 于是她饭吃到一半提包上车，生活层还在「吃顿好的」。
+   *
+   * 挡回来不等于把他的命令吞掉：记在这里，等她这一格到点，巡检自己补发。
+   */
+  pendingDepart: {
+    /** `depart` = 从家出门；`moveOn` = 人在异地，换下一座城。 */
+    kind: 'depart' | 'moveOn';
+    toId: string;
+    modeId: string | null;
+    modeWord: string | null;
+    /** 真实时刻（ms）：生活层这一格做完、能动身的最早时间。 */
+    afterMs: number;
+    /** 在等什么（回执与事后复盘用，例如「正在『吃顿好的』」）。 */
+    reason: string;
+  } | null;
   /** 正在待的那一天（当地日期键）。跨天时要重排作息表。 */
   stayDateKey: string | null;
   /**
@@ -764,6 +787,7 @@ export function initialState(homeId: string): TripState {
     lodging: null,
     roadMarks: [],
     ateKeys: [],
+    pendingDepart: null,
     stayDateKey: null,
     decidedOn: null,
     announceDepartOn: null,
@@ -1153,6 +1177,22 @@ export class StateStore {
       ateKeys: Array.isArray(r.ateKeys)
         ? (r.ateKeys as unknown[]).filter((x): x is string => typeof x === 'string').slice(-24)
         : [],
+      // 老状态里没有这一格 → `null` = 「没有在等的那一趟」，与旧行为逐位一致。
+      pendingDepart: (() => {
+        const p = r.pendingDepart as Record<string, unknown> | null | undefined;
+        if (!p || typeof p !== 'object') return null;
+        const toId = typeof p.toId === 'string' ? p.toId.trim() : '';
+        const afterMs = Number(p.afterMs);
+        if (!toId || !Number.isFinite(afterMs) || afterMs <= 0) return null;
+        return {
+          kind: p.kind === 'moveOn' ? 'moveOn' as const : 'depart' as const,
+          toId,
+          modeId: typeof p.modeId === 'string' && p.modeId ? p.modeId : null,
+          modeWord: typeof p.modeWord === 'string' && p.modeWord ? p.modeWord : null,
+          afterMs,
+          reason: typeof p.reason === 'string' ? p.reason : '',
+        };
+      })(),
       stayDateKey: typeof r.stayDateKey === 'string' ? r.stayDateKey : null,
       decidedOn: typeof r.decidedOn === 'string' ? r.decidedOn : null,
       // 老状态里没有这两格：当作「没有等着走的那一趟」。
