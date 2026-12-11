@@ -646,6 +646,14 @@ export interface TripState {
    * 结果是「服务区」被推两遍或者「午饭」被吞掉。出发时清空。
    */
   roadMarks: readonly string[];
+  /**
+   * 已经单独给「模拟鱼生」喂过五维的那几顿（键 `<dateKey>|<kind>|<at>`）。
+   *
+   * `journey_eat` 是「现在就去吃」，所以当场就递条子了；可它的时刻如果落在
+   * 今天某个还没走到的三餐格上，节拍走到时又会自动加一次 —— 一顿饭算两回。
+   * 这里记一笔，节拍那边看到就跳过。跨天不影响：键里带日期。
+   */
+  ateKeys: readonly string[];
   /** 正在待的那一天（当地日期键）。跨天时要重排作息表。 */
   stayDateKey: string | null;
   /**
@@ -755,6 +763,7 @@ export function initialState(homeId: string): TripState {
     ownerPlans: [],
     lodging: null,
     roadMarks: [],
+    ateKeys: [],
     stayDateKey: null,
     decidedOn: null,
     announceDepartOn: null,
@@ -1139,6 +1148,10 @@ export class StateStore {
         : [],
       roadMarks: Array.isArray(r.roadMarks)
         ? (r.roadMarks as unknown[]).filter((x): x is string => typeof x === 'string')
+        : [],
+      // 老状态里没有这一格 → 空表 = 「还没单独喂过哪一顿」，与旧行为逐位一致。
+      ateKeys: Array.isArray(r.ateKeys)
+        ? (r.ateKeys as unknown[]).filter((x): x is string => typeof x === 'string').slice(-24)
         : [],
       stayDateKey: typeof r.stayDateKey === 'string' ? r.stayDateKey : null,
       decidedOn: typeof r.decidedOn === 'string' ? r.decidedOn : null,

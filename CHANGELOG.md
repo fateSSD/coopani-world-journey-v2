@@ -1,5 +1,14 @@
 # 更新日志
 
+## 2.15.19 — 2026-12-11（她吃了饭，模拟鱼生那头得真的吃到）
+
+- **修：`journey_eat` 只改日程不反哺五维（Mr.Q 报障：「journey 吃了饭，life 却没有吃饭，饱食度也没回复」）**（`src/world-plan.ts`、`src/state.ts`、`src/describe.ts`、`describe.json`）：
+  - 工具描述写的是「Go eat a dish right now」，实现却只调 `setSlot()` 改那行文字 —— 饱腹一点没动，她嘴上说吃过了、面板上还饿着。现在吃完当场递一张 `food +30` 的条子（查到真店时附一条合口味的好心情）。
+  - 节拍反哺原来只认 `breakfast / lunch / dinner` 三种 kind，落在空档里的自由格（`kind: 'beat'`）永远是零 —— 她自己排的「在巷口小馆吃了碗牛肉面」life 那边无从得知。现在这类格也按加餐给 `food +18`。
+  - 新增 `st.ateKeys`（键 `<dateKey>|<kind>|<at>`）做**一顿只算一次**的判重：`journey_eat` 当场喂过的那一格，节拍再走到时跳过；落点还是今天没到点的三餐格时不当场喂，到点由节拍给一次。
+  - 新增 `test/eat-life-feed.test.mjs` 三条回归（当场去吃、自由格的饭、未来三餐格不叠两份）。
+
+
 ## 2.15.18 — 2026-12-09（跨城包车联动：对接鱼鱼出行 2.0.0+）
 
 - **新：跨城包车完整接入与鱼鱼出行 `2.0.0+` 联调对齐（跨城契约保持兼容）**（`src/bridge.ts`、`src/plan/journey.ts`、`src/geo/amap.ts`、`src/helpers.ts`、`src/state.ts`、`src/world-purse.ts`、`src/world-webui.ts`、`src/describe.ts`、`src/world.ts`）：

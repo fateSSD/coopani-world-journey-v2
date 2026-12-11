@@ -118,6 +118,48 @@ export * from './helpers.ts';
  */
 export const SLOT_NEAR_HOURS = 0.25;
 
+/**
+ * 一格自由作息里是不是在说「吃饭」。
+ *
+ * 只认明确入口的词，不认「汤」「茶」这类会误伤的字（泡汤、茶馆听评弹都不是吃饭）。
+ * 用途只有一个：`kind === 'beat'` 的格子在 `advanceBeats` 里补一张饱腹条子。
+ */
+const MEAL_LIKE_TEXT = /吃|饭|餐|面馆|米粉|粉店|火锅|烧烤|小吃|夜宵|早点|馄饨|饺子|包子|盖饭|粥铺|大排档/;
+
+/** `feedMealToLife()` 只需要宿主这几样东西 —— 抽成自由函数，手搭桩不必再补方法。 */
+export interface MealFeedCtx {
+  st: { ateKeys?: readonly string[] };
+  persist: () => unknown;
+  queueLifeEffect?: (
+    note: string,
+    effect: {
+      vitalsDelta: Partial<Record<'food' | 'energy' | 'clean' | 'fun' | 'social', number>>;
+      moodlet?: { text: string; kind: 'good' | 'bad'; hours: number };
+    },
+  ) => void;
+}
+
+/**
+ * 给一顿饭递一张五维条子，按「哪一格饭」判重（键 `<dateKey>|<kind>|<at>`）。
+ *
+ * 2026-12-11 Mr.Q 报的：「journey 吃了饭，life 却没有吃饭，饱食度也没回复」。
+ * 病根有两层：
+ * ① `journey_eat` 名字就是「现在就去吃」，可它只改了日程那行字，一点五维都没反哺；
+ * ② 节拍反哺只认 `breakfast / lunch / dinner` 三种 kind，落在空档里的自由格
+ *    （`kind: 'beat'`）永远是零 —— 她自己在街边吃碗面，life 那边无从得知。
+ *
+ * 现在两个入口（节拍走到 / 她当场去吃）都走这里，键记下来：**一顿饭只算一次**。
+ */
+export function feedMealToLife(ctx: MealFeedCtx, key: string, note: string, effect: Parameters<NonNullable<MealFeedCtx['queueLifeEffect']>>[1]): boolean {
+  if (!key) return false;
+  const done = ctx.st.ateKeys ?? [];
+  if (done.includes(key)) return false;
+  ctx.st.ateKeys = [...done, key].slice(-24);
+  ctx.persist();
+  ctx.queueLifeEffect?.(note, effect);
+  return true;
+}
+
 export interface LifeSyncInput {
   /** 当地小数小时（例如 9.25 = 09:15） */
   readonly localNow: number;
@@ -1073,6 +1115,19 @@ export const planMethods: Record<string, any> = {
   },
 
 
+  /**
+   * 给一顿饭递一张五维条子，并按「哪一格饭」判重。
+   *
+   * 2026-12-11 Mr.Q 报的：「journey 吃了饭，life 却没有吃饭，饱食度也没回复」。
+   *
+   * 病根有两层：
+   * ① `journey_eat` 是「现在就去吃」，可它只改了日程那行字，**一点五维都没反哺**；
+   * ② 节拍反哺只认 `breakfast / lunch / dinner` 三种 kind，落在空档里的自由格
+   *    （`kind: 'beat'`）永远是零 —— 她自己在街边吃碗面，life 那边不知道。
+   *
+   * 现在两个入口（节拍走到 / 她当场去吃）共用 `feedMealToLife()` 这一个口子，
+   * 键写进 `st.ateKeys`：**一顿饭只算一次**，别一餐给两回饱腹。
+   */
   async advanceBeats(now: Date, city: City, localNow: number, dateKey: string): Promise<void> {
     const plan = this.plan;
     if (!plan) return;
@@ -1139,19 +1194,31 @@ export const planMethods: Record<string, any> = {
       || (lifeSch?.activity && ['eat', 'feast', 'cook', 'supper'].includes(lifeSch.activity.id)),
     );
     for (const b of newlyDue) {
+      const mealKey = `${dateKey}|${b.kind}|${b.at}`;
       if (b.kind === 'breakfast') {
         const vitalsDelta = skipFood
           ? { social: hasMate ? 5 : 2 }
           : { food: 22, social: hasMate ? 5 : 2 };
-        this.queueLifeEffect?.('旅途早饭', { vitalsDelta });
+        feedMealToLife(this, mealKey, '旅途早饭', { vitalsDelta });
       } else if (b.kind === 'lunch' || b.kind === 'dinner') {
         const richMeal = tier === 'luxury' || this.purseRich();
         const vitalsDelta = skipFood
           ? { social: hasMate ? 8 : 2 }
           : { food: richMeal ? 36 : 30, social: hasMate ? 8 : 2 };
-        this.queueLifeEffect?.('旅途正餐', {
+        feedMealToLife(this, mealKey, '旅途正餐', {
           vitalsDelta,
           ...(richMeal ? { moodlet: { text: '在当地吃了顿顺口的好饭', kind: 'good', hours: 3 } } : {}),
+        });
+      } else if (b.kind === 'beat' && MEAL_LIKE_TEXT.test(b.what ?? '')) {
+        /*
+         * 自由格里写成吃饭的，也得算一顿（2026-12-11）。
+         *
+         * `journey_eat` 落成的空档格就是这种 `kind: 'beat'` —— 原来只有
+         * breakfast / lunch / dinner 三格会给饱腹，于是「她今天在街边吃了碗面」
+         * 写在日程上、life 那边一口没吃到。加餐的量比正餐小，按早饭那档的八成算。
+         */
+        feedMealToLife(this, mealKey, '旅途加餐', {
+          vitalsDelta: skipFood ? { social: 1 } : { food: 18 },
         });
       } else if (b.kind === 'activity') {
         const socialBeat = /讲解|导游|搭话|集市|夜市|茶馆|拼桌|老板|聊|民俗|演出|剧场/.test(b.what ?? '');
@@ -2563,7 +2630,7 @@ export const planMethods: Record<string, any> = {
    *
    * `night`（城里夜里那处）不拦：它没有对应的工具和候选表，拦了就是死路。
    */
-  setSlot(timeRaw: string, whatRaw: string, spotRaw = ''): { text: string; isError?: boolean } {
+  setSlot(timeRaw: string, whatRaw: string, spotRaw = ''): { text: string; isError?: boolean; slot?: { at: number; kind: string } } {
     /*
      * 在家也放行（2026-12-05）：她想把「晚上吃火锅」这种本地安排排进去，
      * 卡在 `phase !== 'staying'` 上的话，本地一日游就永远排不了。
@@ -2633,6 +2700,8 @@ export const planMethods: Record<string, any> = {
       return {
         text: `${slotClock(at)} 这一格今天原来空着，记上了：「${what}」。${spotFallbackNote}\n`
           + `今天剩下的：${left || '（没了）'}`,
+        /* 落成哪一格要回给调用方 —— `journey_eat` 要靠它判「这顿该不该当场喂给 life」。 */
+        slot: { at, kind: 'beat' },
       };
     }
     const beat = found.beat;
@@ -2738,6 +2807,7 @@ export const planMethods: Record<string, any> = {
 
     return {
       text: `好，${slotClock(beat.at)} 改成「${what}」。${notes}\n今天剩下的：${after || '（没了）'}`,
+      slot: { at: beat.at, kind: beat.kind },
     };
   },
 
@@ -2789,6 +2859,34 @@ export const planMethods: Record<string, any> = {
 
     const r = this.setSlot(time, what);
     if (r.isError) return r;
+
+    /*
+     * 这顿得**当场记给「模拟鱼生」**（2026-12-11 Mr.Q：「journey 吃了饭，life 却没有吃饭，
+     * 饱食度也没回复」）。
+     *
+     * 这条工具的名字就是「现在就吃」，可原来它只改了日程那行字：life 那边饱腹一点没动，
+     * 她嘴上说吃过了、面板上却还饿着。
+     *
+     * 一个例外：落点还是**今天没到点的三餐格**时先不喂 —— 等节拍走到由
+     * `advanceBeats` 那一支反哺（同样的 +30/22），两边只算一次。
+     */
+    if (r.slot) {
+      const m2 = localMoment(this.worldNow(), here.tz);
+      const key = `${m2.dateKey}|${r.slot.kind}|${r.slot.at}`;
+      const isFixedMeal = r.slot.kind === 'breakfast' || r.slot.kind === 'lunch' || r.slot.kind === 'dinner';
+      const stillAhead = r.slot.at > m2.decimal + 1 / 120;
+      if (!(isFixedMeal && stillAhead)) {
+        const sch = this.readLifeSchedule?.() ?? null;
+        const foodNow = sch?.vitals?.food;
+        const alreadyFull = typeof foodNow === 'number' && foodNow >= 88;
+        feedMealToLife(this, key, '旅途正餐', {
+          vitalsDelta: alreadyFull ? { social: 2 } : { food: 30, social: 2 },
+          ...(top
+            ? { moodlet: { text: `在「${top.name}」吃到合口味的一顿`, kind: 'good' as const, hours: 3 } }
+            : {}),
+        });
+      }
+    }
 
     if (!top) {
       /*

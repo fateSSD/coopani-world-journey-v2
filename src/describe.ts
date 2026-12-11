@@ -381,7 +381,7 @@ export const TOOL_DECLS = [
   {
     name: 'journey_eat',
     description:
-      'Go eat a dish right now: updates meal slot and looks up a real restaurant.',
+      'Go eat a dish right now: updates meal slot, looks up a real restaurant, and restores satiety on the life side.',
     parameters: {
       type: 'object',
       additionalProperties: false,
