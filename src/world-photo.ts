@@ -791,14 +791,17 @@ export const photoMethods: Record<string, any> = {
     const backend = resolveImageBackend(this.cfg);
     const canSendRefs = backend.protocol !== 'comfyui' && this.refsAllowedBackend(backend);
     let personRefActive = false;
+    const outfitChoiceNow = castOn ? this.resolvePhotoOutfit({ dateKey: scene.dateKey, castHint: String(this.cfg.imageCast ?? '') }) : null;
     if (castOn && this.cfg.imageUseRefs && canSendRefs) {
-      const cacheKey = `${scene.dateKey}|${sceneId}|${scene.spot}|${this.cfg.imageCast ?? ''}|${this.cfg.imageRefs ?? ''}|${doing}|${this.cfg.libraryDir ?? ''}`;
+      const cacheKey = `${scene.dateKey}|${sceneId}|${scene.spot}|${this.cfg.imageCast ?? ''}|${this.cfg.imageRefs ?? ''}|${doing}|${outfitChoiceNow?.hint ?? ''}|${this.cfg.libraryDir ?? ''}`;
       const holder = this as { _nowPersonRefCache?: { key: string; at: number; active: boolean } };
       const nowMs = (this.realNow ? this.realNow() : new Date()).getTime();
       if (holder._nowPersonRefCache && holder._nowPersonRefCache.key === cacheKey && nowMs - holder._nowPersonRefCache.at < 30_000) {
         personRefActive = holder._nowPersonRefCache.active;
       } else {
-        const refPaths = this.collectRefPaths('ground', castOn, scene.spot, String(this.cfg.imageCast ?? ''), doing);
+        const refPaths = this.collectRefPaths(
+          'ground', castOn, scene.spot, String(this.cfg.imageCast ?? ''), doing, false, undefined, outfitChoiceNow ? outfitChoiceNow.hint : undefined,
+        );
         personRefActive = refPaths.hasPersonRef && refPaths.paths.length > 0;
         holder._nowPersonRefCache = { key: cacheKey, at: nowMs, active: personRefActive };
       }
@@ -842,8 +845,11 @@ export const photoMethods: Record<string, any> = {
     if (!gate.ok) return '';
     const castOn = this.castDecidedFor(dateKey, gate.sceneId);
     const doing = this.photoDoingNow(city, hour);
+    const outfitChoice = castOn ? this.resolvePhotoOutfit({ dateKey, castHint: String(this.cfg.imageCast ?? '') }) : null;
     const refPaths = this.cfg.imageUseRefs
-      ? this.collectRefPaths('ground', castOn, spot, String(this.cfg.imageCast ?? ''), doing)
+      ? this.collectRefPaths(
+          'ground', castOn, spot, String(this.cfg.imageCast ?? ''), doing, false, undefined, outfitChoice ? outfitChoice.hint : undefined,
+        )
       : { paths: [] as string[], hasPersonRef: false };
     const backend = resolveImageBackend(this.cfg);
     const canSendRefs = backend.protocol !== 'comfyui' && this.refsAllowedBackend(backend);
@@ -862,7 +868,9 @@ export const photoMethods: Record<string, any> = {
       doing,
       castOn,
       personRefActive,
-      libraryHint: this.readLifeLibraryHint('ground', castOn, onRoad ? '' : spot, castOn ? this.cfg.imageCast : '', doing, personRefActive),
+      libraryHint: this.readLifeLibraryHint(
+        'ground', castOn, onRoad ? '' : spot, castOn ? this.cfg.imageCast : '', doing, personRefActive, outfitChoice ? outfitChoice.hint : undefined,
+      ),
       style: shootStyle,
     });
     return `\n（此刻留影实况：${facts.summaryLine}。）`;
@@ -2170,13 +2178,13 @@ export const photoMethods: Record<string, any> = {
     doing = '',
     skipCharacter = false,
     skipOutfit = false,
-    explicitOutfit = '',
+    explicitOutfit?: string,
   ): string {
     if (subject === 'sky') return '';
     try {
       const pack = this.libraryPack();
       if (!pack) return '';
-      const outfitSeed = String(explicitOutfit || '').trim() || pack.outfitHint;
+      const outfitSeed = explicitOutfit !== undefined ? String(explicitOutfit).trim() : pack.outfitHint;
       const parts: string[] = [];
       if (castOn && !skipCharacter) {
         const ch = matchLibraryEntry(
@@ -2186,7 +2194,7 @@ export const photoMethods: Record<string, any> = {
         );
         if (ch) parts.push(ch.appearance);
       }
-      if (castOn && !skipOutfit) {
+      if (castOn && !skipOutfit && !(explicitOutfit !== undefined && !outfitSeed)) {
         const outs = matchOutfitEntries(
           loadLibraryCategory(pack.root, 'outfits'),
           [outfitSeed, doing, castHint],
@@ -2231,17 +2239,21 @@ export const photoMethods: Record<string, any> = {
         };
         if (typeof pub.libraryDir === 'string' && pub.libraryDir.trim()) root = pub.libraryDir.trim();
         const nowMs = this.realNow().getTime();
-        const hasUpd = typeof pub.updatedAt === 'string';
-        const updMs = hasUpd ? Date.parse(pub.updatedAt as string) : NaN;
+        const hasUpd = pub.updatedAt !== undefined;
+        const updMs = typeof pub.updatedAt === 'string' && pub.updatedAt.trim() ? Date.parse(pub.updatedAt) : NaN;
         const staleUpd = hasUpd && (!Number.isFinite(updMs) || Math.abs(nowMs - updMs) > 30 * 60_000);
+        const curCity = this.st ? (this.cityOrNull(this.st.hereId) ?? CITIES[0]) : CITIES[0];
+        const todayKey = localMoment(this.realNow(), curCity?.tz || 'Asia/Shanghai').dateKey;
+        const pubDateKey = typeof pub.outfit?.dateKey === 'string' ? pub.outfit.dateKey.trim() : '';
+        const dateMismatch = Boolean(pubDateKey && pubDateKey !== todayKey);
         if (!staleUpd) {
           const untilMs = typeof pub.activity?.until === 'string' ? Date.parse(pub.activity.until) : NaN;
           const actOut = (!Number.isFinite(untilMs) || untilMs > nowMs) && typeof pub.activity?.outfitHint === 'string'
             ? pub.activity.outfitHint.trim()
             : '';
-          if (actOut && actOut !== '当前穿着') {
+          if (actOut && actOut !== '当前穿着' && !dateMismatch) {
             outfitHint = actOut;
-          } else {
+          } else if (!dateMismatch) {
             const topOut = typeof pub.outfit?.hint === 'string'
               ? pub.outfit.hint.trim()
               : (typeof pub.outfitHint === 'string' ? pub.outfitHint.trim() : '');
@@ -2280,7 +2292,7 @@ export const photoMethods: Record<string, any> = {
     facialRefsOnly = false,
     /** center 模式：由发布规则的 referencePolicy 决定取哪几类素材。 */
     policy?: CenterReferencePolicy,
-    explicitOutfit = '',
+    explicitOutfit?: string,
   ): { paths: string[]; labels: string[]; dropped: string[]; hasPersonRef: boolean } {
     const out: { paths: string[]; labels: string[]; dropped: string[]; hasPersonRef: boolean } = {
       paths: [], labels: [], dropped: [], hasPersonRef: false,
@@ -2321,11 +2333,13 @@ export const photoMethods: Record<string, any> = {
         ) : null, maxCharImgs);
         let outfitAdded = 0;
         if (castOn && allowCharacter && allowOutfit && !facialRefsOnly) {
-          const outfitSeed = String(explicitOutfit || '').trim() || pack.outfitHint;
-          const matchedOutfits = matchOutfitEntries(
-            loadLibraryCategory(pack.root, 'outfits'),
-            [outfitSeed, doing, castHint],
-          );
+          const outfitSeed = explicitOutfit !== undefined ? String(explicitOutfit).trim() : pack.outfitHint;
+          const matchedOutfits = (explicitOutfit !== undefined && !outfitSeed)
+            ? []
+            : matchOutfitEntries(
+                loadLibraryCategory(pack.root, 'outfits'),
+                [outfitSeed, doing, castHint],
+              );
           for (const mo of matchedOutfits) {
             outfitAdded += addEntry(pack.root, 'outfits', mo, 1);
           }

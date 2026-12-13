@@ -1,5 +1,9 @@
 # 更新日志
 
+## 2.15.25 — 2026-12-13（对齐缺时间戳与过期穿搭下的留影提示与参考图一致性）
+
+- **修：`autoPhotoOfferLine()` 与 `photoNowTag()` 在 `life-public.json` 缺顶层 `updatedAt` 或穿搭过期时仍透出「带参考图出镜」提示**（`src/world-photo.ts`）：统一调用 `resolvePhotoOutfit()` 解析当次穿搭并作为 `explicitOutfit` 传给 `collectRefPaths()` 与 `readLifeLibraryHint()`，确保自动留影实况预告、状态标签与实际拍照链路选用同一批参考图。
+
 ## 2.15.24 — 2026-12-13（修复 Life↔Journey 穿搭同步时效与重复拼接）
 
 - **修：过期/停用 Life 穿搭越权覆盖 Journey 当天换装或气温兜底**（`src/world-photo.ts`）：`readLifeOutfitNow()` 与 `libraryPack()` 现严格要求顶层 `updatedAt` 存在且在 30 分钟以内（不再把缺失或格式异常的时间戳判为新鲜），`resolvePhotoOutfit()` 对 `work`/`activity` 等全部来源统一校验 `dateKey`，防止停用后或跨日的 `life-public.json` 残余穿搭永久锁死旅途换装。
