@@ -1165,6 +1165,8 @@ export const photoMethods: Record<string, any> = {
         ? pickFood(city, hour < 10 ? 0 : hour < 15 ? 1 : 2,
           localMoment(this.worldNow(), city.tz).dateKey, typeof this.tasteForPlan === 'function' ? this.tasteForPlan() : undefined)
         : undefined;
+      const destCity = onRoad && this.st.leg ? this.cityOrNull(this.st.leg.toId)?.name : undefined;
+      const classicOutfit = castOn && resolvedOutfit.source !== 'fallback' ? resolvedOutfit.promptText : '';
       const libHintNow = typeof this.readLifeLibraryHint === 'function'
         ? this.readLifeLibraryHint(
           subject,
@@ -1173,12 +1175,10 @@ export const photoMethods: Record<string, any> = {
           castOn ? this.cfg.imageCast : '',
           doingNow,
           personRefActive,
-          Boolean(document),
+          Boolean(document) || Boolean(classicOutfit) || resolvedOutfit.source === 'fallback',
           resolvedOutfit.hint,
         )
         : '';
-      const destCity = onRoad && this.st.leg ? this.cityOrNull(this.st.leg.toId)?.name : undefined;
-      const classicOutfit = castOn && resolvedOutfit.source !== 'fallback' ? resolvedOutfit.promptText : '';
       const facts = photoMethods.buildSceneFacts.call(this, {
         city,
         hour,
@@ -1640,7 +1640,7 @@ export const photoMethods: Record<string, any> = {
       photoCommitted = true;
       this.photoOutcome = 'ok';
       this.photoError = null;
-      if (String(explicitOutfit || '').trim() && !override && !moduleCapture) {
+      if (castOn && subject !== 'sky' && String(explicitOutfit || '').trim() && !override && !moduleCapture) {
         this.st.currentOutfit = {
           hint: String(explicitOutfit).trim(),
           text: resolvedOutfit.promptText,
@@ -2036,10 +2036,10 @@ export const photoMethods: Record<string, any> = {
       };
       if (!raw || typeof raw !== 'object') return null;
       const nowMs = this.realNow().getTime();
-      const hasUpd = typeof raw.updatedAt === 'string' && Number.isFinite(Date.parse(raw.updatedAt));
-      const fresh = !hasUpd || Math.abs(nowMs - Date.parse(raw.updatedAt as string)) <= 30 * 60_000;
+      const updMs = typeof raw.updatedAt === 'string' ? Date.parse(raw.updatedAt) : NaN;
+      if (!Number.isFinite(updMs) || Math.abs(nowMs - updMs) > 30 * 60_000) return null;
       const a = raw.activity;
-      if (fresh && a && typeof a === 'object' && typeof a.outfitHint === 'string' && a.outfitHint.trim() && a.outfitHint.trim() !== '当前穿着') {
+      if (a && typeof a === 'object' && typeof a.outfitHint === 'string' && a.outfitHint.trim() && a.outfitHint.trim() !== '当前穿着') {
         const untilMs = typeof a.until === 'string' ? Date.parse(a.until) : NaN;
         if (!Number.isFinite(untilMs) || untilMs > nowMs) {
           const hint = a.outfitHint.trim();
@@ -2048,7 +2048,7 @@ export const photoMethods: Record<string, any> = {
             text: hint,
             source: a.kind === 'work' ? 'work' : 'activity',
             dateKey: typeof raw.outfit?.dateKey === 'string' ? raw.outfit.dateKey : '',
-            updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : '',
+            updatedAt: raw.updatedAt as string,
           };
         }
       }
@@ -2062,7 +2062,9 @@ export const photoMethods: Record<string, any> = {
           text: typeof o.text === 'string' && o.text.trim() ? o.text.trim() : o.hint.trim(),
           source: src,
           dateKey: typeof o.dateKey === 'string' ? o.dateKey : '',
-          updatedAt: typeof o.updatedAt === 'string' ? o.updatedAt : (typeof raw.updatedAt === 'string' ? raw.updatedAt : ''),
+          updatedAt: typeof o.updatedAt === 'string' && Number.isFinite(Date.parse(o.updatedAt))
+            ? o.updatedAt
+            : (raw.updatedAt as string),
         };
       }
       if (typeof raw.outfitHint === 'string' && raw.outfitHint.trim()) {
@@ -2072,7 +2074,7 @@ export const photoMethods: Record<string, any> = {
           text: hint,
           source: 'unknown',
           dateKey: '',
-          updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : '',
+          updatedAt: raw.updatedAt as string,
         };
       }
       return null;
@@ -2122,7 +2124,7 @@ export const photoMethods: Record<string, any> = {
     );
     const usableLife = lifeOut
       && !(this.st?.phase !== 'home' && isHomeOnly)
-      && !(lifeOut.source === 'manual' && lifeOut.dateKey && lifeOut.dateKey !== opts.dateKey)
+      && !(lifeOut.dateKey && lifeOut.dateKey !== opts.dateKey)
       ? lifeOut
       : null;
     const localCur = this.st?.currentOutfit?.dateKey === opts.dateKey && this.st.currentOutfit.hint.trim()
@@ -2221,24 +2223,34 @@ export const photoMethods: Record<string, any> = {
     if (existsSync(pubFile)) {
       try {
         const pub = JSON.parse(readFileSync(pubFile, 'utf8')) as {
+          updatedAt?: unknown;
           libraryDir?: unknown;
           outfitHint?: unknown;
-          outfit?: { hint?: unknown; source?: unknown } | null;
-          activity?: { outfitHint?: unknown } | null;
+          outfit?: { hint?: unknown; source?: unknown; dateKey?: unknown } | null;
+          activity?: { outfitHint?: unknown; until?: unknown } | null;
         };
         if (typeof pub.libraryDir === 'string' && pub.libraryDir.trim()) root = pub.libraryDir.trim();
-        const actOut = typeof pub.activity?.outfitHint === 'string' ? pub.activity.outfitHint.trim() : '';
-        if (actOut && actOut !== '当前穿着') {
-          outfitHint = actOut;
-        } else {
-          const topOut = typeof pub.outfit?.hint === 'string'
-            ? pub.outfit.hint.trim()
-            : (typeof pub.outfitHint === 'string' ? pub.outfitHint.trim() : '');
-          const isHomeOnly = pub.outfit?.source === 'default'
-            || pub.outfit?.source === 'sleep'
-            || /^(?:日常家居便服|居家服|舒适居家服|居家便装|睡衣|浴袍(?:或.*)?)$/.test(topOut);
-          if (topOut && !(this.st?.phase !== 'home' && isHomeOnly)) {
-            outfitHint = topOut;
+        const nowMs = this.realNow().getTime();
+        const hasUpd = typeof pub.updatedAt === 'string';
+        const updMs = hasUpd ? Date.parse(pub.updatedAt as string) : NaN;
+        const staleUpd = hasUpd && (!Number.isFinite(updMs) || Math.abs(nowMs - updMs) > 30 * 60_000);
+        if (!staleUpd) {
+          const untilMs = typeof pub.activity?.until === 'string' ? Date.parse(pub.activity.until) : NaN;
+          const actOut = (!Number.isFinite(untilMs) || untilMs > nowMs) && typeof pub.activity?.outfitHint === 'string'
+            ? pub.activity.outfitHint.trim()
+            : '';
+          if (actOut && actOut !== '当前穿着') {
+            outfitHint = actOut;
+          } else {
+            const topOut = typeof pub.outfit?.hint === 'string'
+              ? pub.outfit.hint.trim()
+              : (typeof pub.outfitHint === 'string' ? pub.outfitHint.trim() : '');
+            const isHomeOnly = pub.outfit?.source === 'default'
+              || pub.outfit?.source === 'sleep'
+              || /^(?:日常家居便服|居家服|舒适居家服|居家便装|睡衣|浴袍(?:或.*)?)$/.test(topOut);
+            if (topOut && !(this.st?.phase !== 'home' && isHomeOnly)) {
+              outfitHint = topOut;
+            }
           }
         }
       } catch {

@@ -211,6 +211,60 @@ test('Journey {{outfit}} 变量：空闲同步 life-public.json 顶层 outfit，
     const prevReused = await ui.invoke('prompts', 'modulePreview', [{ document: modDoc, cast: true }]);
     assert.match(prevReused.prompt, /outfit: 藏蓝风衣配贝雷帽/);
 
+    // 4) 回归校验：过期 / 缺失 updatedAt 或跨天旧 work/activity 的 life-public.json 绝不覆盖当天穿搭与气温兜底
+    writeFileSync(join(dir, 'life-public.json'), JSON.stringify({
+      schema: 2,
+      libraryDir: libRoot,
+      outfitHint: '已卸载残留制服',
+      outfit: { hint: '已卸载残留制服', text: '已卸载残留制服', source: 'work', dateKey: '2026-12-05' },
+    }));
+    const noTs = world.resolvePhotoOutfit({ dateKey: '2026-12-05', clothingHint: '偏冷 6℃' });
+    assert.equal(noTs.source, 'manual');
+    assert.equal(noTs.hint, '藏蓝风衣配贝雷帽');
+
+    writeFileSync(join(dir, 'life-public.json'), JSON.stringify({
+      schema: 2,
+      updatedAt: new Date(now.getTime() - 45 * 60_000).toISOString(),
+      libraryDir: libRoot,
+      outfitHint: '过期工服',
+      outfit: { hint: '过期工服', text: '过期工服', source: 'work', dateKey: '2026-12-05' },
+    }));
+    const expiredLife = world.resolvePhotoOutfit({ dateKey: '2026-12-05', clothingHint: '偏冷 6℃' });
+    assert.equal(expiredLife.source, 'manual');
+    assert.equal(expiredLife.hint, '藏蓝风衣配贝雷帽');
+
+    writeFileSync(join(dir, 'life-public.json'), JSON.stringify({
+      schema: 2,
+      updatedAt: now.toISOString(),
+      libraryDir: libRoot,
+      outfitHint: '昨日戏服',
+      outfit: { hint: '昨日戏服', text: '昨日戏服', source: 'work', dateKey: '2026-12-04', updatedAt: now.toISOString() },
+    }));
+    const staleDateWork = world.resolvePhotoOutfit({ dateKey: '2026-12-05', clothingHint: '偏冷 6℃' });
+    assert.equal(staleDateWork.source, 'manual');
+    assert.equal(staleDateWork.hint, '藏蓝风衣配贝雷帽');
+
+    // 5) 回归校验：经典模式单次拼接穿着不重复两遍；天空空景不把 explicitOutfit 写入 currentOutfit
+    requests.length = 0;
+    writeFileSync(join(dir, 'life-public.json'), JSON.stringify({
+      schema: 2,
+      updatedAt: now.toISOString(),
+      libraryDir: libRoot,
+      activity: null,
+      outfitHint: '米白针织衫、格纹半裙',
+      outfit: { hint: '米白针织衫、格纹半裙', text: '米白针织衫、格纹半裙', source: 'manual', dateKey: '2026-12-05', updatedAt: new Date(now.getTime() + 60_000).toISOString() },
+    }));
+    const classicOnce = await world.maybePhoto(
+      world.cityOrNull('luoyang'), 14, '2026-12-05', '龙门石窟', null, true, false, '',
+    );
+    assert.equal(classicOnce.ok, true);
+    const matches = requests[0].prompt.match(/软糯米白绞花针织衫/g) ?? [];
+    assert.equal(matches.length, 1);
+
+    const skyRes = await tool.handler({ subject: 'sky', outfit: '晚霞金丝裙' });
+    assert.equal(skyRes.isError, undefined);
+    assert.equal(world.st.currentOutfit?.hint, '藏蓝风衣配贝雷帽');
+
     await world.stop?.();
   } finally {
     globalThis.fetch = realFetch;

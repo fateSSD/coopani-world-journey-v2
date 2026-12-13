@@ -1,5 +1,11 @@
 # 更新日志
 
+## 2.15.24 — 2026-12-13（修复 Life↔Journey 穿搭同步时效与重复拼接）
+
+- **修：过期/停用 Life 穿搭越权覆盖 Journey 当天换装或气温兜底**（`src/world-photo.ts`）：`readLifeOutfitNow()` 与 `libraryPack()` 现严格要求顶层 `updatedAt` 存在且在 30 分钟以内（不再把缺失或格式异常的时间戳判为新鲜），`resolvePhotoOutfit()` 对 `work`/`activity` 等全部来源统一校验 `dateKey`，防止停用后或跨日的 `life-public.json` 残余穿搭永久锁死旅途换装。
+- **修：经典与精简拍图模板连续拼接两遍同一套衣服**（`src/world-photo.ts`、`src/photo.ts`）：已有正式 `classicOutfit` 时向 `readLifeLibraryHint` 传入 `skipOutfit`，并在模板层补充已含服饰文本的去重判断。
+- **修：空景/天空照将 `explicitOutfit` 误持久化并广播为身上穿搭**（`src/world-photo.ts`）：仅在 `castOn && subject !== 'sky'` 时写入 `st.currentOutfit`。
+
 ## 2.15.23 — 2026-12-13（莆田 250 城、Life↔Journey 穿搭双向同步与生图门禁补齐）
 
 - **新增城市：莆田**（总城市数由 249 增至 250）：补齐景点、物价指数、地方菜与风物数据，补齐「妈祖祖庙」至「湄洲岛」渡轮匹配规则，并同步更新管理页面 `/pets` 与 `site/pets.html` 城市表。

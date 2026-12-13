@@ -2295,8 +2295,13 @@ export function photoPrompt(scene: PhotoScene): string {
     return at < 0 ? `${base}${line}` : base.slice(0, at) + line + base.slice(at);
   };
   const libHintNow = (scene.libraryHint ?? '').trim().replace(/。+$/, '');
-  const outfitNow = hasPerson(scene) && scene.outfit?.trim() && !libHintNow.includes('穿着：')
-    ? `穿着：${scene.outfit.trim().replace(/。+$/, '')}`
+  const outfitRaw = scene.outfit?.trim().replace(/。+$/, '') ?? '';
+  const outfitAlreadyInLib = Boolean(outfitRaw) && (
+    libHintNow.includes('穿着：')
+    || libHintNow.includes(outfitRaw)
+  );
+  const outfitNow = hasPerson(scene) && outfitRaw && !outfitAlreadyInLib
+    ? `穿着：${outfitRaw}`
     : '';
   const withLibraryHint = (base: string): string => {
     const merged = [outfitNow, libHintNow].filter(Boolean).join('；');
