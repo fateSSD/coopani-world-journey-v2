@@ -76,13 +76,14 @@ import {
 } from './monthly.ts';
 import {
   shootPhoto, photoPrompt, photoTitle, spotFromBeat, skyOf, nightNegative, shotIsNight,
-  sunAltitude, sunPhase,
+  sunAltitude, sunPhase, daylitAt,
   imagePixelSize, sniffImage, type SkyView, type PhotoSubject,
 } from './photo.ts';
 import {
-  buildPhotoFacts, compileDirectorPrompt, buildCognitionPromptBrief,
+  buildPhotoFacts, compileDirectorPrompt, buildCognitionPromptBrief, clothingForTemp,
   sanitizeDirectorText, type PhotoFacts,
 } from './photo-facts.ts';
+import { spotLook } from './geo/cities.ts';
 import { scalePng } from './png-crop.ts';
 import { shootComfy, parseSize, probeComfyNegative } from './comfy.ts';
 import { resolveImageBackend, presetDefaults } from './image-backend.ts';
@@ -702,6 +703,7 @@ export const photoMethods: Record<string, any> = {
     castOn: boolean;
     personRefActive: boolean;
     libraryHint: string;
+    outfit?: string;
     style: string;
   }): PhotoFacts {
     const month = Number(opts.dateKey.slice(5, 7)) || 1;
@@ -725,6 +727,7 @@ export const photoMethods: Record<string, any> = {
       cast: this.cfg.imageCast,
       personRefActive: opts.personRefActive,
       libraryHint: opts.libraryHint,
+      ...(opts.outfit ? { outfit: opts.outfit } : {}),
       style: opts.style,
       lang: this.cfg.imagePromptLang,
       companion: photoMethods.photoCompanionLabel.call(this, opts.city.id),
@@ -951,6 +954,8 @@ export const photoMethods: Record<string, any> = {
     moduleCapture?: ModuleCapture,
     /** 主会话大肥鱼自拟的照片标题（可选，优先于默认规则命名）。 */
     authoredTitle = '',
+    /** 本次拍摄的显式穿搭描述（可选，与模拟鱼生 `outfit` 变量打通）。 */
+    explicitOutfit = '',
   ): Promise<{ ok: boolean; reason?: string; title?: string; sky?: SkyView; prompt?: string; used?: string[]; model?: string; captureKey?: string }> {
     const previewing = moduleCapture?.mode === 'preview';
     /*
@@ -1103,6 +1108,24 @@ export const photoMethods: Record<string, any> = {
        * 名单里的文件找不到（用户删了、换了库目录），回退到当前配置重新收集，
        * 并在日志里说一句，免得他以为"重拍还是原来那张脸"。
        */
+      const doingNow = typeof this.photoDoingNow === 'function' ? this.photoDoingNow(city, hour) : '';
+      const h24 = ((hour % 24) + 24) % 24;
+      const daylitNow = daylitAt(city.lat ?? 0, month, h24, city.lon, city.tz, day);
+      const tempRawNow = weather ? (daylitNow ? weather.dayTemp : weather.nightTemp) : null;
+      const tempCNow = typeof tempRawNow === 'number' && Number.isFinite(tempRawNow) ? tempRawNow : null;
+      const spotCleanNow = onRoad ? '' : spot;
+      const indoorNow = Boolean(spotCleanNow) && !onRoad && view !== 'sky' && subject === 'ground'
+        && !spotLook(city.id, spotCleanNow) && spotProfile(spotCleanNow).indoor;
+      const clothingHintNow = indoorNow ? '' : clothingForTemp(tempCNow);
+      const resolvedOutfit = typeof this.resolvePhotoOutfit === 'function'
+        ? this.resolvePhotoOutfit({
+            explicitOutfit,
+            dateKey,
+            doing: doingNow,
+            castHint: String(this.cfg.imageCast ?? ''),
+            clothingHint: clothingHintNow,
+          })
+        : { hint: String(explicitOutfit || '').trim(), promptText: String(explicitOutfit || '').trim() || clothingHintNow || '出门便装', source: explicitOutfit ? 'explicit' : 'fallback' };
       const refPick = (() => {
         if (!this.cfg.imageUseRefs) {
           return { paths: [] as string[], labels: [] as string[], dropped: [] as string[], hasPersonRef: false };
@@ -1117,7 +1140,7 @@ export const photoMethods: Record<string, any> = {
         }
         return this.collectRefPaths(
           subject, castOn, spot, String(this.cfg.imageCast ?? ''),
-          this.photoDoingNow(city, hour), Boolean(document), centerPolicy ?? undefined,
+          doingNow, Boolean(document), centerPolicy ?? undefined, resolvedOutfit.hint,
         );
       })();
       const refPack = this.loadRefDataUrls(refPick.paths);
@@ -1138,7 +1161,6 @@ export const photoMethods: Record<string, any> = {
        * 这样「风景写实 + 自拍二次元」才成立 —— 风格和有没有人本来就是两件事。
        */
       const shootStyle = castOn && this.cfg.imageStyleCast ? this.cfg.imageStyleCast : this.cfg.imageStyle;
-      const doingNow = typeof this.photoDoingNow === 'function' ? this.photoDoingNow(city, hour) : '';
       const dishNow = subject === 'food'
         ? pickFood(city, hour < 10 ? 0 : hour < 15 ? 1 : 2,
           localMoment(this.worldNow(), city.tz).dateKey, typeof this.tasteForPlan === 'function' ? this.tasteForPlan() : undefined)
@@ -1152,9 +1174,11 @@ export const photoMethods: Record<string, any> = {
           doingNow,
           personRefActive,
           Boolean(document),
+          resolvedOutfit.hint,
         )
         : '';
       const destCity = onRoad && this.st.leg ? this.cityOrNull(this.st.leg.toId)?.name : undefined;
+      const classicOutfit = castOn && resolvedOutfit.source !== 'fallback' ? resolvedOutfit.promptText : '';
       const facts = photoMethods.buildSceneFacts.call(this, {
         city,
         hour,
@@ -1171,6 +1195,7 @@ export const photoMethods: Record<string, any> = {
         castOn,
         personRefActive,
         libraryHint: libHintNow,
+        ...(classicOutfit ? { outfit: classicOutfit } : {}),
         style: shootStyle,
       });
       const sceneSeed = `${dateKey}:${sceneId}:${spot}:${subject}:${Math.floor(hour)}`;
@@ -1196,6 +1221,7 @@ export const photoMethods: Record<string, any> = {
           ? { ...override.sceneSnapshot }
           : this.buildCenterPhotoScene({
             city, dateKey, hour, spot, onRoad, mode, subject, facts, doingNow, season, direction: directionNow, month, day,
+            outfit: castOn ? resolvedOutfit.promptText : '',
           });
         const compiledCenter = this.imagePromptCenter.compile({
           scene: centerScene,
@@ -1246,6 +1272,7 @@ export const photoMethods: Record<string, any> = {
           dish: dishNow,
           doing: doingNow,
           libraryHint: libHintNow,
+          ...(classicOutfit ? { outfit: classicOutfit } : {}),
           cityIdx: city.priceIdx,
           month,
           day,
@@ -1260,6 +1287,7 @@ export const photoMethods: Record<string, any> = {
           date: dateKey,
           time: `${Math.floor(hour)}:00 (${facts.phaseLabel})`,
           subject,
+          outfit: castOn ? resolvedOutfit.promptText : '',
         }, {
           cast: castOn,
           facialReference: castOn && personRefActive,
@@ -1612,6 +1640,15 @@ export const photoMethods: Record<string, any> = {
       photoCommitted = true;
       this.photoOutcome = 'ok';
       this.photoError = null;
+      if (String(explicitOutfit || '').trim() && !override && !moduleCapture) {
+        this.st.currentOutfit = {
+          hint: String(explicitOutfit).trim(),
+          text: resolvedOutfit.promptText,
+          dateKey,
+          updatedAt: this.realNow().toISOString(),
+        };
+        this.persist();
+      }
       return {
         ok: true,
         title,
@@ -1981,6 +2018,145 @@ export const photoMethods: Record<string, any> = {
   },
 
   /**
+   * 读取模拟鱼生广播的当前穿搭（`activity.outfitHint` 或顶层 `outfit` / `outfitHint`）。
+   */
+  readLifeOutfitNow(): {
+    hint: string;
+    text: string;
+    source: 'manual' | 'work' | 'activity' | 'sleep' | 'default' | 'unknown';
+    dateKey: string;
+    updatedAt: string;
+  } | null {
+    try {
+      const raw = JSON.parse(readFileSync(join(this.opts.dataDir, 'life-public.json'), 'utf8')) as {
+        updatedAt?: unknown;
+        outfitHint?: unknown;
+        outfit?: { hint?: unknown; text?: unknown; source?: unknown; dateKey?: unknown; updatedAt?: unknown } | null;
+        activity?: { kind?: unknown; outfitHint?: unknown; until?: unknown } | null;
+      };
+      if (!raw || typeof raw !== 'object') return null;
+      const nowMs = this.realNow().getTime();
+      const hasUpd = typeof raw.updatedAt === 'string' && Number.isFinite(Date.parse(raw.updatedAt));
+      const fresh = !hasUpd || Math.abs(nowMs - Date.parse(raw.updatedAt as string)) <= 30 * 60_000;
+      const a = raw.activity;
+      if (fresh && a && typeof a === 'object' && typeof a.outfitHint === 'string' && a.outfitHint.trim() && a.outfitHint.trim() !== '当前穿着') {
+        const untilMs = typeof a.until === 'string' ? Date.parse(a.until) : NaN;
+        if (!Number.isFinite(untilMs) || untilMs > nowMs) {
+          const hint = a.outfitHint.trim();
+          return {
+            hint,
+            text: hint,
+            source: a.kind === 'work' ? 'work' : 'activity',
+            dateKey: typeof raw.outfit?.dateKey === 'string' ? raw.outfit.dateKey : '',
+            updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : '',
+          };
+        }
+      }
+      const o = raw.outfit;
+      if (o && typeof o === 'object' && typeof o.hint === 'string' && o.hint.trim()) {
+        const src = o.source === 'manual' || o.source === 'work' || o.source === 'activity' || o.source === 'sleep' || o.source === 'default'
+          ? o.source
+          : 'unknown';
+        return {
+          hint: o.hint.trim(),
+          text: typeof o.text === 'string' && o.text.trim() ? o.text.trim() : o.hint.trim(),
+          source: src,
+          dateKey: typeof o.dateKey === 'string' ? o.dateKey : '',
+          updatedAt: typeof o.updatedAt === 'string' ? o.updatedAt : (typeof raw.updatedAt === 'string' ? raw.updatedAt : ''),
+        };
+      }
+      if (typeof raw.outfitHint === 'string' && raw.outfitHint.trim()) {
+        const hint = raw.outfitHint.trim();
+        return {
+          hint,
+          text: hint,
+          source: 'unknown',
+          dateKey: '',
+          updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : '',
+        };
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  },
+
+  formatOutfitWithLibrary(rawHint: string): string {
+    const clean = String(rawHint || '').trim();
+    if (!clean) return '';
+    try {
+      const pack = this.libraryPack();
+      if (!pack) return clean;
+      const outs = matchOutfitEntries(loadLibraryCategory(pack.root, 'outfits'), [clean]);
+      if (outs.length > 0) {
+        const pieces = outs.map((o) => (o.appearance ? `${o.name}（${o.appearance}）` : o.name));
+        for (const extra of unmatchedOutfitParts(clean, outs)) {
+          if (!pieces.includes(extra)) pieces.push(extra);
+        }
+        return pieces.join('＋');
+      }
+    } catch {
+      // ignore
+    }
+    return clean;
+  },
+
+  resolvePhotoOutfit(opts: {
+    explicitOutfit?: string;
+    dateKey: string;
+    doing?: string;
+    castHint?: string;
+    clothingHint?: string;
+  }): { hint: string; promptText: string; source: 'explicit' | 'manual' | 'life' | 'fallback' } {
+    const explicit = String(opts.explicitOutfit ?? '').trim();
+    if (explicit) {
+      return { hint: explicit, promptText: this.formatOutfitWithLibrary(explicit), source: 'explicit' };
+    }
+    const lifeOut = this.readLifeOutfitNow();
+    const isHomeOnly = Boolean(
+      lifeOut && (
+        lifeOut.source === 'default'
+        || lifeOut.source === 'sleep'
+        || /^(?:日常家居便服|居家服|舒适居家服|居家便装|睡衣|浴袍(?:或.*)?)$/.test(lifeOut.hint)
+      ),
+    );
+    const usableLife = lifeOut
+      && !(this.st?.phase !== 'home' && isHomeOnly)
+      && !(lifeOut.source === 'manual' && lifeOut.dateKey && lifeOut.dateKey !== opts.dateKey)
+      ? lifeOut
+      : null;
+    const localCur = this.st?.currentOutfit?.dateKey === opts.dateKey && this.st.currentOutfit.hint.trim()
+      ? this.st.currentOutfit
+      : null;
+
+    if (usableLife && (usableLife.source === 'work' || usableLife.source === 'activity')) {
+      return {
+        hint: usableLife.hint,
+        promptText: this.formatOutfitWithLibrary(usableLife.hint),
+        source: 'life',
+      };
+    }
+    if (localCur && usableLife) {
+      if (usableLife.source === 'manual') {
+        const localTs = Date.parse(localCur.updatedAt);
+        const lifeTs = Date.parse(usableLife.updatedAt);
+        if (Number.isFinite(lifeTs) && (!Number.isFinite(localTs) || lifeTs > localTs)) {
+          return { hint: usableLife.hint, promptText: this.formatOutfitWithLibrary(usableLife.hint), source: 'life' };
+        }
+      }
+      return { hint: localCur.hint, promptText: this.formatOutfitWithLibrary(localCur.hint), source: 'manual' };
+    }
+    if (localCur) {
+      return { hint: localCur.hint, promptText: this.formatOutfitWithLibrary(localCur.hint), source: 'manual' };
+    }
+    if (usableLife) {
+      return { hint: usableLife.hint, promptText: this.formatOutfitWithLibrary(usableLife.hint), source: 'life' };
+    }
+    const fb = String(opts.clothingHint ?? '').trim() || '出门便装';
+    return { hint: '', promptText: fb, source: 'fallback' };
+  },
+
+  /**
    * 从共享图鉴库（优先读取 `life-public.json` 暴露的 `libraryDir`，否则回退 `<dataDir>/image-library/`）
    * 按名称/别名匹配角色、服饰与场景的视觉锚点（最多 90 字），缺失时返回空串。
    */
@@ -1992,11 +2168,13 @@ export const photoMethods: Record<string, any> = {
     doing = '',
     skipCharacter = false,
     skipOutfit = false,
+    explicitOutfit = '',
   ): string {
     if (subject === 'sky') return '';
     try {
       const pack = this.libraryPack();
       if (!pack) return '';
+      const outfitSeed = String(explicitOutfit || '').trim() || pack.outfitHint;
       const parts: string[] = [];
       if (castOn && !skipCharacter) {
         const ch = matchLibraryEntry(
@@ -2009,13 +2187,13 @@ export const photoMethods: Record<string, any> = {
       if (castOn && !skipOutfit) {
         const outs = matchOutfitEntries(
           loadLibraryCategory(pack.root, 'outfits'),
-          [pack.outfitHint, doing, castHint],
+          [outfitSeed, doing, castHint],
         );
         for (const out of outs) {
           if (out.appearance && !parts.includes(out.appearance)) parts.push(out.appearance);
         }
-        if (pack.outfitHint) {
-          for (const extra of unmatchedOutfitParts(pack.outfitHint, outs)) {
+        if (outfitSeed) {
+          for (const extra of unmatchedOutfitParts(outfitSeed, outs)) {
             if (!parts.includes(extra)) parts.push(extra);
           }
         }
@@ -2034,7 +2212,7 @@ export const photoMethods: Record<string, any> = {
 
   /**
    * 图鉴库定位：优先 `life-public.json` 暴露的绝对路径（跨盘、跨设备都能对上），
-   * 否则回退本扩展 dataDir 下的 `image-library`。顺手带出 `activity.outfitHint`。
+   * 否则回退本扩展 dataDir 下的 `image-library`。顺手带出 `activity.outfitHint` 或顶层 `outfit`。
    */
   libraryPack(): { root: string; outfitHint: string } | null {
     let root = join(this.opts.dataDir, 'image-library');
@@ -2044,10 +2222,25 @@ export const photoMethods: Record<string, any> = {
       try {
         const pub = JSON.parse(readFileSync(pubFile, 'utf8')) as {
           libraryDir?: unknown;
+          outfitHint?: unknown;
+          outfit?: { hint?: unknown; source?: unknown } | null;
           activity?: { outfitHint?: unknown } | null;
         };
         if (typeof pub.libraryDir === 'string' && pub.libraryDir.trim()) root = pub.libraryDir.trim();
-        if (typeof pub.activity?.outfitHint === 'string') outfitHint = pub.activity.outfitHint.trim();
+        const actOut = typeof pub.activity?.outfitHint === 'string' ? pub.activity.outfitHint.trim() : '';
+        if (actOut && actOut !== '当前穿着') {
+          outfitHint = actOut;
+        } else {
+          const topOut = typeof pub.outfit?.hint === 'string'
+            ? pub.outfit.hint.trim()
+            : (typeof pub.outfitHint === 'string' ? pub.outfitHint.trim() : '');
+          const isHomeOnly = pub.outfit?.source === 'default'
+            || pub.outfit?.source === 'sleep'
+            || /^(?:日常家居便服|居家服|舒适居家服|居家便装|睡衣|浴袍(?:或.*)?)$/.test(topOut);
+          if (topOut && !(this.st?.phase !== 'home' && isHomeOnly)) {
+            outfitHint = topOut;
+          }
+        }
       } catch {
         // 破损快照：回退默认目录，不因为一个 JSON 坏了就不拍照
       }
@@ -2075,6 +2268,7 @@ export const photoMethods: Record<string, any> = {
     facialRefsOnly = false,
     /** center 模式：由发布规则的 referencePolicy 决定取哪几类素材。 */
     policy?: CenterReferencePolicy,
+    explicitOutfit = '',
   ): { paths: string[]; labels: string[]; dropped: string[]; hasPersonRef: boolean } {
     const out: { paths: string[]; labels: string[]; dropped: string[]; hasPersonRef: boolean } = {
       paths: [], labels: [], dropped: [], hasPersonRef: false,
@@ -2115,9 +2309,10 @@ export const photoMethods: Record<string, any> = {
         ) : null, maxCharImgs);
         let outfitAdded = 0;
         if (castOn && allowCharacter && allowOutfit && !facialRefsOnly) {
+          const outfitSeed = String(explicitOutfit || '').trim() || pack.outfitHint;
           const matchedOutfits = matchOutfitEntries(
             loadLibraryCategory(pack.root, 'outfits'),
-            [pack.outfitHint, doing, castHint],
+            [outfitSeed, doing, castHint],
           );
           for (const mo of matchedOutfits) {
             outfitAdded += addEntry(pack.root, 'outfits', mo, 1);
@@ -2229,7 +2424,7 @@ export const photoMethods: Record<string, any> = {
 
   buildCenterPhotoScene(opts: {
     city: City; dateKey: string; hour: number; spot: string; onRoad: boolean; mode: string;
-    subject: string; facts: any; doingNow: string; season: string; direction: string; month?: number; day?: number;
+    subject: string; facts: any; doingNow: string; season: string; direction: string; month?: number; day?: number; outfit?: string;
   }): Record<string, unknown> {
     const { city, dateKey, hour, spot, onRoad, mode, subject, facts, doingNow, season } = opts;
     const month = opts.month ?? (Number(dateKey.slice(5, 7)) || 1);
@@ -2245,6 +2440,7 @@ export const photoMethods: Record<string, any> = {
       date: dateKey,
       time: `${Math.floor(hour)}:00 (${facts.phaseLabel})`,
       subject,
+      outfit: String(opts.outfit ?? facts.outfit ?? ''),
       timePhase: this.centerTimePhase(hour, city, month, day),
       shotDirection: opts.direction,
       mode,
@@ -2399,10 +2595,29 @@ export const photoMethods: Record<string, any> = {
       : Boolean(this.cfg.imageCast);
     const castOn = explicitCast ?? this.castDecidedFor(scene.dateKey, sceneId, castConfigured);
     const canSendRefs = backend.protocol !== 'comfyui' && this.refsAllowedBackend(backend);
+    const month = Number(scene.dateKey.slice(5, 7)) || 1;
+    const day = Number(scene.dateKey.slice(8, 10)) || 1;
+    const daylitPrev = daylitAt(scene.city.lat ?? 0, month, ((scene.hour % 24) + 24) % 24, scene.city.lon, scene.city.tz, day);
+    const tempPrevRaw = weather ? (daylitPrev ? weather.dayTemp : weather.nightTemp) : null;
+    const tempPrev = typeof tempPrevRaw === 'number' && Number.isFinite(tempPrevRaw) ? tempPrevRaw : null;
+    const spotCleanPrev = scene.onRoad ? '' : scene.spot;
+    const indoorPrev = Boolean(spotCleanPrev) && !scene.onRoad && subject === 'ground'
+      && !spotLook(scene.city.id, spotCleanPrev) && spotProfile(spotCleanPrev).indoor;
+    const clothingHintPrev = indoorPrev ? '' : clothingForTemp(tempPrev);
+    const explicitOutfitPrev = typeof raw?.outfit === 'string' ? raw.outfit : '';
+    const resolvedOutfitPrev = typeof this.resolvePhotoOutfit === 'function'
+      ? this.resolvePhotoOutfit({
+          explicitOutfit: explicitOutfitPrev,
+          dateKey: scene.dateKey,
+          doing,
+          castHint: String(this.cfg.imageCast ?? ''),
+          clothingHint: clothingHintPrev,
+        })
+      : { hint: explicitOutfitPrev.trim(), promptText: explicitOutfitPrev.trim() || clothingHintPrev || '出门便装', source: explicitOutfitPrev.trim() ? 'explicit' : 'fallback' };
     const refPick = this.cfg.imageUseRefs
       ? this.collectRefPaths(
         subject, castOn, scene.onRoad ? '' : scene.spot, String(this.cfg.imageCast ?? ''),
-        doing, false, policy ?? undefined,
+        doing, false, policy ?? undefined, resolvedOutfitPrev.hint,
       )
       : { paths: [] as string[], labels: [] as string[], dropped: [] as string[], hasPersonRef: false };
     const refPack = this.loadRefDataUrls(refPick.paths);
@@ -2410,9 +2625,10 @@ export const photoMethods: Record<string, any> = {
     const libHint = typeof this.readLifeLibraryHint === 'function'
       ? this.readLifeLibraryHint(
         subject, castOn, scene.onRoad ? '' : scene.spot,
-        castOn ? this.cfg.imageCast : '', doing, personRefActive, false,
+        castOn ? this.cfg.imageCast : '', doing, personRefActive, false, resolvedOutfitPrev.hint,
       )
       : '';
+    const classicOutfitPrev = castOn && resolvedOutfitPrev.source !== 'fallback' ? resolvedOutfitPrev.promptText : '';
     const facts = this.buildSceneFacts({
       city: scene.city,
       hour: scene.hour,
@@ -2427,15 +2643,15 @@ export const photoMethods: Record<string, any> = {
       castOn,
       personRefActive,
       libraryHint: libHint,
+      ...(classicOutfitPrev ? { outfit: classicOutfitPrev } : {}),
       style: this.cfg.imageStyle,
     });
-    const month = Number(scene.dateKey.slice(5, 7)) || 1;
-    const day = Number(scene.dateKey.slice(8, 10)) || 1;
     const season = seasonTagOf(month, scene.city.lat);
     const direction = String(raw?.direction ?? '').trim();
     const snapshot = this.buildCenterPhotoScene({
       city: scene.city, dateKey: scene.dateKey, hour: scene.hour, spot: scene.spot,
       onRoad: scene.onRoad, mode: scene.mode, subject, facts, doingNow: doing, season, direction, month, day,
+      outfit: castOn ? resolvedOutfitPrev.promptText : '',
     });
     const seed = `${scene.dateKey}:${sceneId}:${scene.spot}:${subject}:${Math.floor(scene.hour)}`;
     const preview = this.imagePromptCenter.preview({
@@ -2637,6 +2853,7 @@ export const photoMethods: Record<string, any> = {
     signal?: AbortSignal,
     prompt = '',
     title = '',
+    outfit = '',
   ): Promise<{ text: string }> {
     const cfgProblem = this.photoConfigProblem();
     if (cfgProblem) {
@@ -2678,6 +2895,7 @@ export const photoMethods: Record<string, any> = {
       prompt,
       undefined,
       title,
+      outfit,
     );
 
     if (res.ok) {

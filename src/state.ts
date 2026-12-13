@@ -730,6 +730,8 @@ export interface TripState {
    * 推一条事件 = 她会开口说一句 = **一次模型调用**。所以要封顶（`INVITE_NOTICE_PER_DAY`），
    * 不能「有新的就推」。这个字段就是那个计数器。
    */
+  /** 当日最近一次明确换装/出镜穿搭记忆（经 `journey-public.json` 与模拟鱼生双向同步）。 */
+  currentOutfit?: { hint: string; text?: string; dateKey: string; updatedAt: string } | null;
   inviteNotice: { day: string; n: number } | null;
 }
 
@@ -802,6 +804,7 @@ export function initialState(homeId: string): TripState {
     spotDaysConsumed: 0,
     coreSpotDayKey: null,
     car: null,
+    currentOutfit: null,
     inviteSeen: [],
     inviteNotice: null,
   };
@@ -1302,6 +1305,16 @@ export class StateStore {
         };
       })(),
       // 老状态里没有这两格：当她还没被提醒过任何邀约。
+      currentOutfit: (() => {
+        const o = r.currentOutfit as { hint?: unknown; text?: unknown; dateKey?: unknown; updatedAt?: unknown } | null | undefined;
+        if (!o || typeof o !== 'object') return null;
+        const hint = typeof o.hint === 'string' ? o.hint.trim().slice(0, 160) : '';
+        const dateKey = typeof o.dateKey === 'string' ? o.dateKey.trim() : '';
+        const updatedAt = typeof o.updatedAt === 'string' ? o.updatedAt.trim() : '';
+        if (!hint || !/^\d{4}-\d{2}-\d{2}$/.test(dateKey) || !Number.isFinite(Date.parse(updatedAt))) return null;
+        const text = typeof o.text === 'string' && o.text.trim() ? o.text.trim().slice(0, 320) : undefined;
+        return { hint, ...(text ? { text } : {}), dateKey, updatedAt };
+      })(),
       inviteSeen: Array.isArray(r.inviteSeen)
         ? r.inviteSeen.filter((x): x is string => typeof x === 'string' && !!x).slice(0, 50)
         : [],

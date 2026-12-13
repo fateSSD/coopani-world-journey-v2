@@ -1,5 +1,12 @@
 # 更新日志
 
+## 2.15.23 — 2026-12-13（莆田 250 城、Life↔Journey 穿搭双向同步与生图门禁补齐）
+
+- **新增城市：莆田**（总城市数由 249 增至 250）：补齐景点、物价指数、地方菜与风物数据，补齐「妈祖祖庙」至「湄洲岛」渡轮匹配规则，并同步更新管理页面 `/pets` 与 `site/pets.html` 城市表。
+- **Life ↔ Journey `{{outfit}}` 穿搭双向同步**：对接 `life-public.json` 与 `journey-public.json` 的 `currentOutfit` 时间戳互传与居家锁衣防串，同步 `journey_photo` 可选 `outfit` 参数及昼夜 `daylitAt` / 气温穿衣逻辑。
+- **修：钱包/船票缓存与 `journey_photo` 边界说明**：修复连续快速写档时基于 `mtime+size` 判缓存引起的优惠误算碰撞；补齐 `journey_photo` 工具 `description` / `describe` / `focus` / `prompt` 的真实昼夜、气温穿衣与禁编造约束。
+
+
 ## 2.15.22 — 2026-12-11（清掉一处重复导入：原生加载器下整个模块会直接语法错）
 
 - **修：`src/world.ts` 重复导入 `distanceKm`**（`src/world.ts` 第 25 行与第 30 行）。

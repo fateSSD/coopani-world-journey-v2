@@ -153,7 +153,7 @@
     },
     {
       "name": "journey_photo",
-      "description": "Take a photo now and show it in chat (never ask user to click UI). Pass prompt or describe/focus; view=\"sky\" looks up.",
+      "description": "Take a photo now and show it in chat (never tell the user to press a UI button). Pass prompt or describe/focus; view=\"sky\" looks up (Stars only show when clear/night).",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
@@ -180,19 +180,23 @@
           },
           "describe": {
             "type": "string",
-            "description": "Short frame content (<=120 chars, per journey.imageLang)."
+            "description": "Short frame content (<=120 chars, per journey.imageLang). Never add elements not actually there."
           },
           "focus": {
             "type": "string",
-            "description": "Framing/angle hint (<=40 chars)."
+            "description": "Framing/angle hint (<=40 chars); never add absent elements."
           },
           "prompt": {
             "type": "string",
-            "description": "Full prompt (<=300 chars, per journey.imageLang) matching real lighting/weather/setting."
+            "description": "Full prompt (<=300 chars, per journey.imageLang) matching real daylight/weather/temperature clothing; never add absent elements."
           },
           "title": {
             "type": "string",
             "description": "Concise photo title (<=30 chars)."
+          },
+          "outfit": {
+            "type": "string",
+            "description": "Optional outfit or piece combination for this shot (syncs with Life outfit)."
           }
         }
       },

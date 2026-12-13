@@ -48,6 +48,7 @@ export interface PhotoFactsInput {
   readonly cast?: string;
   readonly personRefActive?: boolean;
   readonly libraryHint?: string;
+  readonly outfit?: string;
   readonly style?: string;
   readonly lang?: 'en' | 'zh';
   readonly companion?: string;
@@ -78,6 +79,7 @@ export interface PhotoFacts {
   readonly cast: string;
   readonly personRefActive: boolean;
   readonly libraryHint: string;
+  readonly outfit: string;
   readonly companion: string;
   readonly visualCue: string;
   readonly skySummary: string;
@@ -210,6 +212,7 @@ export function buildPhotoFacts(input: PhotoFactsInput): PhotoFacts {
   const personRefActive = Boolean(castOn && input.personRefActive);
   const cast = castOn && !personRefActive ? String(input.cast ?? '').trim() : '';
   const libraryHint = String(input.libraryHint ?? '').trim();
+  const outfit = castOn ? String(input.outfit ?? '').trim() : '';
   const dish = subject === 'food' ? String(input.dish ?? '').trim() : '';
   const companion = String(input.companion ?? '').trim();
 
@@ -275,6 +278,7 @@ export function buildPhotoFacts(input: PhotoFactsInput): PhotoFacts {
     cast,
     personRefActive,
     libraryHint,
+    outfit,
     companion,
     visualCue,
     skySummary,
@@ -300,7 +304,9 @@ export function buildCognitionPromptBrief(facts: PhotoFacts, fallbackHint = ''):
   if (facts.weatherText || facts.tempC !== null) {
     lines.push(`- 实时天气与温度：${[facts.weatherText, facts.tempC !== null ? `${Math.round(facts.tempC)}℃` : ''].filter(Boolean).join('，')}`);
   }
-  if (facts.clothingHint && facts.castOn) {
+  if (facts.outfit && facts.castOn) {
+    lines.push(`- 当前穿搭：${facts.outfit}`);
+  } else if (facts.clothingHint && facts.castOn) {
     lines.push(`- 气温着装要求：${facts.clothingHint}`);
   }
   if (!facts.weatherText && facts.feel && !/不冷不热|没什么特别/.test(facts.feel)) {

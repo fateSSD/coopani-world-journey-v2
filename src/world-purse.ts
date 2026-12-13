@@ -776,25 +776,25 @@ export const purseMethods: Record<string, any> = {
     return Boolean(this.cfg.hasLicense);
   },
 
-  /** 读取「模拟鱼生」当前城镇的旅费倍率（townBuffs.travelFareMult），24h 内有效，按 mtimeNs + size 缓存，默认 1。 */
+  /** 读取「模拟鱼生」当前城镇的旅费倍率（townBuffs.travelFareMult），24h 内有效，按文件原文比对缓存，默认 1。 */
   readLifeTravelFareMult(): number {
     const nowMs = this.realNow().getTime();
     const file = join(this.opts.dataDir, 'life-public.json');
     try {
-      const st = statSync(file, { bigint: true });
+      const rawText = readFileSync(file, 'utf8');
       const cached = this.lifeFareMultCache;
-      if (cached && cached.mtimeNs === st.mtimeNs && cached.size === st.size) {
+      if (cached && cached.rawText === rawText) {
         if (!Number.isFinite(cached.updMs) || Math.abs(nowMs - cached.updMs) > 24 * 3_600_000) return 1;
         return cached.value;
       }
-      const raw = JSON.parse(readFileSync(file, 'utf8')) as {
+      const raw = JSON.parse(rawText) as {
         updatedAt?: unknown;
         townBuffs?: { travelFareMult?: unknown };
       };
       const upd = Date.parse(String(raw?.updatedAt ?? ''));
       const val = Number(raw?.townBuffs?.travelFareMult);
       const clamped = Number.isFinite(val) && val > 0 ? Math.max(0.6, Math.min(1.5, val)) : 1;
-      this.lifeFareMultCache = { mtimeNs: st.mtimeNs, size: st.size, updMs: upd, value: clamped };
+      this.lifeFareMultCache = { rawText, updMs: upd, value: clamped };
       if (!Number.isFinite(upd) || Math.abs(nowMs - upd) > 24 * 3_600_000) return 1;
       return clamped;
     } catch {
@@ -1294,6 +1294,14 @@ export const purseMethods: Record<string, any> = {
         seasonTag: seasonTagOf(cityMonth, c.lat),
         weatherCode: weatherCodeOf(activeWeather),
         upcomingTripDays,
+        outfit: (this.st.currentOutfit && this.st.currentOutfit.dateKey === cityMoment.dateKey && this.st.currentOutfit.hint.trim())
+          ? {
+              hint: this.st.currentOutfit.hint.trim(),
+              text: this.st.currentOutfit.text?.trim() || this.st.currentOutfit.hint.trim(),
+              dateKey: this.st.currentOutfit.dateKey,
+              updatedAt: this.st.currentOutfit.updatedAt,
+            }
+          : null,
       });
       const file = join(this.opts.dataDir, PUBLIC_FILE);
       const tmp = `${file}.tmp`;

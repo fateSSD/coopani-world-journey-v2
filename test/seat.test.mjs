@@ -467,19 +467,23 @@ test('游轮/专列未开记账（purse=null）不再 0% 锁死，双港口选�
     assert.equal(w.fareOf('ship', 1000, false, 1), 364);
     assert.match(w.nowSummary(), /港口码头.*游轮或河轮/);
 
-    // 5) 城镇 travelFareMult 折扣生效 & 超 24h 过期回退 1
-    writeFile(join(dir, 'life-public.json'), JSON.stringify({
+    // 5) 城镇 travelFareMult 折扣生效 & 超 24h 过期回退 1（含同时间戳等长文件覆写不碰撞旧缓存）
+    const { utimesSync } = await import('node:fs');
+    const pubFile = join(dir, 'life-public.json');
+    writeFile(pubFile, JSON.stringify({
       schema: 2,
       updatedAt: new Date(w.realNow().getTime() - 10 * 60_000).toISOString(),
       townBuffs: { travelFareMult: 0.85 },
     }), 'utf8');
+    utimesSync(pubFile, 1700000000, 1700000000);
     assert.equal(w.fareOf('ship', 200, false, 1), 95.2);
 
-    writeFile(join(dir, 'life-public.json'), JSON.stringify({
+    writeFile(pubFile, JSON.stringify({
       schema: 2,
       updatedAt: new Date(w.realNow().getTime() - 25 * 3_600_000).toISOString(),
       townBuffs: { travelFareMult: 0.85 },
     }), 'utf8');
+    utimesSync(pubFile, 1700000000, 1700000000);
     assert.equal(w.fareOf('ship', 200, false, 1), 112);
 
     const pub = publicSnapshot({

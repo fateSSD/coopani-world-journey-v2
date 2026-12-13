@@ -2,7 +2,7 @@ export const PROTOCOL = 'coopanion.image-prompts';
 export const ENGINE = 'ipc-template/1';
 export const MAX_BYTES = 2 * 1024 * 1024;
 export const TARGETS = { life: ['photo'], journey: ['photo', 'cover'] };
-export const VARIABLES = ['city','place','weather','season','activity','mood','date','time','subject','timePhase',
+export const VARIABLES = ['city','place','weather','season','activity','mood','date','time','subject','outfit','timePhase',
   'shotDirection','reference.notes','life.room','life.decor','cover.month','cover.title','cover.summary'];
 export const FEATURES = ['negative','reference.character','reference.outfit','reference.scene','reference.props'];
 export const VARIABLE_PATTERN = /\{\{\s*([^{}]*?)\s*\}\}/g;

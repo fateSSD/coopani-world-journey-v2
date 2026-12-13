@@ -815,6 +815,7 @@ export const webUiMethods: Record<string, any> = {
             date: '2026-11-09',
             time: '16:00 (afternoon)',
             subject: 'ground',
+            outfit: '浅色针织衫配风衣',
           };
           return {
             ...compilePromptModules(document, sample, { cast, seed: sample.place, legacy: this.cfg }),
@@ -852,6 +853,7 @@ export const webUiMethods: Record<string, any> = {
             date: '2026-11-09',
             time: '16:00 (afternoon)',
             subject: 'ground',
+            outfit: '浅色针织衫配风衣',
           };
           return {
             ...compilePromptModules(document, sample, { cast, seed: sample.place, legacy: this.cfg }),

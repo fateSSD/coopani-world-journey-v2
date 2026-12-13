@@ -29,7 +29,7 @@ export type PromptModuleScope = (typeof SCOPES)[number];
 export type PromptModuleStrategy = 'modules' | 'combined';
 
 export const SCENE_KEYS = [
-  'city', 'place', 'weather', 'season', 'activity', 'mood', 'date', 'time', 'subject',
+  'city', 'place', 'weather', 'season', 'activity', 'mood', 'date', 'time', 'subject', 'outfit',
 ] as const;
 export type ModuleSceneKey = (typeof SCENE_KEYS)[number];
 
@@ -43,6 +43,7 @@ export const SCENE_FALLBACKS: Readonly<Record<ModuleSceneKey, string>> = Object.
   date: 'today',
   time: 'daytime',
   subject: 'ground',
+  outfit: 'comfortable travel clothing suited to the local weather and activity',
 });
 
 export interface PromptModuleItem {
@@ -124,7 +125,7 @@ const DEFAULT_MODULE_TUPLES: readonly [
   ],
   [
     'outfitSetting', '服装', 'variation', 'scene', 'character', 0,
-    'Let the character freely choose clothing style, silhouette, colors, layers, and footwear suited to their personality, "{{place}}", and context "{{activity}}", varying looks naturally across shots without repeating a default outfit. Match the actual temperature and weather in "{{weather}}" (consistent with local passersby in "{{city}}") rather than relying on the calendar season word "{{season}}" alone.',
+    'Dress the character according to "{{outfit}}" (suited to "{{place}}", "{{activity}}", and real "{{weather}}" temperatures in "{{city}}"). Follow "{{outfit}}" and any explicit clothing details in "Visual reference notes:" ("穿着：...") or "Shot direction:" consistently without randomly switching to an unrelated outfit across shots.',
   ],
   [
     'sceneSetting', '场景', 'variation', 'scene', 'all', 0,
@@ -403,7 +404,7 @@ export function compileModules(
     : 'Frame the location without the main character or any featured subject. Incidental people may remain in the background.');
   if (cast && facialReference) {
     parts.push(
-      "Use the facial reference solely for the main character's facial identity, facial proportions, eye design, and facial illustration style. Choose hairstyle arrangement, accessories, clothing, expression, pose, activity, camera, and composition from the current scene.",
+      "Use the facial reference solely for the main character's facial identity, facial proportions, eye design, and facial illustration style. Choose hairstyle arrangement, accessories, expression, pose, activity, camera, and composition from the current scene, and keep clothing faithful to the specified outfit or \"穿着：...\" note.",
     );
   }
   return { prompt: parts.join('\n\n'), used };

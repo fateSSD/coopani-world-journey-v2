@@ -181,8 +181,8 @@ export class JourneyWorld implements World {
 
   /** 首页卡的读取缓存。`ride-live.json` 一秒内问几次都只读一次盘（面板轮询很密）。 */
   private liveCache: { at: number; value: LiveRide | null } = { at: 0, value: null };
-  /** 城镇出行倍率读取缓存（按 mtimeNs + size 失效，免去 fareOf 选城/选载具循环高频同步 readFile）。 */
-  private lifeFareMultCache: { mtimeNs: bigint; size: bigint; updMs: number; value: number } | null = null;
+  /** 城镇出行倍率读取缓存（按文件原始内容精确比对失效，避免同时间戳等长写入碰撞）。 */
+  private lifeFareMultCache: { rawText: string; updMs: number; value: number } | null = null;
 
   private readonly store: StateStore;
 
@@ -4445,10 +4445,10 @@ export class JourneyWorld implements World {
         return { text: r.text };
       }),
       make('journey_photo', async (args, ctx) => {
-        const a = (args ?? {}) as { view?: string; subject?: string; focus?: string; describe?: string; prompt?: string; title?: string };
+        const a = (args ?? {}) as { view?: string; subject?: string; focus?: string; describe?: string; prompt?: string; title?: string; outfit?: string };
         const subject = (a.subject ?? (a.view === 'sky' ? 'sky' : 'ground')) as PhotoSubject;
         const view = (a.view === 'sky' || subject === 'sky' ? 'sky' : 'ground') as 'ground' | 'sky';
-        return this.takePhotoForUser(view, subject, a.focus ?? '', a.describe ?? '', ctx?.signal, a.prompt ?? '', a.title ?? '');
+        return this.takePhotoForUser(view, subject, a.focus ?? '', a.describe ?? '', ctx?.signal, a.prompt ?? '', a.title ?? '', a.outfit ?? '');
       }, { interruptible: true }),
       make('journey_invite', async (args) => {
         const a = (args ?? {}) as { to?: string; days?: number; note?: string; meet?: string };

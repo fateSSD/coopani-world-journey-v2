@@ -478,6 +478,7 @@ export interface PublicInput {
   readonly seasonTag?: 'spring' | 'summer' | 'autumn' | 'winter';
   readonly weatherCode?: 'clear' | 'rain' | 'snow' | 'wind' | 'hot' | 'cold';
   readonly upcomingTripDays?: number | null;
+  readonly outfit?: { readonly hint: string; readonly text: string; readonly dateKey: string; readonly updatedAt: string } | null;
 }
 
 /**
@@ -550,6 +551,7 @@ export function publicSnapshot(input: PublicInput): Record<string, unknown> {
     ...(input.seasonTag ? { seasonTag: input.seasonTag } : {}),
     ...(input.weatherCode ? { weatherCode: input.weatherCode } : {}),
     ...(input.upcomingTripDays !== undefined ? { upcomingTripDays: input.upcomingTripDays } : {}),
+    ...(input.outfit ? { outfit: { ...input.outfit } } : {}),
     rides: {
       supported: true,
       spendEnabled: money.enabled,

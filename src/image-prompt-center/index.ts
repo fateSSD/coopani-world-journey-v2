@@ -67,6 +67,7 @@ export interface CenterScene {
   date?: string;
   time?: string;
   subject?: string;
+  outfit?: string;
   timePhase?: 'day' | 'night' | 'dawn' | 'dusk' | 'unknown';
   life?: { room?: string; decor?: string };
   cover?: { month?: string; title?: string; summary?: string };

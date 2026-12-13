@@ -71,6 +71,8 @@ export interface PhotoScene {
    * 图鉴库视觉参考（来自 `data/image-library/` 匹配到的角色/服饰/场景特征，可为空）。
    */
   readonly libraryHint?: string;
+  /** 本次拍摄的显式或同步穿搭描述（可为空）。 */
+  readonly outfit?: string;
   /**
    * 她自己写的一句「画面里是什么」（2026-11-10，Mr.Q：「能让桌宠自己写提示词嘛」）。
    *
@@ -1998,6 +2000,9 @@ function minimalPrompt(scene: PhotoScene): string {
   const rawDoing = cleanDoing(scene.doing).replace(/。+$/, '');
   const doing = rawDoing && !isBareSpotDoing(rawDoing, scene.city, scene.spot) ? rawDoing : '';
   const libHint = (scene.libraryHint ?? '').trim().replace(/。+$/, '');
+  const outfit = (cast || scene.castFromRef) && scene.outfit?.trim() && !libHint.includes('穿着：')
+    ? `穿着：${scene.outfit.trim().replace(/。+$/, '')}`
+    : '';
 
   let core = '';
   const veh = (scene.mode ?? '').trim() || '车';
@@ -2058,6 +2063,7 @@ function minimalPrompt(scene: PhotoScene): string {
     focus ? `这一张想这么拍：${focus}。` : '',
     core,
     doingLine,
+    outfit ? `${outfit}。` : '',
     libHint ? `${libHint}。` : '',
     tail,
   ];
@@ -2289,10 +2295,14 @@ export function photoPrompt(scene: PhotoScene): string {
     return at < 0 ? `${base}${line}` : base.slice(0, at) + line + base.slice(at);
   };
   const libHintNow = (scene.libraryHint ?? '').trim().replace(/。+$/, '');
+  const outfitNow = hasPerson(scene) && scene.outfit?.trim() && !libHintNow.includes('穿着：')
+    ? `穿着：${scene.outfit.trim().replace(/。+$/, '')}`
+    : '';
   const withLibraryHint = (base: string): string => {
-    if (!libHintNow) return base;
+    const merged = [outfitNow, libHintNow].filter(Boolean).join('；');
+    if (!merged) return base;
     const at = hardAnchorAt(base);
-    const line = `${libHintNow}。`;
+    const line = `${merged}。`;
     return at < 0 ? `${base}${line}` : base.slice(0, at) + line + base.slice(at);
   };
   const focusNow = cleanPhotoText(scene.focus, 2, 40);
@@ -2674,6 +2684,9 @@ export function photoPrompt(scene: PhotoScene): string {
     cast ? `${CAST_ONE}${cast}。` : '',
     /* 服装不锁（2026-11-20）：理由见 `CAST_REF_LINE`。 */
     scene.castFromRef ? CAST_REF_LINE : '',
+    (cast || scene.castFromRef) && scene.outfit?.trim() && !libHintNow.includes('穿着：') && !sky
+      ? `穿着：${scene.outfit.trim().replace(/。+$/, '')}。`
+      : '',
     libHintNow && !sky ? `${libHintNow}。` : '',
     skyInfo ? `头顶：${skyInfo.told}。` : '',
     /*
