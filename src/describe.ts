@@ -112,15 +112,15 @@ export const TOOL_DECLS = [
         },
         describe: {
           type: 'string',
-          description: 'Short frame content (<=120 chars, per journey.imageLang). Never add elements not actually there.',
+          description: 'Short frame content (<=120 chars, per journey.imageLang).',
         },
         focus: {
           type: 'string',
-          description: 'Framing/angle hint (<=40 chars); never add absent elements.',
+          description: 'Framing/angle hint (<=40 chars).',
         },
         prompt: {
           type: 'string',
-          description: 'Full prompt (<=300 chars, per journey.imageLang) matching real daylight/weather/temperature clothing; never add absent elements.',
+          description: 'Full prompt (<=300 chars, per journey.imageLang). You may name the shooting location and frame content here to override the default real-itinerary location; otherwise it follows real daylight/weather/temperature clothing.',
         },
         title: {
           type: 'string',

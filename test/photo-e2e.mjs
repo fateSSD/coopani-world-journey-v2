@@ -593,6 +593,11 @@ test('工具表里有 journey_photo：七个可选参数 view + subject + descri
    *
    * 和 `focus` 分工：describe = 看到什么，focus = 怎么拍。
    */
+  /*
+   * ── journey 单 3（v5）：放开地点口头覆盖 ──
+   * 上面两段「不能加本来不在那儿的东西」的旧禁令已撤销：prompt 现在可以指定取景地点与画面内容，
+   * 显式写出的新地点优先于当前行程地点，并阻断白天补拍。下面断言按新产品口径检查。
+   */
   assert.deepEqual(
     Object.keys((tool.parameters && tool.parameters.properties) ?? {}),
     ['view', 'subject', 'describe', 'focus', 'prompt', 'title', 'outfit'],
@@ -605,21 +610,23 @@ test('工具表里有 journey_photo：七个可选参数 view + subject + descri
   const promptDesc = String(tool.parameters.properties.prompt?.description ?? '');
   assert.match(promptDesc, /300/, '没说清 prompt 的长度建议上限');
   assert.match(promptDesc, /journey\.imageLang/, 'prompt 描述没指到 journey.imageLang');
-  assert.match(promptDesc, /never add|temperature|daylight/i,
-    'prompt 边界没写清真实昼夜、气温穿衣和禁编造约束');
+  // journey 单 3：prompt 允许口头指定取景地点覆盖默认行程；没写才按真实行程/天气。
+  assert.match(promptDesc, /override the default real-itinerary location/i,
+    'prompt 边界没写清可口头指定地点覆盖默认行程');
+  assert.match(promptDesc, /temperature|daylight/i,
+    'prompt 边界没写清真实昼夜与气温穿衣');
   const descDesc = String(tool.parameters.properties.describe?.description ?? '');
   assert.match(descDesc, /120/, '没说清 120 字上限');
   assert.match(descDesc, /frame content|WHAT IS IN THE FRAME/i, '没说清它管画面内容');
-  assert.match(descDesc, /Never add|do not have/i,
-    '没写「不许加本来不在那儿的东西」—— 这条边界一松，真实性就没了');
+  assert.doesNotMatch(descDesc, /never add|not actually there|do not have/i,
+    'describe 仍写着「不许加本来不在那儿的东西」旧禁令，需与单 3 新产品口径一致');
   /*
-   * `focus` 的边界必须在描述里 —— 只说「补充描述」等于给了她一支笔，
-   * 她会拿去写不存在的花和雪。
+   * `focus` 只管取景；「不许加本来不在那儿的东西」的旧禁令已随单 3 放开。
    */
   const focusDesc = String(tool.parameters.properties.focus?.description ?? '');
   assert.match(focusDesc, /framing|HOW to frame/i, '没说清 focus 管取景');
-  assert.match(focusDesc, /never add absent|not actually there|do not use it to add/i,
-    '没写「不许加本来不在那儿的东西」—— 这条边界一松，真实性就没了');
+  assert.doesNotMatch(focusDesc, /never add|absent elements|not actually there/i,
+    'focus 仍写着旧禁令，需与单 3 新产品口径一致');
   assert.deepEqual(tool.parameters.required ?? [], [], '都不能是必填 —— 不填就是脚下那张');
   assert.ok(tool.tags.includes('write'), '它会花钱、会写照片簿，不该标成只读');
   /*

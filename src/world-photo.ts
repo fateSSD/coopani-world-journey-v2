@@ -116,6 +116,83 @@ import {
 } from './helpers.ts';
 export * from './helpers.ts';
 
+/*
+ * ---------------- 导演词唯一占位符（sentinel）按模板插位去重（journey 单 3） ----------------
+ *
+ * 规则的要点：外部规则包里 `{{shotDirection}}` 可能出现多次（positive 一段、若干 director 模块各一段）。
+ * 绝不能用「全文子串匹配」把导演词删掉去重 —— 导演词恰好是短词（如 `soft`）时，会把固定描述
+ * `soft backlight` 错删成 `backlight`。所以编译期先把唯一的 sentinel 塞进 `shotDirection`，
+ * 编译产物只有模板插位处会出现 sentinel；随后按插入顺序扫 sentinel，首处展开、后续只剥占位符与
+ * 紧邻的空连接符，固定描述一个字都不动。
+ */
+
+/** 造一个不与导演词/模板文案碰撞的唯一占位符。 */
+export function makeShotDirectionSentinel(effectiveDirection: string): string {
+  let token = '__COOP_SHOT_DIR_SLOT_9f7c__';
+  while (String(effectiveDirection ?? '').includes(token)) token += '_x';
+  return token;
+}
+
+/** 剥掉 sentinel 后，把两侧被架空的连接符收拢成一个（保住两侧固定描述）。 */
+function joinAfterSentinelRemoval(left: string, right: string): string {
+  const leftIsLabel = /:\s*$/.test(left);
+  const leftHadComma = /,\s*$/.test(left);
+  const rightHadComma = /^\s*,/.test(right);
+  const l = left.replace(/[\s,;]*$/, '');
+  const r = right.replace(/^[\s,;]*/, '');
+  if (!l) return r;
+  if (!r) return l;
+  // `Framing:` 是标签，后面直接接内容；两侧都有逗号才补回一个逗号，避免 `, ,` 或标签后冒出逗号。
+  const sep = leftIsLabel ? ' ' : (leftHadComma || rightHadComma ? ', ' : ' ');
+  return `${l}${sep}${r}`;
+}
+
+/**
+ * 纯函数：合并 center 编译产物的 positive / directorBrief，按 sentinel 插位去重导演词。
+ *
+ * - 首次插位展开为 `effectiveDirection`；
+ * - 后续插位只删 sentinel 与紧邻空连接符，固定描述（soft shadows / soft backlight 等）原样保留；
+ * - 零处插位（外部规则包没有 `{{shotDirection}}` 槽）时显式 prompt 追加 override 指令、否则普通追加；
+ * - 返回 `directionInserted` 供上层判断是否真的插进过模板。
+ */
+export function mergeCenterPromptWithDirection(
+  compiled: { positive?: string; directorBrief?: string },
+  effectiveDirection: string,
+  isExplicitPrompt: boolean,
+  sentinel: string,
+): { prompt: string; directionInserted: boolean } {
+  const dir = String(effectiveDirection ?? '').trim();
+  const token = String(sentinel ?? '');
+  let inserted = false;
+  const channels: string[] = [];
+  for (const raw of [String(compiled?.positive ?? ''), String(compiled?.directorBrief ?? '')]) {
+    if (!raw.trim()) continue;
+    const parts = token ? raw.split(token) : [raw];
+    if (parts.length === 1) {
+      channels.push(raw.trim());
+      continue;
+    }
+    let acc = parts[0];
+    for (let i = 1; i < parts.length; i += 1) {
+      if (!inserted && dir) {
+        acc += dir + parts[i];
+        inserted = true;
+      } else {
+        acc = joinAfterSentinelRemoval(acc, parts[i]);
+      }
+    }
+    if (acc.trim()) channels.push(acc.trim());
+  }
+  let prompt = channels.join('\n\n');
+  if (!inserted && dir) {
+    const line = isExplicitPrompt
+      ? `Shot direction (override default location/scene if specified): ${dir}`
+      : `Shot direction: ${dir}`;
+    prompt += (prompt ? '\n\n' : '') + line;
+  }
+  return { prompt, directionInserted: inserted };
+}
+
 /* ---------------- 参考图：图鉴条目、体积闸门 ---------------- */
 
 /**
@@ -1020,11 +1097,17 @@ export const photoMethods: Record<string, any> = {
      * 过两天人在西安重拍，按现在的位置算会变成「西安一带的路上」，那是另一张照片。
      */
     const cleanAuthoredTitle = String(authoredTitle || '').trim().slice(0, 30);
+    /*
+     * journey 单 3：只写 prompt、没写 title 时，缺省标题不许带出酒店/旧景点（photo.ts 的
+     * `isLodgingSpot` 分支会把 spot 原样拼进标题）。把 spot 置空，让 photoTitle 只按城市+时段命名。
+     */
+    const hasExplicitPrompt = Boolean(authoredPrompt.trim());
+    const titleSpot = hasExplicitPrompt && !cleanAuthoredTitle && !override?.title ? '' : spot;
     const isInlandVessel = /内河|河轮|游船|江船|画舫/.test(mode);
     const isVessel = /邮轮|游轮|轮渡|渡轮|船/.test(mode);
     const fallbackTitle = onRoad && (subject === 'ground' || subject === 'street')
       ? (isInlandVessel ? `${city.name}一带的江上` : (isVessel ? `${city.name}一带的海上` : `${city.name}一带的路上`))
-      : photoTitle(city.name, spot, hour, view, subject);
+      : photoTitle(city.name, titleSpot, hour, view, subject);
     const title = override?.title ?? (cleanAuthoredTitle || fallbackTitle);
     const reqGen = previewing ? this.photoGeneration : ++this.photoGeneration;
     const bookGen = this.photos.generation();
@@ -1224,13 +1307,23 @@ export const photoMethods: Record<string, any> = {
         /*
          * current 模式：场景用**这张照片当时的快照**，规则用**当前发布**。
          * 没有快照（center 之前拍的老照片）才退回按此刻重算。
+         *
+         * journey 单 3：显式 prompt 要口头覆盖地点；快照重拍（没传新 prompt）要用旧快照里的
+         * shotDirection 保真。两种情况都把它作为 effectiveDirection，仅编译期注入 sentinel，
+         * 快照落盘仍写真正的导演词，不污染 override 带进来的原始快照对象。
          */
-        centerScene = override?.sceneSnapshot && typeof override.sceneSnapshot === 'object'
+        const snapshotScene = override?.sceneSnapshot && typeof override.sceneSnapshot === 'object'
           ? { ...override.sceneSnapshot }
-          : this.buildCenterPhotoScene({
-            city, dateKey, hour, spot, onRoad, mode, subject, facts, doingNow, season, direction: directionNow, month, day,
-            outfit: castOn ? resolvedOutfit.promptText : '',
-          });
+          : null;
+        centerScene = snapshotScene ?? this.buildCenterPhotoScene({
+          city, dateKey, hour, spot, onRoad, mode, subject, facts, doingNow, season, direction: directionNow, month, day,
+          outfit: castOn ? resolvedOutfit.promptText : '',
+          hasExplicitPrompt, cleanAuthoredTitle,
+        });
+        const effectiveDirection = directionNow
+          || (snapshotScene ? String(snapshotScene.shotDirection ?? '').trim() : '');
+        if (effectiveDirection) centerScene.shotDirection = effectiveDirection;
+        const sentinel = effectiveDirection ? makeShotDirectionSentinel(effectiveDirection) : '';
         const compiledCenter = this.imagePromptCenter.compile({
           scene: centerScene,
           cast: castOn,
@@ -1242,13 +1335,15 @@ export const photoMethods: Record<string, any> = {
             hashes: this.hashRefUrls(refPack.urls),
           },
           backendCaps: centerCaps,
-          shotDirection: directionNow,
+          shotDirection: sentinel || directionNow,
         }, 'center', centerSnap);
         if (!compiledCenter.ok) {
           return { ok: false, reason: centerErrorText(compiledCenter.code, compiledCenter.message) };
         }
         centerResult = compiledCenter;
-        prompt = compiledCenter.positive;
+        prompt = sentinel
+          ? mergeCenterPromptWithDirection(compiledCenter, effectiveDirection, hasExplicitPrompt, sentinel).prompt
+          : compiledCenter.positive;
         negative = compiledCenter.negative;
         negativeAction = compiledCenter.negativeAction;
         if (compiledCenter.cached) {
@@ -2451,18 +2546,36 @@ export const photoMethods: Record<string, any> = {
   buildCenterPhotoScene(opts: {
     city: City; dateKey: string; hour: number; spot: string; onRoad: boolean; mode: string;
     subject: string; facts: any; doingNow: string; season: string; direction: string; month?: number; day?: number; outfit?: string;
+    hasExplicitPrompt?: boolean; cleanAuthoredTitle?: string;
   }): Record<string, unknown> {
     const { city, dateKey, hour, spot, onRoad, mode, subject, facts, doingNow, season } = opts;
     const month = opts.month ?? (Number(dateKey.slice(5, 7)) || 1);
     const day = opts.day ?? (Number(dateKey.slice(8, 10)) || 1);
+    /*
+     * journey 单 3：显式 prompt 是「她口头指定的新地点/画面」，绝不能让原行程的酒店房间或旧景点
+     * 从 place / activity / mood 三处渗进去，否则请求体里地点与动作自相矛盾。没有显式 prompt 时
+     * 100% 保持原实景与 21:00–07:00 住处规则。
+     */
+    const hasExplicitPrompt = Boolean(opts.hasExplicitPrompt);
+    const cleanAuthoredTitle = String(opts.cleanAuthoredTitle ?? '').trim();
+    const neutralPlace = cleanAuthoredTitle && !/酒店|房间|住处|宾馆|旅馆|民宿|客栈/i.test(cleanAuthoredTitle)
+      ? `${city.name}·${cleanAuthoredTitle}`
+      : city.name;
     return {
       city: city.name,
-      place: facts.placeLabel || (onRoad ? '路上' : spot) || city.name,
+      place: hasExplicitPrompt
+        ? neutralPlace
+        : (facts.placeLabel || (onRoad ? '路上' : spot) || city.name),
       weather: [facts.weatherText, facts.tempC === null || facts.tempC === undefined ? '' : `${facts.tempC}°C`]
         .filter(Boolean).join(', '),
       season,
-      activity: doingNow,
-      mood: (this.st?.phase === 'home' ? this.readLifeActivityNow()?.scene : '') || facts.phaseLabel,
+      activity: hasExplicitPrompt
+        ? (cleanAuthoredTitle || '按画面描述自由取景')
+        : (doingNow.trim() || (onRoad ? '旅途乘车观景' : (cleanAuthoredTitle
+          || (hour >= 21 || hour < 7 ? '夜间歇息小坐' : '在城里闲逛取材')))),
+      mood: hasExplicitPrompt
+        ? facts.phaseLabel
+        : ((this.st?.phase === 'home' ? this.readLifeActivityNow()?.scene : '') || facts.phaseLabel),
       date: dateKey,
       time: `${Math.floor(hour)}:00 (${facts.phaseLabel})`,
       subject,
@@ -2901,7 +3014,8 @@ export const photoMethods: Record<string, any> = {
       && !this.photos.has(scene.dateKey, scene.city.id)
       && !focus.trim()
       && !describe.trim()
-      && (scene.hour >= 20 || scene.hour < 7 || Boolean(prompt.trim()) || Boolean(title.trim())),
+      && !prompt.trim()
+      && (scene.hour >= 20 || scene.hour < 7 || Boolean(title.trim())),
     );
     const shootHour = useBackfill && pendingBackfill ? pendingBackfill.hour : scene.hour;
     const shootSpot = useBackfill && pendingBackfill && pendingBackfill.spot ? pendingBackfill.spot : scene.spot;
@@ -2943,13 +3057,19 @@ export const photoMethods: Record<string, any> = {
         };
       }
       return {
-        text:
-          `拍好了：${res.title ?? '一张'}，当地 ${hour} 点。这是你脚边这一刻的实景 —— ` +
-          `他要的人和事它拍不出来，别处也拍不到。` +
-          `不在里头就换个题材再拍一张：subject="food"（吃的）/ "street"（街）/ "detail"（一样东西）/ ` +
-          `"festival"（时节），看天用 view="sky"。都没有，就照实说「这会儿 ${hour} 点，那个拍不到」。` +
-          `${noHallucinate}，也别编「手举得低」「镜头钉在地上」这类理由。` +
-          `这一张就够了：同一次回答里别再调第二遍；他过会儿又开口要，那是新的一张，可以拍。`,
+        text: prompt.trim()
+          ? `拍好了：${res.title ?? '一张'}（按你写的画面取景），当地 ${hour} 点。` +
+            `他要的人和事它拍不出来，但别把这张当成脚边实景去描述。` +
+            `不在里头就换个题材再拍一张：subject="food"（吃的）/ "street"（街）/ "detail"（一样东西）/ ` +
+            `"festival"（时节），看天用 view="sky"。都没有，就照实说「这会儿 ${hour} 点，那个拍不到」。` +
+            `${noHallucinate}，也别编「手举得低」「镜头钉在地上」这类理由。` +
+            `这一张就够了：同一次回答里别再调第二遍；他过会儿又开口要，那是新的一张，可以拍。`
+          : `拍好了：${res.title ?? '一张'}，当地 ${hour} 点。这是你脚边这一刻的实景 —— ` +
+            `他想拍别处、要什么画面，写进 prompt 就行（会覆盖默认取景），别处拍不到的人事仍拍不出来。` +
+            `不在里头就换个题材再拍一张：subject="food"（吃的）/ "street"（街）/ "detail"（一样东西）/ ` +
+            `"festival"（时节），看天用 view="sky"。都没有，就照实说「这会儿 ${hour} 点，那个拍不到」。` +
+            `${noHallucinate}，也别编「手举得低」「镜头钉在地上」这类理由。` +
+            `这一张就够了：同一次回答里别再调第二遍；他过会儿又开口要，那是新的一张，可以拍。`,
       };
     }
 
