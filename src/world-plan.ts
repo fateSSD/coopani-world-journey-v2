@@ -1273,12 +1273,24 @@ export const planMethods: Record<string, any> = {
     const ledger: LifeEffectLedger | undefined = this.st.lifeEffectLedger;
     if (!ledger?.scheduledMeals?.length) return 0;
     let flushed = 0;
+    let dirty = false;
     for (const s of [...ledger.scheduledMeals]) {
       const c = typeof this.cityOrNull === 'function' ? this.cityOrNull(s.cityId) : null;
       if (!c) continue;
       const m = localMoment(now, c.tz);
+      /*
+       * 日期必须先于钟点比对（验收 R1）：昨天的预约哪怕钟点还没到今天这一刻，
+       * 也不能在次日同一钟点变成一顿幽灵餐；未来的日子更不能提前结算。
+       */
+      if (s.dateKey < m.dateKey) {
+        ledger.scheduledMeals = ledger.scheduledMeals.filter((x) => x.mealId !== s.mealId);
+        dirty = true;
+        continue;
+      }
+      if (s.dateKey > m.dateKey) continue;
       if (s.at > m.decimal + 1 / 120) continue;
       const key = `meal:${s.mealId}`;
+      const before = flushed;
       if (!hasLifeEffectSent(this, key)) {
         if (queueLifeEffectOnce(this, key, s.label || '预约餐到点结算', {
           vitalsDelta: { food: s.foodGain, social: s.socialGain },
@@ -1286,10 +1298,12 @@ export const planMethods: Record<string, any> = {
         })) flushed++;
       }
       ledger.scheduledMeals = ledger.scheduledMeals.filter((x) => x.mealId !== s.mealId);
+      /* 已发过（或没发成）也要把出账即时落盘，不能等下一次真结算才写。 */
+      if (flushed === before) dirty = true;
       const beat = this.plan?.beats?.find((b: Beat) => b.mealId === s.mealId);
       if (beat) this.markBeatSent(beat);
     }
-    if (flushed) this.persist();
+    if (flushed || dirty) this.persist();
     return flushed;
   },
 

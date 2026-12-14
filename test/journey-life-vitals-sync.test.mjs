@@ -205,16 +205,15 @@ test('判据2：15:30 预约被 adjustPlanForLife 顺延到 16:00，15:40 仍 0 
     w.plan = { ...w.plan, beats: res.plan.beats.filter((b) => !b.mealId) };
     w.plan = w.applyPlanPatches(w.plan, CITY.id, DATE);
     assert.ok(Math.abs(w.plan.beats.find((b) => b.mealId === booked.mealId).at - 16.0) < 0.02, '重排后应恢复 16:00，不是旧 15:30');
+    /* N1：重启桩从落盘 state 读回，不再手写 `at: 16.0` 覆盖。 */
+    w.persist();
+    const loaded = new StateStore(dir).load('lanzhou').state;
+    assert.ok(Math.abs(loaded.lifeEffectLedger.scheduledMeals[0].at - 16.0) < 0.02, '顺延后的 at 必须真的落盘');
     const restart = makeStub(dir, {
       plan: w.plan,
       st: {
+        ...loaded,
         lastBeatKey: `${DATE}|lunch|12.5`,
-        lifeEffectLedger: {
-          sentKeys: w.st.lifeEffectLedger.sentKeys.slice(),
-          bathDoneDays: [],
-          scheduledMeals: w.st.lifeEffectLedger.scheduledMeals.map((x) => ({ ...x, at: 16.0 })),
-        },
-        planPatches: w.st.planPatches.map((x) => ({ ...x })),
       },
     });
     await restart.advanceBeats(new Date(NOON.getTime() + 2 * 3_600_000 + 40 * 60_000), CITY, 15 + 40 / 60, DATE);
@@ -283,6 +282,65 @@ test('判据3：在家预约未来无店名餐 + 重启 → 到点前 0 笔、�
     assert.equal(stub.st.lifeEffectLedger.scheduledMeals.length, 0, '结算后预约出账');
   } finally {
     restore();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('R1 回归：Day1 21:00 预约未到点关机，Day2 09:00 与 21:05 均 0 笔幽灵餐，过期条目落盘清除', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'jr-vitals-crossday-'));
+  try {
+    const store = new StateStore(dir);
+    const ghostId = 'ml_2026-11-09_chongqing_ghost';
+    const futureId = 'ml_2026-11-11_chongqing_future';
+    /* Day1 19:00：一条当晚 21:00 的预约 + 一条后天 08:00 的预约。 */
+    const day1 = makeStub(dir, {
+      now: new Date('2026-11-09T11:00:00Z'),
+      st: {
+        phase: 'staying',
+        hereId: CITY.id,
+        lifeEffectLedger: {
+          sentKeys: [],
+          bathDoneDays: [],
+          scheduledMeals: [
+            {
+              mealId: ghostId, dateKey: '2026-11-09', cityId: CITY.id, at: 21.0,
+              slotKind: 'dinner', label: '旅途正餐', foodGain: 30, socialGain: 2,
+            },
+            {
+              mealId: futureId, dateKey: '2026-11-11', cityId: CITY.id, at: 8.0,
+              slotKind: 'breakfast', label: '旅途正餐', foodGain: 22, socialGain: 2,
+            },
+          ],
+        },
+      },
+    });
+    day1.persist = () => store.save({ ...day1.st, version: 1 });
+    day1.persist();
+
+    /* Day2 09:00 开机：昨天那笔已过期，必须清掉且不发；后天那笔还没到日子，留着。 */
+    const day2now = new Date('2026-11-10T01:00:00Z');
+    const day2 = makeStub(dir, {
+      now: day2now,
+      plan: { beats: [{ at: 9.0, kind: 'beat', what: '早上在城边走走' }] },
+      st: {
+        ...store.load('lanzhou').state,
+        lastBeatKey: '2026-11-09|hotel|21.0',
+      },
+    });
+    day2.persist = () => store.save({ ...day2.st, version: 1 });
+    await day2.advanceBeats(day2now, CITY, 9.0, '2026-11-10');
+    assert.equal(tickets(dir).filter((t) => t.note === '旅途正餐').length, 0, 'Day2 09:00 不发昨天的幽灵餐');
+    const savedMorning = store.load('lanzhou').state.lifeEffectLedger.scheduledMeals;
+    assert.equal(savedMorning.some((x) => x.mealId === ghostId), false, '过期条目要从落盘账本清除');
+    assert.equal(savedMorning.some((x) => x.mealId === futureId), true, '未来日期的条目仍留在账本');
+
+    /* Day2 21:05：昨天的钟点再次到来，同样不能结算。 */
+    const night = new Date('2026-11-10T13:05:00Z');
+    await day2.advanceBeats(night, CITY, 21 + 5 / 60, '2026-11-10');
+    assert.equal(tickets(dir).filter((t) => t.note === '旅途正餐').length, 0, '次日同一钟点仍 0 笔幽灵餐');
+    const savedNight = store.load('lanzhou').state.lifeEffectLedger.scheduledMeals;
+    assert.equal(savedNight.some((x) => x.mealId === ghostId), false, '逐次读盘都不该再见到过期条目');
+  } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
