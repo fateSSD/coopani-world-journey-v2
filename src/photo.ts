@@ -1831,11 +1831,78 @@ export function lightBand(lat: number, month: number, hour: number): LightBand {
  * 所有 `scene.minimal` 场景（包括 `onRoad` 旅途与全部 6 类 `subject`）统一进入 `minimalPrompt()`：
  * 抬头看天（`sky`）直接拼接 `skyOf` 天象结论，在途（`onRoad`）按具体题材（如车上餐食、旅途小物或车窗外风景）生成短句。
  */
-/** 清洗并截断提示词自由文本（去除引号、压缩空白并限制长度）。 */
-function cleanPhotoText(raw: string | undefined, minLen: number, maxLen: number): string {
+/**
+ * 按整数码点权重截断自由文本（单 9：photo.ts / world-photo.ts / photo-facts.ts 共用口径）。
+ *
+ * - 逐 Unicode 码点遍历（`Array.from`），绝不拆断 emoji 的代理对；
+ *   非 ASCII 码点（`codePointAt(0) > 0x7f`，汉字/全角/emoji）计 `20`，ASCII 码点计 `7`；
+ * - 预算 `budget = maxUnits * 20`（例：40 单位 = 800 权 = 33 汉字 660 + 20 ASCII 140，恰好不截）；
+ * - 默认追加的 `'…'` 本身也是非 ASCII 码点，预留 20 权，保证「正文 + 省略号」仍在预算内；
+ * - 只在**完整词边界**回退，没有 24 字符上限：81 字符前缀 + 44 字母长词照样退到长词之前；
+ * - 词字符 `/[A-Za-z0-9_'-]/`，空白/标点/汉字都是边界，故汉字逐字可截、英文不砍半词；
+ * - 超长首词（整个预算内没有任何边界）按不超预算的最大码点前缀截取，绝不返回空串。
+ */
+export function clipPromptByWeight(raw: string, maxUnits: number, opts?: { ellipsis?: boolean }): string {
+  const src = String(raw ?? '');
+  const budget = Math.max(0, Math.floor(maxUnits * 20));
+  const withEllipsis = opts?.ellipsis !== false;
+  // 省略号按非 ASCII 计 20 权，预留后追加它也不会把结果顶出预算。
+  const usable = withEllipsis ? Math.max(0, budget - 20) : budget;
+  const chars = Array.from(src);
+  if (!chars.length) return '';
+
+  // 每个码点的 UTF-16 结束位置（emoji 为 2，其余为 1），切片只在这些位置落刀。
+  const ends: number[] = [];
+  let pos = 0;
+  for (const ch of chars) {
+    pos += ch.length;
+    ends.push(pos);
+  }
+  const weightOf = (cp: number): number => (cp > 0x7f ? 20 : 7);
+  const isWordCp = (cp: number): boolean => cp <= 0x7f && /[A-Za-z0-9_'-]/.test(String.fromCharCode(cp));
+
+  let used = 0;
+  let lastWordEndIdx = 0;
+  for (let i = 0; i < chars.length; i += 1) {
+    const cp = chars[i].codePointAt(0)!;
+    used += weightOf(cp);
+    const curIsWord = isWordCp(cp);
+    const nextIsWord = i + 1 < chars.length && isWordCp(chars[i + 1].codePointAt(0)!);
+    // 当前码点不是词字符（空白/标点/汉字），或当前词恰好在此结束 —— 都是可回退的边界。
+    if ((!curIsWord || !nextIsWord) && used <= usable) lastWordEndIdx = ends[i];
+  }
+
+  // 整串都在预算内：原样返回，不加省略号。
+  if (used <= budget) return src;
+
+  let cutEnd: number;
+  if (lastWordEndIdx > 0) {
+    cutEnd = lastWordEndIdx;
+  } else {
+    // 超长首词：预算内一个完整边界都没有，按最大码点前缀截，绝不空串。
+    let w = 0;
+    cutEnd = 0;
+    for (const ch of chars) {
+      const add = weightOf(ch.codePointAt(0)!);
+      if (w + add > usable) break;
+      w += add;
+      cutEnd += ch.length;
+    }
+    if (cutEnd === 0) cutEnd = chars[0].length;
+  }
+
+  // 收尾：剥掉多余空白与悬空连接符/重复标点，避免截出「半截 and-」「,,」这类尾巴。
+  let out = src.slice(0, cutEnd).replace(/[\s,，、;；:：。.\-–—]+$/, '');
+  if (!out) out = chars[0];
+  if (withEllipsis && !out.endsWith('…')) out += '…';
+  return out;
+}
+
+/** 清洗并截断提示词自由文本（去除引号、压缩空白、按整数码点权重限长）。 */
+function cleanPhotoText(raw: string | undefined, minLen: number, maxUnits: number): string {
   const t = String(raw ?? '').replace(/[「」『』“”"]/g, '').replace(/\s+/g, ' ').trim();
   if (t.length < minLen) return '';
-  return t.length > maxLen ? `${t.slice(0, maxLen)}…` : t;
+  return clipPromptByWeight(t, maxUnits);
 }
 
 const HOTEL_REVIEW_NOISE_RE = /办理入住|办入住|退房|拿房卡|前台|标间|大床房|双床房|性价比|Wi-?Fi|早饭一般|住处很|隔音|床垫|(?:酒店|民宿|青旅|客栈|宾馆|招待所|房间|窗帘|淋浴).{0,6}(?:不错|一般|很好|挺好|挺软|太硬|干净|太差|很差|太脏|便宜|很贵|吵)/i;

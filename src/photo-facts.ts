@@ -15,6 +15,7 @@ import { spotProfile } from './geo/spot-profile.ts';
 import { fmtHour } from './plan/dayplan.ts';
 import {
   cleanDoing,
+  clipPromptByWeight,
   daylitAt,
   isBareSpotDoing,
   minimalLightPart,
@@ -354,11 +355,10 @@ export function sanitizeDirectorText(raw: string): string {
   // 拒绝明显无效/拒答/报错文本，使其回退到模板兜底
   if (s.length < 6) return '';
   if (/^(?:sorry|i cannot|i'm unable|无法|抱歉|对不起|错误|error)/i.test(s)) return '';
-  if (s.length > 360) {
-    const cut = s.slice(0, 360);
-    const stop = Math.max(cut.lastIndexOf('。'), cut.lastIndexOf('.'), cut.lastIndexOf('，'), cut.lastIndexOf(','));
-    s = (stop >= 120 ? cut.slice(0, stop + 1) : cut).trim();
-  }
+  // 单 9：去掉 360 字符硬切，改走整数码点权重路径（360 单位 = 7200 权）。
+  // 纯中文约 360 字、纯英文约 1028 字符都能完整保留，394 / 700 字符英文不再被砍掉末词。
+  // ellipsis:false 沿用主会话/后台导演词不带省略号的旧口径。
+  s = clipPromptByWeight(s, 360, { ellipsis: false });
   return s;
 }
 

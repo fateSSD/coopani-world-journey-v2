@@ -76,7 +76,7 @@ import {
 } from './monthly.ts';
 import {
   shootPhoto, photoPrompt, photoTitle, spotFromBeat, skyOf, nightNegative, shotIsNight,
-  sunAltitude, sunPhase, daylitAt,
+  sunAltitude, sunPhase, daylitAt, clipPromptByWeight,
   imagePixelSize, sniffImage, type SkyView, type PhotoSubject,
 } from './photo.ts';
 import {
@@ -2309,7 +2309,8 @@ export const photoMethods: Record<string, any> = {
       }
       const combined = parts.filter(Boolean).join('，');
       if (!combined) return '';
-      return combined.length > 160 ? `${combined.slice(0, 160)}…` : combined;
+      // 整数码点权重截断（单 9）：200 单位 = 4000 权，英文外观长句按完整词收口、不砍半词。
+      return clipPromptByWeight(combined, 200);
     } catch {
       return '';
     }

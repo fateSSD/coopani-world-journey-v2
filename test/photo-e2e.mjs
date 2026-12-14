@@ -608,7 +608,9 @@ test('工具表里有 journey_photo：七个可选参数 view + subject + descri
    * 只说「写一句画面」等于给她一支笔，她会拿去写不存在的花和雪。
    */
   const promptDesc = String(tool.parameters.properties.prompt?.description ?? '');
-  assert.match(promptDesc, /300/, '没说清 prompt 的长度建议上限');
+  // 单 9：上限改按整数码点权重口径（360 中文 / 约 1000 ASCII），不再是旧的 300 字符。
+  assert.match(promptDesc, /<=360 Chinese chars/, '没说清 prompt 的长度建议上限');
+  assert.match(promptDesc, /codepoint weight/, '没说清 prompt 按整数码点权重计长');
   assert.match(promptDesc, /journey\.imageLang/, 'prompt 描述没指到 journey.imageLang');
   // journey 单 3：prompt 允许口头指定取景地点覆盖默认行程；没写才按真实行程/天气。
   assert.match(promptDesc, /override the default real-itinerary location/i,

@@ -180,15 +180,15 @@
           },
           "describe": {
             "type": "string",
-            "description": "Short frame content (<=120 chars, per journey.imageLang)."
+            "description": "Short frame content (<=120 Chinese chars, or about 340 ASCII chars by integer codepoint weight: 20 per non-ASCII / 7 per ASCII, whole words kept, per journey.imageLang)."
           },
           "focus": {
             "type": "string",
-            "description": "Framing/angle hint (<=40 chars)."
+            "description": "Framing/angle hint (<=40 Chinese chars, or about 110 ASCII chars by integer codepoint weight: 20 per non-ASCII / 7 per ASCII, whole words kept)."
           },
           "prompt": {
             "type": "string",
-            "description": "Full prompt (<=300 chars, per journey.imageLang). You may name the shooting location and frame content here to override the default real-itinerary location; otherwise it follows real daylight/weather/temperature clothing."
+            "description": "Full prompt (<=360 Chinese chars, or about 1000 ASCII chars by integer codepoint weight: 20 per non-ASCII / 7 per ASCII, whole words kept, per journey.imageLang). You may name the shooting location and frame content here to override the default real-itinerary location; otherwise it follows real daylight/weather/temperature clothing."
           },
           "title": {
             "type": "string",
