@@ -1,5 +1,12 @@
 # 更新日志
 
+## 2.16.0 — 2026-12-14（拍照地点可口头覆盖、五维联动补齐与跨天预约防幽灵餐）
+
+- **新增：拍照地点支持 prompt 口头覆盖**：center 接住 `directorBrief` / `shotDirection`，显式 prompt 中立化标题/地点/动作/氛围并阻断白天补拍；导演词唯一 sentinel 按模板插位去重，保住 soft shadows / soft backlight 等固定描述，并同步回执、工具说明与旧禁令断言。
+- **修：旅途与生活五维联动补齐**：稳定 `mealId`、预约防重与洗浴隔离，并补 R1 `town.id` 前缀识别。
+- **修：跨天预约防幽灵餐（R1）与读盘桩（N1）**：按 `dateKey` 比对并出账落盘，避免跨天幽灵餐；N1 桩改为读盘。
+- **修：回程原因全链路保真与 `tripHomeId` 冻结**：含 WebUI 返程预告，回程理由与目的地不再被中途改写。
+
 ## 2.15.25 — 2026-12-13（对齐缺时间戳与过期穿搭下的留影提示与参考图一致性）
 
 - **修：`autoPhotoOfferLine()` 与 `photoNowTag()` 在 `life-public.json` 缺顶层 `updatedAt` 或穿搭过期时仍透出「带参考图出镜」提示**（`src/world-photo.ts`）：统一调用 `resolvePhotoOutfit()` 解析当次穿搭并作为 `explicitOutfit` 传给 `collectRefPaths()` 与 `readLifeLibraryHint()`，确保自动留影实况预告、状态标签与实际拍照链路选用同一批参考图。
