@@ -181,7 +181,9 @@ export const purseMethods: Record<string, any> = {
       announceModeId: null,
       announceModeWord: null,
       announceReturn: false,
-      returnReason: null,
+      // 回程路上停下来打工挣钱，不是收回家的决定 —— 那笔原因要留着，
+      // 不然走到家那天会被记成「自己待够了」（2026-12-14 单 1）。
+      returnReason: this.st.returning ? this.st.returnReason : null,
     };
     this.persist();
     await this.push(
@@ -1860,7 +1862,7 @@ export const purseMethods: Record<string, any> = {
       this.st.phase === 'staying' && this.st.announceDepartOn && (this.st.announceCityId || this.st.announceReturn)
         ? (() => {
           const nextName = this.st.announceReturn
-            ? this.resolveHome().city.name
+            ? this.activeReturnHome().name
             : this.cityName(this.st.announceCityId!);
           const nextMode = this.st.announceModeId ? modeById(this.st.announceModeId as ModeId)?.name : null;
           const isSameDay = this.st.announceDepartOn === localMoment(now, here.tz).dateKey;

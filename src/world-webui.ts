@@ -1616,7 +1616,8 @@ export const webUiMethods: Record<string, any> = {
       announce: (this.st.phase === 'staying' && this.st.announceDepartOn && (this.st.announceCityId || this.st.announceReturn))
         ? {
           on: this.st.announceDepartOn,
-          city: this.st.announceReturn ? home.name : this.cityName(this.st.announceCityId!),
+          // 返程预告读冻结的本趟目的地（兰州），常住地仍显示新家（北京）。
+          city: this.st.announceReturn ? this.activeReturnHome().name : this.cityName(this.st.announceCityId!),
           mode: this.st.announceModeId ? (modeById(this.st.announceModeId)?.name ?? this.st.announceModeId) : null,
           ...(this.st.announceReturn ? { isReturn: true } : {}),
         }

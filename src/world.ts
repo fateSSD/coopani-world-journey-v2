@@ -1115,6 +1115,9 @@ export class JourneyWorld implements World {
     // 后果是：扩展升级加了新字段，文件里还是旧格式，看起来像功能没生效
     // （2026-10-31 我自己就看着空的 `heading` 找了一轮）。
     // 现在无论什么状态，启动后磁盘上一定是完整格式。
+    // 顺带把「家」对齐：上次回程落在旧家 tripHome、而常住地已经搬走时，
+    // 人在家就该立刻站到新家，别等下趟出发才发现起点还是旧的。
+    this.syncHomeCityIfChanged();
     this.persist();
 
     /*
@@ -1246,6 +1249,78 @@ export class JourneyWorld implements World {
 
   /* ---------------- 配置解析 ---------------- */
 
+  /**
+   * 只读同步「模拟鱼生」广播的常住城 `life-public.json.town`（2026-12-14 单 1）。
+   *
+   * 家是两边共用的一个事实：她在生活层搬了家，这一边就该跟着搬。
+   * 只读不写（那边是唯一的写者），文件缺失、格式坏了、名字认不出来，
+   * 一律当「没广播」——退回原来的推断链，绝不为它新建城市。
+   */
+  private readLifeTownCity(): City | null {
+    try {
+      const raw = JSON.parse(readFileSync(join(this.opts.dataDir, 'life-public.json'), 'utf8')) as {
+        town?: { id?: unknown; name?: unknown };
+      };
+      const town = raw?.town;
+      if (!town || typeof town !== 'object') return null;
+      const name = typeof town.name === 'string' ? town.name.trim() : '';
+      const id = typeof town.id === 'string' ? town.id.trim() : '';
+      if (!name && !id) return null;
+      // 先按名字认（含 TOWN_ALIAS 与「XX市」这类后缀规整）。
+      const byName = name ? cityByName(name) : null;
+      if (byName) return byName;
+      // 再按 id 认：别名 id 要能反解；带前缀的 id（如 `town-luhuatang`）取 '-' 后面那截再试。
+      for (const key of [id, id.includes('-') ? id.slice(id.indexOf('-') + 1) : '']) {
+        if (!key) continue;
+        const byId = cityById(key);
+        if (byId) return byId;
+        const byIdName = cityByName(key);
+        if (byIdName) return byIdName;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * 本趟回程的目的地（2026-12-14 单 1）。
+   *
+   * 旅行中一律钉在**出发时的家** `tripHomeId`，不是每次现算的常住地 ——
+   * 否则「兰州出发 → 南京 → 搬家北京」之后回程会跑回北京，和她实际从哪儿出来对不上。
+   * 只有在家（没有本趟）或字段缺失/失效时，才回落到当前常住地。
+   */
+  private activeReturnHome(): City {
+    if (this.st.phase !== 'home') {
+      const frozenId = this.st.tripHomeId;
+      if (frozenId) {
+        const frozen = cityById(frozenId);
+        if (frozen) return frozen;
+      }
+    }
+    return this.resolveHome().city;
+  }
+
+  /**
+   * 把「家」的变更同步进位置（2026-12-14 单 1）。
+   *
+   * 在家：家搬哪、人就在哪，下一趟也从新家出发（刚结束一趟、人还站在旧家的
+   * `tripHome` 时同样适用）。
+   * 旅行中：只更新 `homeId`；`hereId` 与 `tripHomeId` 是本趟的基准，冻结不动。
+   * 老档没有 `tripHomeId` 时先补冻旧家，再更新 `homeId`。
+   */
+  private syncHomeCityIfChanged(): void {
+    const home = this.resolveHome().city;
+    if (this.st.phase === 'home') {
+      if (this.st.homeId === home.id && this.st.hereId === home.id && this.st.tripHomeId === home.id) return;
+      this.st = { ...this.st, homeId: home.id, hereId: home.id, tripHomeId: home.id };
+    } else {
+      if (this.st.homeId === home.id) return;
+      this.st = { ...this.st, homeId: home.id, tripHomeId: this.st.tripHomeId ?? this.st.homeId };
+    }
+    this.persist();
+  }
+
   /** 出发地。填了不认识的名字要**说出来**，别默默换成默认城市。 */
   private resolveHome(): { city: City; problem: string | null } {
     const raw = this.cfg.homeCity.trim();
@@ -1255,6 +1330,12 @@ export class JourneyWorld implements World {
       const fallback = cityByName('兰州') ?? CITIES[0];
       return { city: fallback, problem: `出发地「${raw}」不在内置城市表里，先按${fallback.name}算。` };
     }
+    /*
+     * ② 生活层广播的常住城（2026-12-14 单 1）：她在「模拟鱼生」里搬了家，
+     * 这边跟着搬。这是真实迁居，不是「没配置」，所以不带警示语。
+     */
+    const lifeTown = this.readLifeTownCity();
+    if (lifeTown) return { city: lifeTown, problem: null };
     /*
      * ## 没填出发地：**家只推断一次，之后就钉住**（2026-11-24 读者报告）
      *
@@ -1901,6 +1982,9 @@ export class JourneyWorld implements World {
       if (boot < 7 || boot >= 21) return;
     }
 
+    // 休息期结束、准备这一趟时，把人从「上趟回程落脚的旧家」挪到当前常住地，
+    // 并把 tripHomeId 换成新家 —— 下趟从新家出发，回程也回新家。
+    if (this.st.phase === 'home') this.syncHomeCityIfChanged();
     const home = this.resolveHome().city;
     const from = this.cityOrNull(this.st.hereId) ?? home;
 
@@ -3178,7 +3262,7 @@ export class JourneyWorld implements World {
          * 走到家这一刻手上已经没有这个信息，不留这一笔就一律算成「待够了」。
          */
         await this.flushPendingStayReview(now, here, moment.decimal, moment.dateKey, lifeSch);
-        if (nightsHere >= 1) await this.goHome(now, here, this.st.returnReason ?? 'called');
+        if (nightsHere >= 1) await this.goHome(now, here, this.st.returnReason ?? 'done');
         return;
       }
 
@@ -3510,7 +3594,8 @@ export class JourneyWorld implements World {
     if (!here) return { ok: false, text: '不知道她此刻在哪，叫不回来' };
     if (this.st.phase === 'home') return { ok: false, text: '她已经在家了' };
     if (this.st.returning) return { ok: false, text: '她已经在往回走了' };
-    const home = this.resolveHome().city;
+    // 叫回也回「本趟出发时的家」：旅行中搬了家，不能把她叫去新家。
+    const home = this.activeReturnHome();
     const km = Math.round(distanceKm(here, home));
     if (this.st.work) this.st = { ...this.st, work: null };
     /*
@@ -3543,7 +3628,8 @@ export class JourneyWorld implements World {
 
 
   private async goHome(now: Date, from: City, reason: HomeReason): Promise<void> {
-    const home = this.resolveHome().city;
+    // 回程目的地冻结在本趟出发时的家（tripHomeId），不是每次重算当前家乡。
+    const home = this.activeReturnHome();
     const km = distanceKm(from, home);
 
     /*
@@ -3621,6 +3707,10 @@ export class JourneyWorld implements World {
       announceModeId: null,
       announceModeWord: null,
       announceReturn: false,
+      // 回程要走好几天，走到家那一刻手上已经没有「当初为什么回」了。
+      // 在这里把原因钉进状态，别让它一路漂到 `settleHome` 才补 ——
+      // 补的时候只能是猜的（见 `stayTick` 的 `?? 'done'`）。
+      returnReason: reason,
     };
     this.persist();
     this.log?.info(`决定回家了，还差 ${Math.round(km)} 公里，一路往回走。`);
@@ -3660,7 +3750,8 @@ export class JourneyWorld implements World {
     km: number,
     opts: { flyRegardless?: boolean; mode?: TravelMode; modeLabel?: string } = {},
   ): Promise<void> {
-    const home = this.resolveHome().city;
+    // 抵家时落的还是本趟出发时的家 —— 途中搬家不该把终点改成新家。
+    const home = this.activeReturnHome();
     // 回家这一趟是一次性支出，钱的上限放宽到八成（`goHome` 已经先判过一遍）。
     // `flyRegardless` = 被叫回来：票钱不够也照买（这一版还没落欠账，见 `goHome`）。
     const picked = opts.mode ?? (km < 30 ? null : pickMode(
@@ -3692,6 +3783,8 @@ export class JourneyWorld implements World {
       ...this.st,
       phase: 'home',
       hereId: home.id,
+      // 这一趟收了，冻结的起点作废；下趟出发会重新钉上（新家）。
+      tripHomeId: null,
       leg: null,
       tripStartedAt: null,
       tripVisited: [],
@@ -3826,7 +3919,8 @@ export class JourneyWorld implements World {
 
   /** 等你模式下：即使触发回家，也先给一晚缓冲预告，次日 08:00 后再走 `goHome`。 */
   private async announceReturnHome(now: Date, here: City, reason: HomeReason): Promise<void> {
-    const home = this.resolveHome().city;
+    // 返程预告也得报本趟的目的地：搬家北京后预告的仍是「回兰州」。
+    const home = this.activeReturnHome();
     const local = localMoment(now, here.tz);
     const waitKey = `${local.dateKey}|${this.effectiveStayDays(now)}`;
     this.st = {
@@ -3868,7 +3962,7 @@ export class JourneyWorld implements World {
     const waitKey = local ? `${local.dateKey}|${this.effectiveStayDays(now)}` : this.st.eveningStayCheckedKey ?? null;
     const wasReturn = Boolean(this.st.announceReturn);
     const destName = wasReturn
-      ? this.resolveHome().city.name
+      ? this.activeReturnHome().name
       : this.st.announceCityId
         ? this.cityName(this.st.announceCityId)
         : '下一站';
@@ -3979,7 +4073,8 @@ export class JourneyWorld implements World {
      */
     opts: { toward?: City; afterPledge?: Pledge; to?: City; mode?: TravelMode; modeWord?: string } = {},
   ): Promise<void> {
-    const home = this.resolveHome().city;
+    // 回程方向、离家距离都认本趟冻结的家，不认途中搬去的新家。
+    const home = this.activeReturnHome();
     // 先记「这一城逛完没有」，再决定下一步去哪 —— 顺序反了，记的就是下一城的账。
     this.markVisitDepth(from, now);
     const target = opts.toward ?? null;
@@ -4046,7 +4141,9 @@ export class JourneyWorld implements World {
          * 有路但走不动的（钱不够），就留在原地 —— 明天还能再试，或者去打工挣。
          */
         if (target && !canTravel(from, target)) {
-          await this.settleHome(now, from, false, distanceKm(from, target));
+          // 兜底到家也是回程的一种，得把「当初为什么回」传下去 ——
+          // 否则走到家那一刻只会按「待够了」记（见判据：无路兜底透传）。
+          await this.settleHome(now, from, this.st.returnReason ?? 'done', distanceKm(from, target));
         }
         return;
       }
@@ -4068,7 +4165,8 @@ export class JourneyWorld implements World {
       }
       // 同上面那条：买不起票不等于没有路。只有真的没路才传送回家。
       if (target && !canTravel(from, target)) {
-        await this.settleHome(now, from, false, distanceKm(from, target));
+        // 同上：没票又没路可走时兜底，回程原因不能在这里丢掉。
+        await this.settleHome(now, from, this.st.returnReason ?? 'done', distanceKm(from, target));
         return;
       }
       /*
