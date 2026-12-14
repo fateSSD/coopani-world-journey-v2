@@ -154,7 +154,7 @@ export interface JourneyWorldOptions {
 
 import { socialMethods } from './world-social.ts';
 import { photoMethods } from './world-photo.ts';
-import { planMethods } from './world-plan.ts';
+import { planMethods, queueLifeEffectOnce } from './world-plan.ts';
 import { purseMethods } from './world-purse.ts';
 import { webUiMethods } from './world-webui.ts';
 
@@ -1269,8 +1269,11 @@ export class JourneyWorld implements World {
       // 先按名字认（含 TOWN_ALIAS 与「XX市」这类后缀规整）。
       const byName = name ? cityByName(name) : null;
       if (byName) return byName;
-      // 再按 id 认：别名 id 要能反解；带前缀的 id（如 `town-luhuatang`）取 '-' 后面那截再试。
-      for (const key of [id, id.includes('-') ? id.slice(id.indexOf('-') + 1) : '']) {
+      // 再按 id 认：别名 id 要能反解；带连字符的 id 前缀、后缀都可能是一段城市别名
+      // （`town-luhuatang` 取后缀、`lanzhou-reedpond` 取前缀 —— 单 1 验收遗留 R1）。
+      const dash = id.indexOf('-');
+      const idParts = dash > 0 ? [id.slice(0, dash), id.slice(dash + 1)] : [];
+      for (const key of [id, ...idParts]) {
         if (!key) continue;
         const byId = cityById(key);
         if (byId) return byId;
@@ -1750,6 +1753,8 @@ export class JourneyWorld implements World {
       await this.refreshHomeWeather(now);
 
       if (this.st.phase === 'home') {
+        /* 在家预约的未来餐到点也要结算；放在休息 / 睡眠 / 出发那几个 return 之前。 */
+        this.flushDueScheduledMeals(now);
         if (this.stillResting(now)) return;
         /* 她在睡、在病中静养或正忙着生活动作 —— 在家也不出门（也不弹「让我出门吧」），等忙完恢复再说。 */
         const nowMs = this.realNow().getTime();
@@ -2803,6 +2808,29 @@ export class JourneyWorld implements World {
       } else if (leg.modeId === 'ship') {
         vitalsDelta = { energy: -3 };
       }
+    }
+
+    /*
+     * 长途 / 跨饭点抵达补一口（单 5）：生命层没说吃饱（<85）才补，
+     * 键带 leg.id，重启再走到站也不会重复发；游轮 / 跨城专列给得稍多。
+     */
+    const depOk = Number.isFinite(depMs) && depMs > 0;
+    const arrOk = Number.isFinite(arrMs) && arrMs > 0;
+    const depMoment = depOk ? localMoment(new Date(depMs), tz) : null;
+    const arrMoment = arrOk ? localMoment(new Date(arrMs), tz) : null;
+    const longLeg = depOk && arrOk && arrMs - depMs >= 3 * 3_600_000;
+    const crossedMeal = Boolean(depMoment && arrMoment && (
+      (depMoment.decimal < 7 && arrMoment.decimal >= 7)
+      || (depMoment.decimal < 12 && arrMoment.decimal >= 12)
+      || (depMoment.decimal < 18 && arrMoment.decimal >= 18)
+    ));
+    const foodNow = this.readLifeSchedule?.()?.vitals?.food;
+    if ((longLeg || crossedMeal) && (typeof foodNow !== 'number' || foodNow < 85)) {
+      const grandTour = leg.modeId === 'ship' || Boolean(leg.crossCityCharter)
+        || /游轮|专列|观光列车/.test(`${leg.seat ?? ''}${leg.seatId ?? ''}`);
+      queueLifeEffectOnce(this, `arrive-food:${leg.id}`, '长途抵达吃了口热的', {
+        vitalsDelta: { food: grandTour ? 28 : 22 },
+      });
     }
 
     if (fitnessDelta > 0 || vitalsDelta || moodlet) {

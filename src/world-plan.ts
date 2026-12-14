@@ -51,8 +51,8 @@ import {
 import { factsFor } from './geo/hotel-facts.ts';
 import { nightIn } from './geo/cities.ts';
 import { playLine } from './geo/city-play.ts';
-import { hotelNightLifeEffect, hotelNightOptions, inferHotelActionFromText, spotRideOptions } from './plan/leisure.ts';
-import { StateStore, initialState, type TripState, type HomeReason, type Pledge, type Ask, type CarTier, type PlanPatch, type DayDigest } from './state.ts';
+import { hotelNightLifeEffect, hotelNightOptions, inferHotelActionFromText, isMainBathAction, spotRideOptions } from './plan/leisure.ts';
+import { StateStore, initialState, type TripState, type HomeReason, type Pledge, type Ask, type CarTier, type PlanPatch, type LifeEffectLedger, type DayDigest } from './state.ts';
 import {
   PENDING_DIR, PENDING_WARN_FILES, PUBLIC_FILE, LIVE_FILE,
   readPending, settle, publicSnapshot, rideParagraph, parseLive,
@@ -126,9 +126,20 @@ export const SLOT_NEAR_HOURS = 0.25;
  */
 const MEAL_LIKE_TEXT = /吃|饭|餐|面馆|米粉|粉店|火锅|烧烤|小吃|夜宵|早点|馄饨|饺子|包子|盖饭|粥铺|大排档/;
 
+/**
+ * 自由作息格里「小憩一下」的说法（单 5）。
+ *
+ * 不认裸「睡」字 —— `sleep` 是日程节点，精力归 life 主导，journey 不补。
+ */
+const REST_LIKE_TEXT = /小憩|打个盹|打盹|眯一会儿|歇一会儿|休息一下|午睡|睡会儿/;
+
 /** `feedMealToLife()` 只需要宿主这几样东西 —— 抽成自由函数，手搭桩不必再补方法。 */
 export interface MealFeedCtx {
-  st: { ateKeys?: readonly string[] };
+  st: {
+    ateKeys?: readonly string[];
+    /** 单 5：落盘防重账本；没有就用老 `ateKeys`，方便旧桩与老存档。 */
+    lifeEffectLedger?: LifeEffectLedger;
+  };
   persist: () => unknown;
   queueLifeEffect?: (
     note: string,
@@ -137,6 +148,67 @@ export interface MealFeedCtx {
       moodlet?: { text: string; kind: 'good' | 'bad'; hours: number };
     },
   ) => void;
+}
+
+type LifeEffect = Parameters<NonNullable<MealFeedCtx['queueLifeEffect']>>[1];
+
+/** 这一条反哺以前发过没有。 */
+export function hasLifeEffectSent(ctx: MealFeedCtx, key: string): boolean {
+  const ledger = ctx.st.lifeEffectLedger;
+  if (ledger) return ledger.sentKeys.includes(key);
+  return (ctx.st.ateKeys ?? []).includes(key);
+}
+
+/** 记下一笔去重键并落盘；已经发过就返回 false，调用方不得再递条子。 */
+function claimLifeEffect(ctx: MealFeedCtx, key: string): boolean {
+  if (!key) return false;
+  const ledger = ctx.st.lifeEffectLedger;
+  if (ledger) {
+    if (ledger.sentKeys.includes(key)) return false;
+    ledger.sentKeys = [...ledger.sentKeys, key].slice(-200);
+  } else {
+    const done = ctx.st.ateKeys ?? [];
+    if (done.includes(key)) return false;
+    ctx.st.ateKeys = [...done, key].slice(-24);
+  }
+  ctx.persist();
+  return true;
+}
+
+/** 所有五维反哺的统一出口：先判重，再递条子（amount 恒 0，由 `queueLifeEffect` 保证）。 */
+export function queueLifeEffectOnce(ctx: MealFeedCtx, key: string, note: string, effect: LifeEffect): boolean {
+  if (!claimLifeEffect(ctx, key)) return false;
+  ctx.queueLifeEffect?.(note, effect);
+  return true;
+}
+
+/** 当天同城的主洗浴（含保底洗漱）是否已经结算过。 */
+function bathDone(ctx: MealFeedCtx, dateKey: string, cityId: string): boolean {
+  return Boolean(ctx.st.lifeEffectLedger?.bathDoneDays.includes(`${dateKey}|${cityId}`));
+}
+
+function markBathDone(ctx: MealFeedCtx, dateKey: string, cityId: string): void {
+  const ledger = ctx.st.lifeEffectLedger;
+  if (!ledger) return;
+  const key = `${dateKey}|${cityId}`;
+  if (ledger.bathDoneDays.includes(key)) return;
+  ledger.bathDoneDays = [...ledger.bathDoneDays, key].slice(-60);
+  ctx.persist();
+}
+
+/** 稳定预约餐 id：只含日期 / 城市 / 随机尾，不含钟点，顺延不会变。 */
+function newMealId(dateKey: string, cityId: string): string {
+  return `ml_${dateKey}_${cityId}_${randomBytes(3).toString('hex')}`;
+}
+
+/** `plan.beats` 里有没有当天的专属洗浴格（设施描述不算）。 */
+function planHasMainBath(beats: readonly Beat[]): boolean {
+  return beats.some((b) => {
+    const act = b.hotelAction
+      ? { what: b.hotelAction }
+      : inferHotelActionFromText(b.what ?? '', { mode: 'hotel-legacy' });
+    return Boolean(act && isMainBathAction(act.what));
+  });
 }
 
 /**
@@ -148,16 +220,11 @@ export interface MealFeedCtx {
  * ② 节拍反哺只认 `breakfast / lunch / dinner` 三种 kind，落在空档里的自由格
  *    （`kind: 'beat'`）永远是零 —— 她自己在街边吃碗面，life 那边无从得知。
  *
- * 现在两个入口（节拍走到 / 她当场去吃）都走这里，键记下来：**一顿饭只算一次**。
+ * 现在两个入口（节拍走到 / 她当场去吃）都走这里，键记进落盘账本 `lifeEffectLedger.sentKeys`：
+ * **一顿饭只算一次**，重启重排也不会复活。**预约餐的键是 `meal:${mealId}`**，不是易变的钟点。
  */
-export function feedMealToLife(ctx: MealFeedCtx, key: string, note: string, effect: Parameters<NonNullable<MealFeedCtx['queueLifeEffect']>>[1]): boolean {
-  if (!key) return false;
-  const done = ctx.st.ateKeys ?? [];
-  if (done.includes(key)) return false;
-  ctx.st.ateKeys = [...done, key].slice(-24);
-  ctx.persist();
-  ctx.queueLifeEffect?.(note, effect);
-  return true;
+export function feedMealToLife(ctx: MealFeedCtx, key: string, note: string, effect: LifeEffect): boolean {
+  return queueLifeEffectOnce(ctx, key, note, effect);
 }
 
 export interface LifeSyncInput {
@@ -173,12 +240,45 @@ export interface LifeSyncInput {
   readonly isHotelAct?: boolean;
   /** 生理需求低于 30（饱腹/清爽/精力任一） */
   readonly needsCare: boolean;
+  /** 单 5：顺延 / 取消预约餐时原地同步 at，不让重排复活旧钟点。 */
+  readonly ledger?: LifeEffectLedger;
+  readonly planPatches?: PlanPatch[];
 }
 
 const HOTEL_ONLY_LIFE_ACTS = new Set(['sleep', 'nap', 'wash', 'spa', 'tidy', 'cook']);
 const BOUNDARY_KINDS = new Set<BeatKind>(['lunch', 'dinner', 'hotel', 'night', 'sleep']);
 
 const ceilToMin = (h: number): number => Math.ceil(Math.round(h * 6000) / 100) / 60;
+
+/**
+ * 顺延 / 取消预约餐时，账本与补丁必须跟着节拍一起改：
+ * 只改 `plan.beats` 的话，重启后 `applyPlanPatches()` 会把旧钟点（如 15:30）贴回来，
+ * 而 `scheduledMeals` 里还是旧时间，同一顿饭就会结算两笔（单 5）。
+ */
+function syncMealScheduleMetadata(
+  input: LifeSyncInput,
+  shiftedMeals: Array<{ mealId: string; at: number }>,
+  droppedMealIds: string[],
+): void {
+  for (const m of shiftedMeals) {
+    const scheduled = input.ledger?.scheduledMeals.find((x) => x.mealId === m.mealId);
+    if (scheduled) scheduled.at = m.at;
+    const patchIdx = input.planPatches?.findIndex((x) => x.mealId === m.mealId) ?? -1;
+    if (patchIdx >= 0 && input.planPatches) {
+      input.planPatches[patchIdx] = { ...input.planPatches[patchIdx]!, at: m.at };
+    }
+  }
+  for (const id of droppedMealIds) {
+    if (input.ledger) {
+      input.ledger.scheduledMeals = input.ledger.scheduledMeals.filter((x) => x.mealId !== id);
+    }
+    if (input.planPatches) {
+      for (let i = input.planPatches.length - 1; i >= 0; i--) {
+        if (input.planPatches[i]!.mealId === id) input.planPatches.splice(i, 1);
+      }
+    }
+  }
+}
 
 /**
  * 生理需求优先：按生活层状态调整今天尚未发生的旅行日程。
@@ -192,14 +292,22 @@ const ceilToMin = (h: number): number => Math.ceil(Math.round(h * 6000) / 100) /
 export function adjustPlanForLife(
   plan: DayPlan,
   input: LifeSyncInput,
-): { plan: DayPlan; changed: boolean; droppedSpots: string[] } {
+): {
+  plan: DayPlan;
+  changed: boolean;
+  droppedSpots: string[];
+  shiftedMeals: Array<{ mealId: string; at: number }>;
+  droppedMealIds: string[];
+} {
   if ((input.busyUntilHour === null || !(input.busyUntilHour > input.localNow)) && !input.needsCare) {
-    return { plan, changed: false, droppedSpots: [] };
+    return { plan, changed: false, droppedSpots: [], shiftedMeals: [], droppedMealIds: [] };
   }
   const minMutableAt = input.pushedAt ?? -Infinity;
   const beats: Beat[] = plan.beats.map((b) => ({ ...b }));
   let changed = false;
   const droppedSpots: string[] = [];
+  const shiftedMeals: Array<{ mealId: string; at: number }> = [];
+  const droppedMealIds: string[] = [];
 
   /*
    * 1. 若还在清晨/白天睡懒觉且当晚 22 点前醒来，跳过没发生的日出、把起床挪到醒来时。
@@ -210,6 +318,7 @@ export function adjustPlanForLife(
       const b = beats[i]!;
       if (b.at <= minMutableAt) continue;
       if (b.kind === 'sunrise' && b.at < input.busyUntilHour) {
+        if (b.mealId) droppedMealIds.push(b.mealId);
         beats.splice(i, 1);
         changed = true;
       } else if (b.kind === 'wake' && b.at < input.busyUntilHour) {
@@ -234,6 +343,7 @@ export function adjustPlanForLife(
           const sub = beats[j]!;
           if (sub.at <= minMutableAt) continue;
           if (sub.at > b.at && sub.at <= b.until && ((sub.kind === 'activity' && sub.until === undefined) || sub.kind === 'beat')) {
+            if (sub.mealId) droppedMealIds.push(sub.mealId);
             beats.splice(j, 1);
             changed = true;
           }
@@ -310,7 +420,11 @@ export function adjustPlanForLife(
     const newActStart = mainAct.at + delta;
 
     if (newActStart >= hardStop - 0.5 || targetStart >= 22.0) {
-      for (const idx of blk.indices) dropSet.add(idx);
+      for (const idx of blk.indices) {
+        dropSet.add(idx);
+        const mealId = beats[idx]!.mealId;
+        if (mealId) droppedMealIds.push(mealId);
+      }
       const spotName = mainAct.spot ?? mainAct.what;
       if (spotName && !droppedSpots.includes(spotName)) droppedSpots.push(spotName);
       changed = true;
@@ -327,14 +441,17 @@ export function adjustPlanForLife(
         beats[idx] = { ...cur, ...deferredMark, at: shiftedAt, until: Math.round(newUntil * 6000) / 6000 };
       } else if (shiftedAt >= newUntil && cur.kind !== 'commute') {
         dropSet.add(idx);
+        if (cur.mealId) droppedMealIds.push(cur.mealId);
       } else {
         beats[idx] = { ...cur, ...deferredMark, at: shiftedAt };
+        if (cur.mealId) shiftedMeals.push({ mealId: cur.mealId, at: shiftedAt });
       }
     }
     changed = true;
   }
 
-  if (!changed) return { plan, changed: false, droppedSpots };
+  syncMealScheduleMetadata(input, shiftedMeals, droppedMealIds);
+  if (!changed) return { plan, changed: false, droppedSpots, shiftedMeals, droppedMealIds };
   const finalBeats = beats
     .filter((_, idx) => !dropSet.has(idx))
     .sort((a, b) => a.at - b.at);
@@ -342,6 +459,8 @@ export function adjustPlanForLife(
     plan: { ...plan, beats: finalBeats },
     changed: true,
     droppedSpots,
+    shiftedMeals,
+    droppedMealIds,
   };
 }
 
@@ -1095,7 +1214,10 @@ export const planMethods: Record<string, any> = {
       busyActId,
       isHotelAct,
       needsCare,
+      ledger: this.st.lifeEffectLedger,
+      planPatches: this.st.planPatches,
     });
+    if (res.shiftedMeals.length || res.droppedMealIds.length) this.persist();
     if (!res.changed) return false;
 
     this.plan = res.plan;
@@ -1128,9 +1250,54 @@ export const planMethods: Record<string, any> = {
    * 现在两个入口（节拍走到 / 她当场去吃）共用 `feedMealToLife()` 这一个口子，
    * 键写进 `st.ateKeys`：**一顿饭只算一次**，别一餐给两回饱腹。
    */
+  /** 把「这一格已反哺过」记到节拍与补丁上，重排后也别再发一遍。 */
+  markBeatSent(b: Beat): void {
+    Object.assign(b, { lifeEffectSent: true });
+    const dateKey = this.plan?.dateKey;
+    const patches: PlanPatch[] = this.st.planPatches ?? [];
+    const idx = patches.findIndex(
+      (x: PlanPatch) => x.dateKey === dateKey && x.cityId === this.st.hereId
+        && x.at === b.at && (x.kind ?? 'activity') === b.kind,
+    );
+    if (idx >= 0) patches[idx] = { ...patches[idx]!, lifeEffectSent: true };
+    this.persist();
+  },
+
+  /**
+   * 到点结算显式预约的餐饮（单 5 双入口之一）。
+   *
+   * 只认 `meal:${mealId}` 这一把键：节拍走到和这里走到同一条 `queueLifeEffectOnce`，
+   * 谁先到谁发、另一边立刻跳过。键记在落盘账本里，重启重排也丢不了。
+   */
+  flushDueScheduledMeals(now: Date): number {
+    const ledger: LifeEffectLedger | undefined = this.st.lifeEffectLedger;
+    if (!ledger?.scheduledMeals?.length) return 0;
+    let flushed = 0;
+    for (const s of [...ledger.scheduledMeals]) {
+      const c = typeof this.cityOrNull === 'function' ? this.cityOrNull(s.cityId) : null;
+      if (!c) continue;
+      const m = localMoment(now, c.tz);
+      if (s.at > m.decimal + 1 / 120) continue;
+      const key = `meal:${s.mealId}`;
+      if (!hasLifeEffectSent(this, key)) {
+        if (queueLifeEffectOnce(this, key, s.label || '预约餐到点结算', {
+          vitalsDelta: { food: s.foodGain, social: s.socialGain },
+          ...(s.moodText ? { moodlet: { text: s.moodText, kind: 'good' as const, hours: 3 } } : {}),
+        })) flushed++;
+      }
+      ledger.scheduledMeals = ledger.scheduledMeals.filter((x) => x.mealId !== s.mealId);
+      const beat = this.plan?.beats?.find((b: Beat) => b.mealId === s.mealId);
+      if (beat) this.markBeatSent(beat);
+    }
+    if (flushed) this.persist();
+    return flushed;
+  },
+
   async advanceBeats(now: Date, city: City, localNow: number, dateKey: string): Promise<void> {
     const plan = this.plan;
     if (!plan) return;
+    /* 到期预约先结算：节拍与 home/stay tick 共用这一个去重口，绝不双发。 */
+    this.flushDueScheduledMeals?.(now);
     /*
      * 今天歇着的时候，`activity` 一律不算「该说的」。
      *
@@ -1181,6 +1348,21 @@ export const planMethods: Record<string, any> = {
       if (meaningful.length) fullMissed = meaningful;
     }
     const newlyDue = fullMissed.length > 6 ? fullMissed.slice(-4) : fullMissed;
+    /*
+     * 离线跨了 6 拍以上时，前缀被 slice(-4) 截掉的餐饮格不能再吞掉 ——
+     * 合并补发最多一次（键进 sentKeys，重启也不会再补一遍）。
+     */
+    if (fullMissed.length > 6) {
+      const missedMeals = fullMissed.slice(0, -4).filter(
+        (b) => b.kind === 'breakfast' || b.kind === 'lunch' || b.kind === 'dinner'
+          || (b.kind === 'beat' && MEAL_LIKE_TEXT.test(b.what ?? '')),
+      );
+      if (missedMeals.length) {
+        queueLifeEffectOnce(this, `${dateKey}|${city.id}|offline-meals`, '离线路上补了口吃的', {
+          vitalsDelta: { food: 22 },
+        });
+      }
+    }
 
     /*
      * 旅行节点反哺 life 五维（不扣钱，请客模式同样生效）必须在 `sleep`/`arrive` 提前 return 之前执行，
@@ -1194,32 +1376,51 @@ export const planMethods: Record<string, any> = {
       || (lifeSch?.activity && ['eat', 'feast', 'cook', 'supper'].includes(lifeSch.activity.id)),
     );
     for (const b of newlyDue) {
-      const mealKey = `${dateKey}|${b.kind}|${b.at}`;
+      /* 预约餐用稳定 mealId 判重；普通格用日期|城市|kind|at，不用易变钟点当预约唯一键。 */
+      const mealKey = b.mealId ? `meal:${b.mealId}` : `${dateKey}|${city.id}|${b.kind}|${b.at}`;
+      if (b.mealId && hasLifeEffectSent(this, mealKey)) continue;
       if (b.kind === 'breakfast') {
         const vitalsDelta = skipFood
           ? { social: hasMate ? 5 : 2 }
           : { food: 22, social: hasMate ? 5 : 2 };
-        feedMealToLife(this, mealKey, '旅途早饭', { vitalsDelta });
+        if (feedMealToLife(this, mealKey, '旅途早饭', { vitalsDelta })) this.markBeatSent?.(b);
       } else if (b.kind === 'lunch' || b.kind === 'dinner') {
         const richMeal = tier === 'luxury' || this.purseRich();
         const vitalsDelta = skipFood
           ? { social: hasMate ? 8 : 2 }
           : { food: richMeal ? 36 : 30, social: hasMate ? 8 : 2 };
-        feedMealToLife(this, mealKey, '旅途正餐', {
+        if (feedMealToLife(this, mealKey, '旅途正餐', {
           vitalsDelta,
           ...(richMeal ? { moodlet: { text: '在当地吃了顿顺口的好饭', kind: 'good', hours: 3 } } : {}),
-        });
-      } else if (b.kind === 'beat' && MEAL_LIKE_TEXT.test(b.what ?? '')) {
+        })) this.markBeatSent?.(b);
+      } else if (b.kind === 'beat') {
         /*
-         * 自由格里写成吃饭的，也得算一顿（2026-12-11）。
-         *
-         * `journey_eat` 落成的空档格就是这种 `kind: 'beat'` —— 原来只有
-         * breakfast / lunch / dinner 三格会给饱腹，于是「她今天在街边吃了碗面」
-         * 写在日程上、life 那边一口没吃到。加餐的量比正餐小，按早饭那档的八成算。
+         * 自由格的顺序是死规矩（单 5）：洗浴动作 → 吃饭 → 小憩。
+         * 「去泡汤」只能落到温泉（只加清爽），绝不能被 MEAL_LIKE_TEXT 误判成吃饭。
          */
-        feedMealToLife(this, mealKey, '旅途加餐', {
-          vitalsDelta: skipFood ? { social: 1 } : { food: 18 },
-        });
+        const bathAct = inferHotelActionFromText(b.what ?? '', { mode: 'user-beat' });
+        if (bathAct && isMainBathAction(bathAct.what)) {
+          const bathKey = `${dateKey}|${city.id}|free-bath|${b.at}`;
+          if (!bathDone(this, dateKey, city.id) && !hasLifeEffectSent(this, bathKey)) {
+            const eff = hotelNightLifeEffect(bathAct.what, bathAct.label, tier);
+            if (queueLifeEffectOnce(this, bathKey, eff.note, {
+              vitalsDelta: eff.vitalsDelta,
+              ...(eff.fitnessDelta ? { fitnessDelta: eff.fitnessDelta } : {}),
+              ...(eff.moodlet ? { moodlet: eff.moodlet } : {}),
+            })) {
+              markBathDone(this, dateKey, city.id);
+              this.markBeatSent?.(b);
+            }
+          }
+        } else if (MEAL_LIKE_TEXT.test(b.what ?? '')) {
+          if (feedMealToLife(this, mealKey, '旅途加餐', {
+            vitalsDelta: skipFood ? { social: 1 } : { food: 18 },
+          })) this.markBeatSent?.(b);
+        } else if (REST_LIKE_TEXT.test(b.what ?? '')) {
+          if (queueLifeEffectOnce(this, `${dateKey}|${city.id}|rest-beat|${b.at}`, '旅途小憩醒过神', {
+            vitalsDelta: { energy: 12, fun: 2 },
+          })) this.markBeatSent?.(b);
+        }
       } else if (b.kind === 'activity') {
         const socialBeat = /讲解|导游|搭话|集市|夜市|茶馆|拼桌|老板|聊|民俗|演出|剧场/.test(b.what ?? '');
         const activitySocial = hasMate ? 16 : (socialBeat ? 6 : 3);
@@ -1227,25 +1428,53 @@ export const planMethods: Record<string, any> = {
           vitalsDelta: { fun: 14, social: activitySocial },
         });
       } else if (b.kind === 'hotel') {
+        /* 普通入住严禁宽松洗浴正则；只有结构化 hotelAction 或历史固定模板句才算数。 */
         const act = b.hotelAction
           ? { what: b.hotelAction, label: b.hotelLabel ?? '' }
-          : inferHotelActionFromText(b.what ?? '');
-        if (act) {
+          : inferHotelActionFromText(b.what ?? '', { mode: 'hotel-legacy' });
+        if (act && isMainBathAction(act.what)) {
+          if (!bathDone(this, dateKey, city.id)) {
+            const eff = hotelNightLifeEffect(act.what, act.label, tier);
+            if (queueLifeEffectOnce(this, `bath:${dateKey}|${city.id}|${b.at}`, eff.note, {
+              vitalsDelta: eff.vitalsDelta,
+              ...(eff.fitnessDelta ? { fitnessDelta: eff.fitnessDelta } : {}),
+              ...(eff.moodlet ? { moodlet: eff.moodlet } : {}),
+            })) {
+              markBathDone(this, dateKey, city.id);
+              this.markBeatSent?.(b);
+            }
+          }
+        } else if (act) {
           const eff = hotelNightLifeEffect(act.what, act.label, tier);
-          this.queueLifeEffect?.(eff.note, {
+          queueLifeEffectOnce(this, `hotel:${dateKey}|${city.id}|${b.at}|${act.what}`, eff.note, {
             vitalsDelta: eff.vitalsDelta,
             ...(eff.fitnessDelta ? { fitnessDelta: eff.fitnessDelta } : {}),
             ...(eff.moodlet ? { moodlet: eff.moodlet } : {}),
           });
         } else {
-          const hotelBonus = tier === 'luxury'
-            ? { clean: 18, energy: 8 }
-            : tier === 'view'
-              ? { clean: 15, energy: 5 }
-              : tier === 'comfort'
-                ? { clean: 12, energy: 3 }
-                : { clean: 10 };
-          this.queueLifeEffect?.('回酒店落脚歇息', { vitalsDelta: hotelBonus });
+          const cleanNow = lifeSch?.vitals?.clean;
+          const needClean = typeof cleanNow !== 'number' || cleanNow < 85;
+          const fallbackOk = !bathDone(this, dateKey, city.id)
+            && !planHasMainBath(plan.beats)
+            && localNow >= 21
+            && needClean;
+          if (fallbackOk) {
+            if (queueLifeEffectOnce(this, `bath:${dateKey}|${city.id}|fallback`, '回酒店洗漱保底', {
+              vitalsDelta: { clean: tier === 'luxury' || tier === 'view' ? 40 : 35 },
+            })) {
+              markBathDone(this, dateKey, city.id);
+              this.markBeatSent?.(b);
+            }
+          } else {
+            const hotelBonus = tier === 'luxury'
+              ? { clean: 18, energy: 8 }
+              : tier === 'view'
+                ? { clean: 15, energy: 5 }
+                : tier === 'comfort'
+                  ? { clean: 12, energy: 3 }
+                  : { clean: 10 };
+            this.queueLifeEffect?.('回酒店落脚歇息', { vitalsDelta: hotelBonus });
+          }
         }
       }
     }
@@ -1588,6 +1817,24 @@ export const planMethods: Record<string, any> = {
     const restDigest = this.buildDayDigest(this.plan, here, now);
     if (restDigest) this.st = { ...this.st, lastDayDigest: restDigest };
     this.persist();
+
+    /*
+     * 小憩回精（单 5）：一天一次、含重启，精力够高或 life 正在睡觉就不补 ——
+     * 睡眠那部分归 life 唯一主导，journey 不许拿 asleepUntilMs 猜昨晚睡没睡。
+     */
+    const sch = this.readLifeSchedule?.();
+    const energyNow = sch?.vitals?.energy;
+    const sleeping = Boolean(sch && sch.asleepUntilMs > (this.realNow?.().getTime?.() ?? 0));
+    if (this.st.restLifeEffectOn !== moment.dateKey
+      && !sleeping
+      && (typeof energyNow !== 'number' || energyNow < 90)) {
+      if (queueLifeEffectOnce(this, `rest:${moment.dateKey}`, '旅途小憩缓过劲', {
+        vitalsDelta: { energy: 25, fun: 6 },
+      })) {
+        this.st = { ...this.st, restLifeEffectOn: moment.dateKey };
+        this.persist();
+      }
+    }
 
     /*
      * 数一下还剩几个点被砍掉 —— 回执里给个具体数，她才知道自己说了算不算。
@@ -2077,9 +2324,21 @@ export const planMethods: Record<string, any> = {
             (x) => x.fromSpot && x.at >= b.at && act.what.includes(x.fromSpot),
           );
           const nextWhat = ride?.fromSpot ? act.what.replace(ride.fromSpot, ride.spot) : act.what;
-          return { ...b, what: nextWhat, ...(typeof act.spot === 'string' ? { spot: act.spot } : {}) };
+          return {
+            ...b,
+            what: nextWhat,
+            ...(typeof act.spot === 'string' ? { spot: act.spot } : {}),
+            ...(act.mealId ? { mealId: act.mealId } : {}),
+            ...(act.lifeEffectSent ? { lifeEffectSent: true } : {}),
+          };
         }
-        return { ...b, what: act.what, spot: act.spot };
+        return {
+          ...b,
+          what: act.what,
+          spot: act.spot,
+          ...(act.mealId ? { mealId: act.mealId } : {}),
+          ...(act.lifeEffectSent ? { lifeEffectSent: true } : {}),
+        };
       }
       const ride = mine.find(
         (x) => x.fromSpot && b.kind === 'commute' && b.at <= x.at && b.what.includes(x.fromSpot),
@@ -2103,7 +2362,14 @@ export const planMethods: Record<string, any> = {
     for (const x of mine) {
       if (x.kind !== 'beat') continue;
       if (beats.some((b) => b.at === x.at && b.kind === 'beat')) continue;
-      beats.push({ at: x.at, kind: 'beat', what: x.what, ...(x.spot ? { spot: x.spot } : {}) });
+      beats.push({
+        at: x.at,
+        kind: 'beat',
+        what: x.what,
+        ...(x.spot ? { spot: x.spot } : {}),
+        ...(x.mealId ? { mealId: x.mealId } : {}),
+        ...(x.lifeEffectSent ? { lifeEffectSent: true } : {}),
+      });
     }
     beats.sort((a, b) => a.at - b.at);
     return { ...plan, beats };
@@ -2210,13 +2476,24 @@ export const planMethods: Record<string, any> = {
       }
       this.addSpent(hit.price);
     }
+    const dateKey = localMoment(this.worldNow(), here.tz).dateKey;
+    const mainBath = isMainBathAction(hit.what);
+    /* 手动泡过之后，同一天同城的自动回店节拍不得再领一次主洗浴（重启也算）。 */
+    if (mainBath && bathDone(this, dateKey, here.id)) {
+      this.pushBeat(Math.min(now + 0.1, 23), hit.text);
+      this.persist();
+      return { text: hit.text + '（今天已经泡过一次了，五维就不重复加了。）' };
+    }
     this.pushBeat(Math.min(now + 0.1, 23), hit.text);
     const eff = hotelNightLifeEffect(hit.what, hit.label, lod.tier);
-    this.queueLifeEffect(eff.note, {
+    const key = mainBath ? `bath:${dateKey}|${here.id}|manual` : `hotel:${dateKey}|${here.id}|manual|${hit.what}`;
+    if (queueLifeEffectOnce(this, key, eff.note, {
       vitalsDelta: eff.vitalsDelta,
       ...(eff.fitnessDelta ? { fitnessDelta: eff.fitnessDelta } : {}),
       ...(eff.moodlet ? { moodlet: eff.moodlet } : {}),
-    });
+    }) && mainBath) {
+      markBathDone(this, dateKey, here.id);
+    }
     this.persist();
     return { text: hit.text + (hit.price > 0 ? `（花了 ${hit.price} 块）` : '') };
   },
@@ -2630,7 +2907,28 @@ export const planMethods: Record<string, any> = {
    *
    * `night`（城里夜里那处）不拦：它没有对应的工具和候选表，拦了就是死路。
    */
-  setSlot(timeRaw: string, whatRaw: string, spotRaw = ''): { text: string; isError?: boolean; slot?: { at: number; kind: string } } {
+  /** 撤掉一条预约餐：账本、补丁、当前节拍三处一起清，重启后不会按旧 id 复活。 */
+  cancelScheduledMeal(mealId: string): void {
+    if (!mealId) return;
+    const ledger: LifeEffectLedger | undefined = this.st.lifeEffectLedger;
+    if (ledger) ledger.scheduledMeals = ledger.scheduledMeals.filter((x) => x.mealId !== mealId);
+    const patches: PlanPatch[] = this.st.planPatches ?? [];
+    for (let i = patches.length - 1; i >= 0; i--) {
+      if (patches[i]!.mealId === mealId) patches.splice(i, 1);
+    }
+    for (const b of this.plan?.beats ?? []) {
+      if (b.mealId === mealId) Object.assign(b, { mealId: undefined, lifeEffectSent: undefined });
+    }
+    this.persist();
+  },
+
+  setSlot(
+    timeRaw: string,
+    whatRaw: string,
+    spotRaw = '',
+    /** `journey_eat` 传 true：允许落在当前这一分钟（当场吃），普通改格仍不许改过去。 */
+    opts?: { allowNow?: boolean },
+  ): { text: string; isError?: boolean; slot?: { at: number; kind: string } } {
     /*
      * 在家也放行（2026-12-05）：她想把「晚上吃火锅」这种本地安排排进去，
      * 卡在 `phase !== 'staying'` 上的话，本地一日游就永远排不了。
@@ -2654,7 +2952,11 @@ export const planMethods: Record<string, any> = {
       : '';
 
     const moment = localMoment(this.worldNow(), here.tz);
-    const found = this.findSlotBeat(timeRaw, moment.decimal, what);
+    const found = this.findSlotBeat(
+      timeRaw,
+      moment.decimal - (opts?.allowNow ? 1 / 120 : 0),
+      what,
+    );
     if ('error' in found) return { text: found.error, isError: true };
     /*
      * 表上没有这一格 —— **新增一格**（2026-11-13）。
@@ -2705,6 +3007,11 @@ export const planMethods: Record<string, any> = {
       };
     }
     const beat = found.beat;
+    /*
+     * 这一格原来挂着预约餐 —— 改成「逛街」等非餐饮内容时同步撤销预约（单 5）。
+     * 不清的话重启重排之后它会照着旧 mealId 继续结算，菜没吃、饱腹先涨。
+     */
+    if (beat.mealId) this.cancelScheduledMeal(beat.mealId);
 
     if (beat.kind === 'activity') {
       /*
@@ -2832,6 +3139,32 @@ export const planMethods: Record<string, any> = {
    * 走泛称。「重庆有一家老火锅」不成立的地方，就说「找了一家本地人排队的」。
    * 这是这个项目最不能犯的错：**编一个不存在的店名**。
    */
+  /** 把稳定 mealId 同时挂到节拍与补丁上，重排后仍是同一把去重键。 */
+  bindMealToSlot(slot: { at: number; kind: string }, mealId: string, cityId: string): void {
+    const dateKey = this.plan?.dateKey ?? '';
+    const beat = this.plan?.beats?.find(
+      (b: Beat) => b.at === slot.at && b.kind === slot.kind,
+    );
+    if (beat) Object.assign(beat, { mealId });
+    const patches: PlanPatch[] = this.st.planPatches ?? [];
+    const idx = patches.findIndex(
+      (x: PlanPatch) => x.dateKey === dateKey && x.cityId === cityId
+        && x.at === slot.at && (x.kind ?? 'activity') === slot.kind,
+    );
+    const patch: PlanPatch = {
+      dateKey,
+      cityId,
+      at: slot.at,
+      what: beat?.what ?? '',
+      spot: beat?.spot ?? '',
+      kind: slot.kind,
+      mealId,
+    };
+    if (idx >= 0) patches[idx] = patch;
+    else patches.push(patch);
+    this.persist();
+  },
+
   async eat(dishRaw: string, timeRaw: string): Promise<{ text: string; isError?: boolean }> {
     const want = dishRaw.trim().slice(0, 20);
     if (!want) return { text: '要吃什么？给个菜名或品类就行（「火锅」「螺蛳粉」）。', isError: true };
@@ -2857,7 +3190,7 @@ export const planMethods: Record<string, any> = {
     const top = list?.[0];
     const what = top ? `${time}，在「${top.name}」吃的${want}` : `${time}，${want}`;
 
-    const r = this.setSlot(time, what);
+    const r = this.setSlot(time, what, '', { allowNow: true });
     if (r.isError) return r;
 
     /*
@@ -2870,21 +3203,52 @@ export const planMethods: Record<string, any> = {
      * 一个例外：落点还是**今天没到点的三餐格**时先不喂 —— 等节拍走到由
      * `advanceBeats` 那一支反哺（同样的 +30/22），两边只算一次。
      */
+    let bookedNote = '';
     if (r.slot) {
       const m2 = localMoment(this.worldNow(), here.tz);
-      const key = `${m2.dateKey}|${r.slot.kind}|${r.slot.at}`;
-      const isFixedMeal = r.slot.kind === 'breakfast' || r.slot.kind === 'lunch' || r.slot.kind === 'dinner';
+      const mealId = newMealId(m2.dateKey, here.id);
       const stillAhead = r.slot.at > m2.decimal + 1 / 120;
-      if (!(isFixedMeal && stillAhead)) {
-        const sch = this.readLifeSchedule?.() ?? null;
-        const foodNow = sch?.vitals?.food;
-        const alreadyFull = typeof foodNow === 'number' && foodNow >= 88;
-        feedMealToLife(this, key, '旅途正餐', {
+      const sch = this.readLifeSchedule?.() ?? null;
+      const foodNow = sch?.vitals?.food;
+      const alreadyFull = typeof foodNow === 'number' && foodNow >= 88;
+      const slotKind = r.slot.kind === 'breakfast' || r.slot.kind === 'lunch' || r.slot.kind === 'dinner'
+        ? r.slot.kind
+        : 'beat';
+      const moodText = top ? `在「${top.name}」吃到合口味的一顿` : undefined;
+      this.bindMealToSlot(r.slot, mealId, here.id);
+      if (stillAhead) {
+        /*
+         * 未来格（无论三餐格还是自由格、有无店名）只预约不结算：
+         * 发 0 张条子，记进账本，到点由 `flushDueScheduledMeals` / `advanceBeats` 发一次。
+         */
+        const ledger = this.st.lifeEffectLedger;
+        if (ledger) {
+          ledger.scheduledMeals = [
+            ...ledger.scheduledMeals.filter((x) => x.mealId !== mealId),
+            {
+              mealId,
+              dateKey: m2.dateKey,
+              cityId: here.id,
+              at: r.slot.at,
+              slotKind,
+              label: '旅途正餐',
+              foodGain: alreadyFull ? 0 : 30,
+              socialGain: 2,
+              ...(moodText ? { moodText } : {}),
+            },
+          ];
+        }
+        this.persist();
+        bookedNote = `\n已排在 ${slotClock(r.slot.at)}，到点再结算饱腹。`;
+      } else {
+        /* 当下就吃：立刻发一张，键是 meal:${mealId}，节拍走过也不会再发第二张。 */
+        const beat = this.plan?.beats?.find((b: Beat) => b.mealId === mealId);
+        if (feedMealToLife(this, `meal:${mealId}`, '旅途正餐', {
           vitalsDelta: alreadyFull ? { social: 2 } : { food: 30, social: 2 },
-          ...(top
-            ? { moodlet: { text: `在「${top.name}」吃到合口味的一顿`, kind: 'good' as const, hours: 3 } }
-            : {}),
-        });
+          ...(moodText ? { moodlet: { text: moodText, kind: 'good' as const, hours: 3 } } : {}),
+        }) && beat) {
+          this.markBeatSent(beat);
+        }
       }
     }
 
@@ -2896,7 +3260,7 @@ export const planMethods: Record<string, any> = {
        * 不代表街上没有火锅店。回执两边都交代清楚，她就不会把泛称说成事实。
        */
       return {
-        text: `${r.text}\n（这座城没查到具体的店 —— 说「找了一家本地人排队的」就行，别报店名。）`,
+        text: `${r.text}${bookedNote}\n（这座城没查到具体的店 —— 说「找了一家本地人排队的」就行，别报店名。）`,
       };
     }
 
@@ -2906,7 +3270,7 @@ export const planMethods: Record<string, any> = {
       ? `\n附近还有：${list!.slice(1).map((x) => x.name).join('、')}。`
       : '';
     return {
-      text: `${r.text}\n店是真查到的：「${top.name}」${where}${rating}。${more}`,
+      text: `${r.text}${bookedNote}\n店是真查到的：「${top.name}」${where}${rating}。${more}`,
     };
   },
 

@@ -94,6 +94,10 @@ export interface Beat {
   /** 酒店夜间活动枚举（如 `bath` / `gym` / `pool`）及展示标签，供联动精准结算五维。 */
   readonly hotelAction?: string;
   readonly hotelLabel?: string;
+  /** 这一格挂的稳定预约餐 id（单 5）。顺延只改 `at`，id 不变。 */
+  readonly mealId?: string;
+  /** 这一格是否已经递过一次五维反哺（单 5）。 */
+  readonly lifeEffectSent?: boolean;
 }
 
 /**

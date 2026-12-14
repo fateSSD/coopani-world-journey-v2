@@ -667,10 +667,43 @@ export function hotelNightLifeEffect(
   };
 }
 
-/** 兼容未写入 `hotelAction` 的历史日程或纯文案节拍，从文本反推酒店夜间动作。 */
-export function inferHotelActionFromText(whatText: string): { what: string; label: string } | null {
+/** 主洗浴动作（泡澡 / 温泉 / SPA / 泳池）——当天同城发过一次就不再重复结算。 */
+export function isMainBathAction(what: string): boolean {
+  return what === 'bath' || what === 'onsen' || what === 'spa' || what === 'pool';
+}
+
+/**
+ * 酒店设施介绍里的定语，不是「她真的洗了澡」。
+ *
+ * `lodging.ts` 的「洗澡水大」「房间里带私汤，水一直放着」会随普通入住节拍一起进来；
+ * 两种模式都先挡掉这些短语，避免入住瞬间就领一份主洗浴收益（单 5 核心门）。
+ */
+const HOTEL_FACILITY_TEXT = /洗澡水|带私汤|配私汤|有私汤|带浴缸|有温泉池/;
+
+/**
+ * 从文本反推酒店夜间动作。
+ *
+ * - `mode: 'hotel-legacy'`（默认）：只认历史 `hotelEvening()` 固定模板句，
+ *   绝不碰设施介绍；普通 `kind: 'hotel'` 入住格走这一档。
+ * - `mode: 'user-beat'`：自由活动格，设施定语排除后认明确的洗浴动作词；
+ *   「泡汤」归温泉、「洗澡 / 冲凉 / 淋浴」归洗澡，不是吃饭。
+ */
+export function inferHotelActionFromText(
+  whatText: string,
+  opts?: { mode?: 'hotel-legacy' | 'user-beat' },
+): { what: string; label: string } | null {
   const s = String(whatText ?? '').trim();
   if (!s) return null;
+  if (HOTEL_FACILITY_TEXT.test(s)) return null;
+  if (opts?.mode === 'user-beat') {
+    if (/泡了会儿温泉|泡温泉|泡汤|去泡.*私汤|泡了.*私汤/.test(s) || s === '泡汤') {
+      return { what: 'onsen', label: '泡汤' };
+    }
+    if (/泡澡|放了一缸热水|热水澡|冲个澡|冲了个.*澡|去洗澡|洗个澡|洗了.*澡|冲凉|洗个热水澡|淋浴/.test(s) || s === '洗澡') {
+      return { what: 'bath', label: s === '洗澡' ? '洗澡' : '冲个澡' };
+    }
+    return null;
+  }
   if (/泡澡|放了一缸热水/.test(s)) return { what: 'bath', label: '泡澡' };
   if (/热水澡|冲个澡|冲了个.*澡/.test(s)) return { what: 'bath', label: '冲个澡' };
   if (/泳池游/.test(s)) return { what: 'pool', label: '泳池' };

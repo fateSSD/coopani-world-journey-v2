@@ -271,6 +271,39 @@ export interface PlanPatch {
    * 老状态文件读进来行为一个字不变。
    */
   readonly kind?: string;
+  /**
+   * 这一格挂的稳定预约餐 id（单 5）。顺延时原地更新 `at`、id 不变；
+   * 改成非餐饮活动时清掉，防止重排后按旧预约继续结算。
+   */
+  readonly mealId?: string;
+  /** 这一格是否已经递过一次五维反哺（单 5，随补丁贴回，重启不重发）。 */
+  readonly lifeEffectSent?: boolean;
+}
+
+/**
+ * 旅途向 life 五维反哺的当日账本（单 5）。
+ *
+ * 必须落盘：行程会因刷新 / 换店重排，不持久化就会在重启后把同一顿饭、同一次泡澡
+ * 再发一遍。键里带当地自然日，三个月前的旧项在 load 时统一清掉，防止 state 膨胀。
+ */
+export interface LifeEffectLedger {
+  /** 已发过反哺的稳定键（预约餐用 `meal:${mealId}`，绝不拿易变的钟点当唯一键）。 */
+  sentKeys: string[];
+  /** 当天某城已经发过主洗浴（含常规洗漱保底）的键 `${dateKey}|${cityId}`。 */
+  bathDoneDays: string[];
+  /** 显式预约、待到点结算的进餐意图。 */
+  scheduledMeals: Array<{
+    mealId: string;
+    dateKey: string;
+    cityId: string;
+    /** 当前计划钟点；顺延时原地更新。 */
+    at: number;
+    slotKind: 'breakfast' | 'lunch' | 'dinner' | 'beat';
+    label: string;
+    foodGain: number;
+    socialGain: number;
+    moodText?: string;
+  }>;
 }
 
 /**
@@ -654,6 +687,10 @@ export interface TripState {
    * 这里记一笔，节拍那边看到就跳过。跨天不影响：键里带日期。
    */
   ateKeys: readonly string[];
+  /** 旅途向 life 五维反哺的防重账本（单 5，落盘，重启重排后仍不重复结算）。 */
+  lifeEffectLedger: LifeEffectLedger;
+  /** `journey_rest` 已经发过回精的那一天（单 5，同日含重启最多一次）。 */
+  restLifeEffectOn: string | null;
   /**
    * 「他说走，可生活层那件事还没做完」——等她收尾之后要补的那一趟。
    *
@@ -789,6 +826,8 @@ export function initialState(homeId: string): TripState {
     lodging: null,
     roadMarks: [],
     ateKeys: [],
+    lifeEffectLedger: { sentKeys: [], bathDoneDays: [], scheduledMeals: [] },
+    restLifeEffectOn: null,
     pendingDepart: null,
     stayDateKey: null,
     decidedOn: null,
@@ -1150,7 +1189,10 @@ export class StateStore {
               && typeof o.spot === 'string'
               /* 2026-11-10：`kind` 可以没有（老存档），有就必须是字符串 ——
                  类型不对的补丁带进来会静默贴不上，比丢掉更难查。 */
-              && (o.kind === undefined || typeof o.kind === 'string');
+              && (o.kind === undefined || typeof o.kind === 'string')
+              /* 单 5：预约餐 id 与反哺标记随补丁贴回，类型不对的单独丢掉这一条。 */
+              && (o.mealId === undefined || typeof o.mealId === 'string')
+              && (o.lifeEffectSent === undefined || typeof o.lifeEffectSent === 'boolean');
           })
         : [],
       ownerPlans: Array.isArray(r.ownerPlans)
@@ -1180,6 +1222,63 @@ export class StateStore {
       ateKeys: Array.isArray(r.ateKeys)
         ? (r.ateKeys as unknown[]).filter((x): x is string => typeof x === 'string').slice(-24)
         : [],
+      /*
+       * 单 5：五维反哺账本逐字段校验，3 天前旧项直接丢。
+       * `load()` 是逐字段构造的 —— 只加类型和默认值不读回来，等于没做。
+       */
+      lifeEffectLedger: (() => {
+        const o = (r.lifeEffectLedger ?? {}) as Partial<LifeEffectLedger>;
+        /*
+         * 3 天滚动的基准取账本里**最新的一天**，不取墙上时钟：
+         * 世界时钟可以被倍速 / 测试冻结在过去，拿 Date.now() 当基准会把昨天的预约
+         * 当场清掉。生产里最新一天≈今天，滚动效果一样。
+         */
+        const allKeys = [
+          ...(Array.isArray(o.sentKeys) ? o.sentKeys : []),
+          ...(Array.isArray(o.bathDoneDays) ? o.bathDoneDays : []),
+          ...(Array.isArray(o.scheduledMeals)
+            ? o.scheduledMeals.flatMap((x) => [String((x as { dateKey?: unknown })?.dateKey ?? '')]) : []),
+        ] as unknown[];
+        const dates = allKeys
+          .flatMap((k) => String(k).match(/(\d{4}-\d{2}-\d{2})/)?.[1] ?? [])
+          .sort();
+        const latest = dates[dates.length - 1] ?? new Date(0).toISOString().slice(0, 10);
+        const cutoff = new Date(Date.parse(`${latest}T00:00:00Z`) - 3 * 86_400_000).toISOString().slice(0, 10);
+        const recent = (key: string): boolean => {
+          const d = String(key).match(/(\d{4}-\d{2}-\d{2})/)?.[1];
+          return !d || d >= cutoff;
+        };
+        const sentKeys = Array.isArray(o.sentKeys)
+          ? (o.sentKeys as unknown[]).filter((x): x is string => typeof x === 'string' && recent(x)).slice(-200)
+          : [];
+        const bathDoneDays = Array.isArray(o.bathDoneDays)
+          ? (o.bathDoneDays as unknown[]).filter((x): x is string => typeof x === 'string' && recent(x)).slice(-60)
+          : [];
+        const scheduledMeals = Array.isArray(o.scheduledMeals)
+          ? (o.scheduledMeals as unknown[]).flatMap((x): LifeEffectLedger['scheduledMeals'] => {
+              const m = x as Partial<LifeEffectLedger['scheduledMeals'][number]>;
+              if (!m || typeof m !== 'object' || typeof m.mealId !== 'string' || !m.mealId) return [];
+              if (typeof m.dateKey !== 'string' || m.dateKey < cutoff) return [];
+              if (typeof m.cityId !== 'string' || typeof m.at !== 'number' || !Number.isFinite(m.at)) return [];
+              const slotKind = m.slotKind === 'breakfast' || m.slotKind === 'lunch' || m.slotKind === 'dinner'
+                ? m.slotKind
+                : 'beat';
+              return [{
+                mealId: m.mealId,
+                dateKey: m.dateKey,
+                cityId: m.cityId,
+                at: m.at,
+                slotKind,
+                label: typeof m.label === 'string' ? m.label.slice(0, 60) : '',
+                foodGain: Number.isFinite(Number(m.foodGain)) ? Number(m.foodGain) : 0,
+                socialGain: Number.isFinite(Number(m.socialGain)) ? Number(m.socialGain) : 0,
+                ...(typeof m.moodText === 'string' ? { moodText: m.moodText.slice(0, 140) } : {}),
+              }];
+            }).slice(-60)
+          : [];
+        return { sentKeys, bathDoneDays, scheduledMeals };
+      })(),
+      restLifeEffectOn: typeof r.restLifeEffectOn === 'string' ? r.restLifeEffectOn : null,
       // 老状态里没有这一格 → `null` = 「没有在等的那一趟」，与旧行为逐位一致。
       pendingDepart: (() => {
         const p = r.pendingDepart as Record<string, unknown> | null | undefined;

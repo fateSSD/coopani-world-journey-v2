@@ -74,26 +74,49 @@ async function settled(now = NOON) {
   return { w, dir };
 }
 
-test('空档里当场去吃：journey_eat 立刻递一张 food=30 的条子，节拍再走过不重复', async () => {
+test('预约未来空档格（15:30）：当下 0 笔，到点精确 1 笔，再推进仍 1 笔', async () => {
   const { w, dir } = await settled();
   const restore = stubFetch(okPois);
   try {
     const r = await w.tools().find((t) => t.name === 'journey_eat').handler({ dish: '牛肉面', time: '15:30' });
     assert.equal(r.isError, undefined, `调用失败：${r.text}`);
+    assert.match(r.text, /到点再结算饱腹/, '预约回执要说明到点才结算');
+    assert.equal(tickets(dir).filter((x) => x.note === '旅途正餐').length, 0, '预约当下不能先发饱腹');
+    assert.equal(w.st.lifeEffectLedger.scheduledMeals.length, 1, '预约要落进持久化账本');
 
-    const t1 = tickets(dir);
-    const meal = t1.filter((x) => x.note === '旅途正餐');
-    assert.equal(meal.length, 1, `应当场递一张餐食条子，实际：${JSON.stringify(t1)}`);
+    /* 推进到 15:30 —— 只结算一次 */
+    await w.advanceBeats(new Date(NOON.getTime() + 2.5 * 3_600_000), cityById('chongqing'), 15.5, '2026-11-09');
+    const due = tickets(dir).filter((x) => x.note === '旅途正餐');
+    assert.equal(due.length, 1, `到点只该加一次：${JSON.stringify(tickets(dir))}`);
+    assert.equal(due[0].vitalsDelta.food, 30);
+    assert.equal(due[0].amount, 0, '五维反哺不扣钱');
+    assert.match(due[0].moodlet?.text ?? '', /巷口老灶面馆/, '查到真店时应带一条合口味的心情');
+    assert.equal(w.st.lifeEffectLedger.scheduledMeals.length, 0, '结算后预约出账');
+
+    /* 再推进到 16:00 —— 不能重复 */
+    await w.advanceBeats(new Date(NOON.getTime() + 3 * 3_600_000), cityById('chongqing'), 16.0, '2026-11-09');
+    assert.equal(tickets(dir).filter((x) => x.note === '旅途正餐').length, 1, '同一顿不该算两回');
+  } finally {
+    restore();
+    await w.stop?.();
+  }
+});
+
+test('当下立即进食（传当前时刻）：journey_eat 立刻递一张 food=30 的条子，节拍再走过不重复', async () => {
+  const { w, dir } = await settled();
+  const restore = stubFetch(okPois);
+  try {
+    const r = await w.tools().find((t) => t.name === 'journey_eat').handler({ dish: '牛肉面', time: '13:00' });
+    assert.equal(r.isError, undefined, `调用失败：${r.text}`);
+    const meal = tickets(dir).filter((x) => x.note === '旅途正餐');
+    assert.equal(meal.length, 1, `应当场递一张餐食条子，实际：${JSON.stringify(tickets(dir))}`);
     assert.equal(meal[0].vitalsDelta.food, 30);
-    assert.equal(meal[0].amount, 0, '五维反哺不扣钱，请客模式下同样生效');
-    assert.match(meal[0].moodlet?.text ?? '', /巷口老灶面馆/, '查到真店时应带一条合口味的心情，不编店名');
+    assert.equal(meal[0].amount, 0, '五维反哺不扣钱');
+    assert.match(meal[0].moodlet?.text ?? '', /巷口老灶面馆/, '查到真店时应带一条合口味的心情');
 
-    // 同一格稍后被节拍走过（15:30 已经过去）—— 不能再加一份饱腹
-    /* 把水位推到午饭之后：否则午饭那一格也会正常发一张正餐条子，混进计数里。 */
-    w.st = { ...w.st, lastBeatKey: '2026-11-09|lunch|12.5' };
-    await w.advanceBeats(new Date(NOON.getTime() + 3_600_000), cityById('chongqing'), 16.0, '2026-11-09');
-    const after = tickets(dir).filter((x) => x.note === '旅途正餐');
-    assert.equal(after.length, 1, `同一顿不该算两回：${JSON.stringify(tickets(dir))}`);
+    /* 这一格稍后被节拍走过 —— 不能再加一份饱腹 */
+    await w.advanceBeats(new Date(NOON.getTime() + 3 * 3_600_000), cityById('chongqing'), 16.0, '2026-11-09');
+    assert.equal(tickets(dir).filter((x) => x.note === '旅途正餐').length, 1, `同一顿不该算两回：${JSON.stringify(tickets(dir))}`);
   } finally {
     restore();
     await w.stop?.();
