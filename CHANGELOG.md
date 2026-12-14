@@ -1,5 +1,10 @@
 # 更新日志
 
+## 2.16.1 — 2026-12-15（英文提示词整数权重截断与洛阳三地标锚点）
+
+- **修：英文提示词按整数码点 20/7 权重截断**（`src/photo.ts`、`src/world-photo.ts`、`src/photo-facts.ts`、`src/describe.ts`、`describe.json`）：去除 360 字符硬切，统一改为整数码点 20/7 权重截断，并同步 `photo-facts` 与 `describe` 说明。
+- **修：洛阳三地标全名与短名同值锚点补齐**（`src/geo/cities.ts`）：为洛阳「应天门遗址」「明堂天堂」「九洲池」补齐全名与短名同值锚点映射。
+
 ## 2.16.0 — 2026-12-14（拍照地点可口头覆盖、五维联动补齐与跨天预约防幽灵餐）
 
 - **新增：拍照地点支持 prompt 口头覆盖**：center 接住 `directorBrief` / `shotDirection`，显式 prompt 中立化标题/地点/动作/氛围并阻断白天补拍；导演词唯一 sentinel 按模板插位去重，保住 soft shadows / soft backlight 等固定描述，并同步回执、工具说明与旧禁令断言。
