@@ -2060,10 +2060,23 @@ export const purseMethods: Record<string, any> = {
       if (p.meetArrivedAt) {
         const want = new Set(namesIn(p).map((x) => x.trim()));
         const seenInPlan = (this.plan?.neighbors ?? []).some((n: { pet: string }) => want.has(n.pet.trim()));
-        if (p.meetSeenAt || seenInPlan) {
-          return `跟${this.whoOfPledge(p)}约在${meetName}见 —— 最近在这儿看见过对方落脚，准备一起去${name}，在那儿待 ${p.days} 天。`;
+        if (p.meetSeenAt || seenInPlan || p.partyCheck?.status === 'arrived') {
+          const detail = p.partyCheck?.status === 'arrived' && p.partyCheck.summary
+            ? p.partyCheck.summary
+            : '最近在这儿看见过对方落脚';
+          return `跟${this.whoOfPledge(p)}约在${meetName}见 —— ${detail}，准备一起去${name}，在那儿待 ${p.days} 天。`;
         }
         const waited = pledgeWaitDays(now, p);
+        if (p.partyCheck?.status === 'en_route') {
+          return `跟${this.whoOfPledge(p)}约在${meetName}见，你已经到了`
+            + (waited > 0 ? `、在这儿等了 ${waited} 天` : '')
+            + ` —— ${p.partyCheck.summary}，安心等对方到了一起去${name}（待 ${p.days} 天）。`;
+        }
+        if (p.partyCheck?.status === 'stale') {
+          return `跟${this.whoOfPledge(p)}约在${meetName}见，你已经到了`
+            + (waited > 0 ? `、在这儿等了 ${waited} 天` : '')
+            + ` —— ${p.partyCheck.summary}。`;
+        }
         return `跟${this.whoOfPledge(p)}约在${meetName}见，你已经到了`
           // 别写「等了两三天（第 1 天）」——两个数放在一起会自相矛盾。
           + (waited > 0 ? `、在这儿等了 ${waited} 天` : '')
@@ -2077,9 +2090,13 @@ export const purseMethods: Record<string, any> = {
           + (this.lastMeetOk === false ? '，刚才没连上碰面服务器，暂时不知道对方到了没有。' : '，暂时还没见着人。')
           + `这趟碰不碰得上不一定 —— 等见到了再一起去${name}，在那儿待 ${p.days} 天。`;
       }
-      return `答应了${this.whoOfPledge(p)}在${meetName}碰头，再一起去${name}待 ${p.days} 天 —— 正在往${meetName}赶。`;
+      const extra = p.partyCheck?.summary ? `（同行实况：${p.partyCheck.summary}）` : '';
+      return `答应了${this.whoOfPledge(p)}在${meetName}碰头，再一起去${name}待 ${p.days} 天 —— 正在往${meetName}赶。${extra}`;
     }
-    if (!p.arrivedAt) return `答应了${this.whoOfPledge(p)}去${name}，在那儿待 ${p.days} 天 —— 还没到。`;
+    if (!p.arrivedAt) {
+      const extra = p.partyCheck?.summary ? `（同行实况：${p.partyCheck.summary}）` : '';
+      return `答应了${this.whoOfPledge(p)}去${name}，在那儿待 ${p.days} 天 —— 还没到。${extra}`;
+    }
     const ms = now.getTime() - Date.parse(p.arrivedAt);
     const left = Math.ceil((p.days * 86_400_000 - ms) / 86_400_000);
     if (this.st.hereId !== p.cityId) return `答应了${this.whoOfPledge(p)}去${name}，还没到那儿。`;

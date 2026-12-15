@@ -262,6 +262,7 @@ export class JourneyWorld implements World {
   public lastHubUrl: string | null = null;
   public lastHubExtSyncAt = 0;
   public lastHubExtKey = '';
+  public lastJourneyInboxId = 0;
 
   /** 失败后排的那一次重试。和心跳并存，谁先到谁报。 */
   private reportRetryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -2161,6 +2162,7 @@ export class JourneyWorld implements World {
     this.st = { ...this.st, eveningStayCheckedKey: null };
     this.plan = null;
     this.persist();
+    void this.syncHubJourneyProfile(true);
 
     const via = leg.viaIds.map((id) => this.cityName(id));
     const viaText = via.length
@@ -2853,6 +2855,23 @@ export class JourneyWorld implements World {
     const arrivedAt = Number.isFinite(legArriveMs) && legArriveMs < now.getTime()
       ? new Date(legArriveMs)
       : now;
+    const returnHome = this.activeReturnHome();
+    if (this.st.returning && (to.id === returnHome.id || distanceKm(to, returnHome) < HOME_RADIUS_KM)) {
+      this.applyLegArrivalToLife(leg, to.tz);
+      if (this.st.car) {
+        await this.returnRvIfExternal(to, arrivedAt, `行程结束返回${returnHome.name}，归还房车`);
+        this.st = { ...this.st, car: null };
+      }
+      const fromCity = this.cityOrNull(leg.fromId) ?? to;
+      const modeObj = modeById(leg.modeId) ?? undefined;
+      const reason = this.st.returnReason ?? 'done';
+      const label = leg.seat && (leg.seat === '高铁' || leg.seat === '飞机') ? leg.seat : undefined;
+      await this.settleHome(arrivedAt, fromCity, reason, leg.km || distanceKm(fromCity, returnHome), {
+        ...(modeObj ? { mode: modeObj } : {}),
+        ...(label ? { modeLabel: label } : {}),
+      });
+      return;
+    }
     const arriveMoment = localMoment(arrivedAt, to.tz);
     const nowMoment = localMoment(now, to.tz);
     this.applyLegArrivalToLife(leg, to.tz);
@@ -3340,9 +3359,24 @@ export class JourneyWorld implements World {
          * 三天见不着人，算这趟没成，她自己接着走（并且说出为什么）。
          */
         if (pledge.meetCityId && !pledge.arrivedAt && pledge.meetArrivedAt) {
-          const mates = pledge.meetSeenAt
-            ? { names: namesIn(pledge), ok: true }
-            : await this.matesHere(pledge, here, now);
+          let mates: { names: string[]; ok: boolean };
+          if (pledge.meetSeenAt) {
+            mates = { names: namesIn(pledge), ok: true };
+          } else {
+            const ps = await this.checkPartyStatus(pledge, now);
+            if (ps.mode === 'bailed') {
+              return;
+            }
+            if (ps.mode === 'arrived') {
+              mates = { names: ps.arrivedNames, ok: true };
+            } else if (ps.mode === 'en_route' || ps.mode === 'waiting' || ps.mode === 'stale') {
+              mates = { names: [], ok: true };
+            } else if (ps.mode === 'fallback_404' || ps.mode === 'not_hub') {
+              mates = await this.matesHere(pledge, here, now);
+            } else {
+              mates = { names: [], ok: false };
+            }
+          }
           if (!mates.names.length) {
             /*
              * **查不成和没人要分开说**（2026-11-17，zzy1053 报的）。
@@ -3617,55 +3651,96 @@ export class JourneyWorld implements World {
    *
    * 打工中途叫回来：工先撂下。工钱是按天结过的，不会少，只是没干满。
    */
-  private async beginReturn(now: Date): Promise<{ ok: boolean; text: string }> {
+  private async beginReturn(
+    now: Date,
+    opts: { mode?: 'travel' | 'instant'; reason?: 'done' | 'called'; respectAsk?: boolean } = {},
+  ): Promise<{ ok: boolean; text: string; isError?: boolean }> {
     const here = this.cityOrNull(this.st.hereId);
     if (!here) return { ok: false, text: '不知道她此刻在哪，叫不回来' };
     if (this.st.phase === 'home') return { ok: false, text: '她已经在家了' };
-    if (this.st.returning) return { ok: false, text: '她已经在往回走了' };
     // 叫回也回「本趟出发时的家」：旅行中搬了家，不能把她叫去新家。
     const home = this.activeReturnHome();
+    if (this.st.returning || (this.st.phase === 'traveling' && this.st.leg?.toId === home.id)) {
+      return { ok: false, text: '她已经在往回走了' };
+    }
     const km = Math.round(distanceKm(here, home));
+    const cfgMode = this.cfg.returnHomeMode ?? 'ask';
+    const effectiveMode: 'ask' | 'travel' | 'instant' = opts.mode
+      ?? (opts.respectAsk ? cfgMode : (cfgMode === 'travel' ? 'travel' : 'instant'));
+
+    if (effectiveMode === 'ask') {
+      return {
+        ok: false,
+        text: `她现在在${here.name}，离${home.name}约 ${km} 公里。当前回家方式为「先问用户」，还没有动身，也没有结算或扣票。`
+          + `\n请先询问用户希望怎么回家，等他选定后再带 \`mode\` 调用 \`journey_return_home\`：`
+          + `\n- \`mode="travel"\`：真实在途走回程（坐高铁/飞机或沿途往回赶，按真实路程耗时，不会 0 秒瞬移）；`
+          + `\n- \`mode="instant"\`：立刻飞回（一步到家并结算本趟行程）。`
+          + `\n（若是我自己想回家传 \`reason="done"\`，若是他开口叫我回去传 \`reason="called"\`。）`,
+      };
+    }
+
+    const reason: 'done' | 'called' = opts.reason ?? (opts.respectAsk ? 'done' : 'called');
+
     if (this.st.work) this.st = { ...this.st, work: null };
     /*
-     * 他叫她回来，那份约定就得让位。
-     *
-     * 不意味着「答应了的事可以不算」—— 是他开口了，那比一个陌生人的邀约重要。
-     * 留着它只会在面板上挂一句永远做不到的话，而 `moveOn` 在回程时本来也不看它。
+     * 回家压过手上的同行约定。
      */
     if (this.st.pledge) {
-      this.dropPledge(now, `你叫我回来，跟${this.whoOfPledge(this.st.pledge)}说好的那趟只能算了。`);
+      const dropMsg = reason === 'called'
+        ? `你叫我回来，跟${this.whoOfPledge(this.st.pledge)}说好的那趟只能算了。`
+        : `打算回${home.name}了，跟${this.whoOfPledge(this.st.pledge)}说好的那趟只能算了。`;
+      this.dropPledge(now, dropMsg);
     }
-    /*
-     * 记下「是他叫回来的」。回家要走几天，走到家那天靠这一笔才知道原因 ——
-     * 不留它，回程最后那次 `goHome` 只能按「待够了」记，日记里就成了她自己想回来。
-     */
-    this.st = { ...this.st, returnReason: 'called' };
-    await this.goHome(now, here, 'called');
+
+    // 若已在前往别处的途中且选择真实在途回程：不重复买票，先标记 returning 等落地后接续往回走
+    if (effectiveMode === 'travel' && this.st.phase === 'traveling') {
+      this.st = {
+        ...this.st,
+        returning: true,
+        returnReason: reason,
+        announceDepartOn: null,
+        announceCityId: null,
+        announceModeId: null,
+        announceModeWord: null,
+        announceReturn: false,
+      };
+      this.persist();
+      void this.syncHubJourneyProfile(true);
+      return { ok: true, text: `好，已记下往回走。现在正赶往${this.cityName(this.st.leg?.toId ?? here.id)}，落地后继续往${home.name}回程（离家约 ${km} 公里）。` };
+    }
+
+    this.st = { ...this.st, returnReason: reason };
+    await this.goHome(now, here, reason, { travelMode: effectiveMode });
     /*
      * 两种结果，回执要分开说。
-     *
-     * 一般是「往回走」——一站一站来。但**有些地方走不出去**：海岛、边远城市，
-     * 出岛只有飞机、而钱又不让坐飞机， 选不出路就会兜底直接到家。
-     * 那种情况下还说「往回走了」，第二天他一看她在兰州，会觉得这个按钮在骗人。
      */
     if (this.st.phase === 'home') {
       return { ok: true, text: `好，回${home.name}了。这一趟到这儿。` };
+    }
+    if (this.st.phase === 'traveling' && this.st.leg) {
+      const toName = this.cityName(this.st.leg.toId);
+      const modeName = modeById(this.st.leg.modeId)?.name ?? this.st.leg.modeId;
+      return {
+        ok: true,
+        text: `好，往回走了。从${here.name}出发去${toName}（${modeName}，预计 ${humanHours(this.st.leg.durationWorldHours)}），离${home.name} ${km} 公里。`,
+      };
     }
     return { ok: true, text: `好，往回走了。现在在${here.name}，离家 ${km} 公里。` };
   }
 
 
-  private async goHome(now: Date, from: City, reason: HomeReason): Promise<void> {
+  private async goHome(
+    now: Date,
+    from: City,
+    reason: HomeReason,
+    opts: { travelMode?: 'travel' | 'instant' } = {},
+  ): Promise<void> {
     // 回程目的地冻结在本趟出发时的家（tripHomeId），不是每次重算当前家乡。
     const home = this.activeReturnHome();
     const km = distanceKm(from, home);
 
     /*
      * **回家这件事压过一切约定。**
-     *
-     * 不管是待够了、到上限、钱撑不住还是他叫回来，人只要开始往回走，
-     * 那份「答应了去某地」的安排就不成立了。不清掉的话，`journey_now` 会在
-     * 回程那一路上挂着「答应了小满去拉萨，还没到」—— 她照着念，用户当场就穿帮。
      */
     if (this.st.pledge) {
       const name = this.cityName(this.st.pledge.cityId);
@@ -3673,26 +3748,14 @@ export class JourneyWorld implements World {
       this.dropPledge(now, `开始往回走了，去${name}那趟去不成了。`);
     }
 
-    /*
-     * **他叫她回来 —— 当场买最近一班飞回，不走回程。**（2026-11-15）
-     *
-     * Mr.Q：「叫回也应该是当场坐飞机回来（钱不够允许她借钱，回来报销）。」
-     *
-     * 「钱不够也飞」现在的落法是**不传 `afford`**：票照买。
-     * 真正的欠账要等「life 与 journey 共用一本账」的口径定下来才写得进去，
-     * 这一版只保证这一趟飞得回来 —— 别让她因为差两百块滞留在一千公里外。
-     */
-    if (reason === 'called') {
+    const useInstant = opts.travelMode === 'instant'
+      || (opts.travelMode === undefined && reason === 'called');
+
+    if (useInstant) {
       if (this.st.car) {
         await this.returnRvIfExternal(from, now, `行程结束返回${home.name}，归还房车`);
         this.st = { ...this.st, car: null };
       }
-      /*
-       * **方式也一起定下来，别让 `settleHome` 再掷一次骰子**（2026-11-18，用户报的）。
-       *
-       * 原来这里只传了 `flyRegardless: true` —— 那只免票价，不管方式。
-       * 于是「有人等着」的场景可能抽到轮渡/大巴，和她「他叫回 = 当天航班」的规则打架。
-       */
       const fast = this.fastHomeLeg(from, home, km);
       await this.settleHome(now, from, reason, km, {
         flyRegardless: true,
@@ -3712,21 +3775,6 @@ export class JourneyWorld implements World {
       return;
     }
 
-    /*
-     * **回家一律走路上，不再有「一步到家」。**（2026-11-15 Mr.Q 定）
-     *
-     * 原来这里有一条捷径：买得起直达票（票钱不超过余钱八成）就当场 `settleHome`，
-     * `hereId` 一步改成家。它的理由是 2026-11-03 那句「全部都走回去也太费事了」——
-     * 站站挪确实啰嗦。
-     *
-     * 但那条路在用户眼里是**瞬移**：13:17 还在佛山订房，13:18 就已经在兰州家里，
-     * 中间没有一段路、没有一晚、没有一句话。原话：
-     * 「直接坐飞机往回赶都行，钱不够你坐大巴也行，打工也行，瞬移也太出戏了。」
-     *
-     * 所以现在只留一条：`returning = true`，一步一步朝家走。
-     * 快慢交给 `pickMode` —— 钱够就坐飞机，钱紧就降级，买不起就地打工（见 `moveOn`）。
-     * **坐飞机也是「一段路」，不是传送。**
-     */
     this.st = {
       ...this.st,
       returning: true,
@@ -3735,13 +3783,24 @@ export class JourneyWorld implements World {
       announceModeId: null,
       announceModeWord: null,
       announceReturn: false,
-      // 回程要走好几天，走到家那一刻手上已经没有「当初为什么回」了。
-      // 在这里把原因钉进状态，别让它一路漂到 `settleHome` 才补 ——
-      // 补的时候只能是猜的（见 `stayTick` 的 `?? 'done'`）。
       returnReason: reason,
     };
     this.persist();
     this.log?.info(`决定回家了，还差 ${Math.round(km)} 公里，一路往回走。`);
+
+    if (reason === 'called') {
+      const fast = this.fastHomeLeg(from, home, km);
+      if (fast) {
+        await this.moveOn(now, from, {
+          toward: home,
+          to: home,
+          mode: fast.mode,
+          modeWord: fast.label,
+        });
+        return;
+      }
+    }
+
     await this.moveOn(now, from, { toward: home });
   }
 
@@ -3863,6 +3922,7 @@ export class JourneyWorld implements World {
     this.pendingBackfillPhoto = null;
     this.plan = null;
     this.persist();
+    void this.syncHubJourneyProfile(true);
 
     /*
      * 四种收场，正文就得四种写法。
@@ -4297,6 +4357,7 @@ export class JourneyWorld implements World {
     this.pendingBackfillPhoto = null;
     this.plan = null;
     this.persist();
+    void this.syncHubJourneyProfile(true);
 
     await this.push(
       'journey.depart',
@@ -4566,9 +4627,28 @@ export class JourneyWorld implements World {
         const a = (args ?? {}) as { city?: string; why?: string };
         return this.addWish(a.city ?? '', a.why);
       }),
-      make('journey_return_home', async () => {
-        const r = await this.beginReturn(this.worldNow());
-        return { text: r.text };
+      make('journey_return_home', async (args) => {
+        const a = (args ?? {}) as { mode?: string; reason?: string };
+        const rawMode = typeof a.mode === 'string' ? a.mode.trim().toLowerCase() : '';
+        if (rawMode && rawMode !== 'travel' && rawMode !== 'instant') {
+          return {
+            text: `\`mode\` 只能填 \`travel\`（真实在途走回程）或 \`instant\`（立刻飞回一步到家），不能填「${a.mode}」。`,
+            isError: true,
+          };
+        }
+        const rawReason = typeof a.reason === 'string' ? a.reason.trim().toLowerCase() : '';
+        if (rawReason && rawReason !== 'done' && rawReason !== 'called') {
+          return {
+            text: `\`reason\` 只能填 \`done\`（自己决定回家）或 \`called\`（他开口叫回），不能填「${a.reason}」。`,
+            isError: true,
+          };
+        }
+        const r = await this.beginReturn(this.worldNow(), {
+          ...(rawMode ? { mode: rawMode as 'travel' | 'instant' } : {}),
+          ...(rawReason ? { reason: rawReason as 'done' | 'called' } : {}),
+          respectAsk: true,
+        });
+        return { text: r.text, ...(r.isError ? { isError: true } : {}) };
       }),
       make('journey_photo', async (args, ctx) => {
         const a = (args ?? {}) as { view?: string; subject?: string; focus?: string; describe?: string; prompt?: string; title?: string; outfit?: string };
@@ -4763,7 +4843,7 @@ export class JourneyWorld implements World {
     const home = this.resolveHome().city;
     if (dest.id === home.id) {
       return {
-        text: `${dest.name}是她家 —— 回家要走 \`journey_return_home\` 那条（到了一趟就结束、结账、进休息期），`
+        text: `${dest.name}是她家 —— 回家请改走 \`journey_return_home\`（可选 \`mode="travel"\` 真实在途走回程，或 \`mode="instant"\` 立刻飞回一步到家；到家这一趟就结束、结账、进休息期），`
           + '这个工具只负责「去别的地方」。',
         isError: true,
       };

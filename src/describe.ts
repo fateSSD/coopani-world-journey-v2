@@ -87,10 +87,25 @@ export const TOOL_DECLS = [
   {
     name: 'journey_return_home',
     description:
-      'Fly home today when explicitly asked to come back.',
-    parameters: { type: 'object', additionalProperties: false, properties: {} },
+      'Return to the departure city. Under default returnHomeMode="ask", omitting mode returns a prompt asking the user to choose travel (real en-route trip) or instant (arrive home immediately). Pass mode="travel"|"instant" and reason="done"|"called" once chosen.',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        mode: {
+          type: 'string',
+          enum: ['travel', 'instant'],
+          description: 'travel = real en-route journey home; instant = immediate flight home.',
+        },
+        reason: {
+          type: 'string',
+          enum: ['done', 'called'],
+          description: 'done = decided to go home (default); called = explicitly called home by the user.',
+        },
+      },
+    },
     tags: ['write'] as const,
-    summary: { zh: '对方让你回来时，当场飞回出发城市。', en: 'Brings you home today when asked.' },
+    summary: { zh: '返程回出发城市（可选真实在途 travel 或立刻飞回 instant；默认先问用户选哪种）。', en: 'Returns to the departure city (travel en-route or instant; asks user by default).' },
   },
   {
     name: 'journey_photo',

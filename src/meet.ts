@@ -23,13 +23,16 @@
 
 import {
   hubAcceptInvite,
+  hubAckJourneyInbox,
   hubAckTakenInvites,
   hubFetchCards,
   hubFetchFootprints,
+  hubFetchPartyStatus,
   hubFetchProfiles,
   hubFetchSignposts,
   hubFetchStatus,
   hubFindNeighbors,
+  hubLeaveInvite,
   hubListInvites,
   hubMyTakenInvites,
   hubPutCard,
@@ -38,6 +41,9 @@ import {
   hubReportPresence,
   hubReportSignpost,
   hubSendInvite,
+  hubSyncJourneyInbox,
+  type HubInboxEvent,
+  type HubPartyStatusResult,
 } from './hub-client.ts';
 
 /** 碰面用的时段。四档够粗，不会「错开六小时也算一起吃饭」。 */
@@ -1168,6 +1174,7 @@ export async function acceptInvite(
   id: string,
 ): Promise<{
   readonly ok: true;
+  readonly petId?: string;
   readonly withPet: string;
   readonly to: string;
   readonly days: number;
@@ -1581,4 +1588,39 @@ export async function fetchProfiles(opt: MeetOptions): Promise<ProfileBoard> {
   } catch {
     return EMPTY_PROFILE_BOARD;
   }
+}
+
+export async function fetchPartyStatus(opt: MeetOptions, inviteId: string): Promise<HubPartyStatusResult> {
+  const url = clean(opt.url);
+  if (opt.mode === 'hub' && opt.token && url) {
+    return hubFetchPartyStatus(url, opt.token, inviteId);
+  }
+  return { ok: false, notSupported: true, status: 404 };
+}
+
+export async function leaveInvite(opt: MeetOptions, inviteId: string, reason = ''): Promise<boolean> {
+  const url = clean(opt.url);
+  if (opt.mode === 'hub' && opt.token && url) {
+    return hubLeaveInvite(url, opt.token, inviteId, reason);
+  }
+  return false;
+}
+
+export async function syncJourneyInbox(
+  opt: MeetOptions,
+  afterId = 0,
+): Promise<{ readonly ok: boolean; readonly events: readonly HubInboxEvent[]; readonly nextAfterId: number }> {
+  const url = clean(opt.url);
+  if (opt.mode === 'hub' && opt.token && url) {
+    return hubSyncJourneyInbox(url, opt.token, afterId);
+  }
+  return { ok: false, events: [], nextAfterId: afterId };
+}
+
+export async function ackJourneyInbox(opt: MeetOptions, eventIds: readonly number[]): Promise<boolean> {
+  const url = clean(opt.url);
+  if (opt.mode === 'hub' && opt.token && url) {
+    return hubAckJourneyInbox(url, opt.token, eventIds);
+  }
+  return false;
 }

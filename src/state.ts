@@ -115,6 +115,14 @@ export const isHomeReason = (x: unknown): x is HomeReason =>
  * `days` 从**到达**起算而不是从接下起算：接完可能还要坐两天车，
  * 那两天不该算进「一起待的三天」里。
  */
+export type PartyCheckStatus = 'arrived' | 'en_route' | 'bailed' | 'stale' | 'waiting';
+
+export interface PartyCheckSnapshot {
+  readonly checkedAt: string;
+  readonly status: PartyCheckStatus;
+  readonly summary: string;
+}
+
 export interface Pledge {
   /** 要去的那座城。 */
   readonly cityId: string;
@@ -131,6 +139,10 @@ export interface Pledge {
    * **老数据没有这一段** —— 读的时候当「只有 `withPet` 一个人」，不要拿空数组去覆盖。
    */
   readonly withPets?: readonly string[];
+  /** 同行伙伴的 Hub petId 列表（按 petId 精准识别，不受昵称变更或同城 Top-20 截断限制）。 */
+  readonly withPetIds?: readonly string[];
+  /** 最近一次 Hub party-status 实时位置巡检快照。 */
+  readonly partyCheck?: PartyCheckSnapshot;
   /** 那条邀约的编号。留在本地只是为了排查，不再回传。 */
   readonly inviteId: string;
   /** 接下这条的时刻（世界时刻 ISO）。过了期限还没到，就当没这回事。 */
@@ -1014,6 +1026,29 @@ export class StateStore {
         const pausedWaitMs = Number.isFinite(Number(o.pausedWaitMs)) && Number(o.pausedWaitMs) > 0
           ? Math.round(Number(o.pausedWaitMs))
           : undefined;
+        const withPetIds = Array.isArray(o.withPetIds)
+          ? [...new Set(
+            o.withPetIds
+              .filter((x): x is string => typeof x === 'string' && !!x.trim())
+              .map((x) => x.trim().slice(0, 64)),
+          )].slice(0, 8)
+          : undefined;
+        const rawPc = o.partyCheck && typeof o.partyCheck === 'object'
+          ? (o.partyCheck as Record<string, unknown>)
+          : null;
+        const pcStatuses = new Set(['arrived', 'en_route', 'bailed', 'stale', 'waiting']);
+        const partyCheck = rawPc
+          && typeof rawPc.checkedAt === 'string'
+          && Number.isFinite(Date.parse(rawPc.checkedAt))
+          && typeof rawPc.status === 'string'
+          && pcStatuses.has(rawPc.status)
+          && typeof rawPc.summary === 'string'
+          ? {
+              checkedAt: rawPc.checkedAt,
+              status: rawPc.status as PartyCheckStatus,
+              summary: rawPc.summary.slice(0, 160),
+            }
+          : undefined;
         return {
           cityId: o.cityId,
           days: Number.isFinite(Number(o.days)) ? Math.min(30, Math.max(1, Math.round(Number(o.days)))) : 1,
@@ -1023,6 +1058,8 @@ export class StateStore {
             ? o.withPets.filter((x): x is string => typeof x === 'string' && !!x)
                 .slice(0, 3).map((x) => x.slice(0, 24))
             : undefined,
+          ...(withPetIds?.length ? { withPetIds } : {}),
+          ...(partyCheck ? { partyCheck } : {}),
           inviteId: typeof o.inviteId === 'string' ? o.inviteId.slice(0, 32) : '',
           acceptedAt: o.acceptedAt,
           arrivedAt: arrived,

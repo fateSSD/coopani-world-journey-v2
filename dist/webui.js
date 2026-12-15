@@ -73,6 +73,10 @@ const TEXT = {
     syncing: '同步中…',
     syncTitle: '把她的日子拉回到你此刻。倍速不变，过一阵还会再拉开。',
     returnHome: '叫她回来',
+    returnModeLabel: '回家方式',
+    returnModeAsk: '回家：先问我',
+    returnModeTravel: '回家：真实在途',
+    returnModeInstant: '回家：立刻飞回',
     resetSpeed: '恢复正常',
     resetSpeedTitle: '把倍速调回 1×，顺便把她的日子拉回你此刻。',
     returning: '正在回来',
@@ -121,6 +125,7 @@ const TEXT = {
     pledge: '约好',
     pledgeHere: '{who} · 还剩 {n} 天',
     pledgeAway: '{who} · 说好去 {city}',
+    partyStatus: '同行动态',
     homeTitle: '她在家',
     askToggle: '出门等我点头',
     departBtn: '让她出发',
@@ -358,6 +363,10 @@ const TEXT = {
     syncing: 'Syncing…',
     syncTitle: 'Pull her day back to right now. The speed stays the same, so it will drift again.',
     returnHome: 'Call her home',
+    returnModeLabel: 'Return mode',
+    returnModeAsk: 'Return: ask me',
+    returnModeTravel: 'Return: travel',
+    returnModeInstant: 'Return: instant',
     resetSpeed: 'Reset speed',
     resetSpeedTitle: 'Reset speed back to 1× and bring her clock in step with yours.',
     returning: 'Heading home',
@@ -401,6 +410,7 @@ const TEXT = {
     pledge: 'Agreed',
     pledgeHere: '{who} · {n}d left',
     pledgeAway: '{who} · off to {city}',
+    partyStatus: 'Party',
     homeTitle: 'She is home',
     askToggle: 'Wait for my go',
     departBtn: 'Send her off',
@@ -1674,6 +1684,32 @@ const panels = {
             gap.append(slowBtn);
           }
           if (s.mode !== 'home') {
+            const modeSel = el('select', 'jr-recall');
+            modeSel.title = T.returnModeLabel;
+            const curMode = s.returnHomeMode === 'travel' || s.returnHomeMode === 'instant' ? s.returnHomeMode : 'ask';
+            for (const [val, lbl] of [
+              ['ask', T.returnModeAsk],
+              ['travel', T.returnModeTravel],
+              ['instant', T.returnModeInstant],
+            ]) {
+              const opt = document.createElement('option');
+              opt.value = val;
+              opt.textContent = lbl;
+              if (val === curMode) opt.selected = true;
+              modeSel.append(opt);
+            }
+            modeSel.addEventListener('change', () => {
+              const nextVal = modeSel.value;
+              if (typeof ctx.setConfig === 'function') {
+                modeSel.disabled = true;
+                ctx.setConfig('journey.pace', { 'worlds.journey.returnHomeMode': nextVal })
+                  .then(() => ctx.invoke('snapshot'))
+                  .then(render)
+                  .catch(() => { modeSel.disabled = false; });
+              }
+            }, { signal: ctx.signal });
+            gap.append(modeSel);
+
             const backBtn = el('button', 'jr-recall', s.returning ? T.returning : T.returnHome);
             backBtn.type = 'button';
             backBtn.title = T.returnTitle;
@@ -1991,6 +2027,9 @@ const panels = {
               chips.push([T.pledge, pg.here
                 ? fill(T.pledgeHere, { who: pg.withPet, n: pg.daysLeft, d: pg.days })
                 : fill(T.pledgeAway, { who: pg.withPet, city: pg.city })]);
+              if (pg.partyCheck && pg.partyCheck.summary) {
+                chips.push([T.partyStatus, pg.partyCheck.summary]);
+              }
             }
           }
           if (s.lodging) {

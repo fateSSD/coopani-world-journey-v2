@@ -410,6 +410,8 @@ export interface JourneyConfigSection extends WorldSection {
   waitDayMinMinutes: number;
   /** 工作日（周一至周五）白天排程模式：normal 正常排地标 / casual 闲逛不占核心景点名额 / meals_only 仅三餐与夜宿。 */
   weekdaySpotMode: 'normal' | 'casual' | 'meals_only';
+  /** 回家方式：ask 默认先问用户选真实在途或立刻飞回 / travel 默认真实在途 / instant 默认立刻飞回。 */
+  returnHomeMode: 'ask' | 'travel' | 'instant';
 }
 
 export const JOURNEY_DEFAULTS = (): JourneyConfigSection => ({
@@ -505,6 +507,7 @@ export const JOURNEY_DEFAULTS = (): JourneyConfigSection => ({
   waitMode: false,
   waitDayMinMinutes: 60,
   weekdaySpotMode: 'normal',
+  returnHomeMode: 'ask',
 });
 
 /**
@@ -602,6 +605,14 @@ export function journeyConfigGroups(): ConfigGroup[] {
             description: '默认正常逛地标（normal）。选闲逛占位（casual）工作日改逛日常街区、不耗核心景点且保留补记和照片；选仅三餐（meals_only）工作日不排白天景点。',
             enum: ['normal', 'casual', 'meals_only'],
             default: 'normal',
+            'x-hot': true,
+          },
+          'worlds.journey.returnHomeMode': {
+            type: 'string',
+            title: '回家方式',
+            description: '默认先问你（ask）：准备回家或被叫回时先问你选「真实在途走回程（travel）」还是「立刻飞回一步到家（instant）」；选 travel 则默认真实在途不瞬移；选 instant 则默认立刻飞回。',
+            enum: ['ask', 'travel', 'instant'],
+            default: 'ask',
             'x-hot': true,
           },
         },

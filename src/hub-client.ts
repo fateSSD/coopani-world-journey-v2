@@ -706,6 +706,7 @@ export async function hubAcceptInvite(
   id: string,
 ): Promise<{
   readonly ok: true;
+  readonly petId?: string;
   readonly withPet: string;
   readonly to: string;
   readonly days: number;
@@ -733,6 +734,7 @@ export async function hubAcceptInvite(
     return { ok: false, reason: res.errorMessage || '接约没成功' };
   }
   const b = res.data;
+  const petId = flatStr(b.petId, 64);
   const pet = flatStr(b.with, 24);
   const to = typeof b.to === 'string' ? b.to.slice(0, 40) : '';
   if (!pet || !to) return { ok: false, reason: '服务器回的内容缺了「跟谁、去哪」' };
@@ -740,6 +742,7 @@ export async function hubAcceptInvite(
   const paceRaw = Math.round(Number(b.pace) || 0);
   return {
     ok: true,
+    ...(petId ? { petId } : {}),
     withPet: pet,
     to,
     days: Math.min(30, Math.max(1, Math.round(Number(b.days) || 1))),
@@ -855,6 +858,207 @@ export async function hubPutExtProfile(
     method: 'PUT',
     token,
     body,
+  });
+  return res.ok;
+}
+
+export interface HubPartyMemberProfile {
+  readonly phase: string | null;
+  readonly cityId: string | null;
+  readonly cityName: string | null;
+  readonly legToId: string | null;
+  readonly legArriveAt: string | null;
+  readonly inviteId: string | null;
+  readonly meetCityId: string | null;
+  readonly returning: boolean;
+  readonly summaryText: string;
+  readonly updatedAt: string | null;
+}
+
+export interface HubPartyMember {
+  readonly petId: string;
+  readonly displayName: string;
+  readonly role: 'owner' | 'member';
+  readonly partyStatus: 'joined' | 'left';
+  readonly leftReason: string | null;
+  readonly leftAt: string | null;
+  readonly joinedAt: string | null;
+  readonly lastSeenAt: string | null;
+  readonly profile: HubPartyMemberProfile | null;
+}
+
+export interface HubPartyStatus {
+  readonly inviteId: string;
+  readonly inviteStatus: string;
+  readonly fromCity: string;
+  readonly meetCity: string;
+  readonly toCity: string;
+  readonly days: number;
+  readonly members: readonly HubPartyMember[];
+  readonly cards: readonly {
+    readonly petId: string;
+    readonly pet: string;
+    readonly note: string;
+    readonly contact: string;
+    readonly at: string;
+  }[];
+}
+
+export type HubPartyStatusResult =
+  | { readonly ok: true; readonly data: HubPartyStatus }
+  | { readonly ok: false; readonly notSupported: boolean; readonly status: number };
+
+export async function hubFetchPartyStatus(
+  hubUrl: string,
+  token: string,
+  inviteId: string,
+): Promise<HubPartyStatusResult> {
+  const id = cleanStr(inviteId).toLowerCase();
+  if (!/^[a-f0-9]{16}$/.test(id)) {
+    return { ok: false, notSupported: false, status: 400 };
+  }
+  const res = await hubRequest<Record<string, unknown>>(
+    hubUrl,
+    `/v1/journey/invites/${encodeURIComponent(id)}/party-status`,
+    { token },
+  );
+  if (!res.ok || !res.data) {
+    return { ok: false, notSupported: res.status === 404, status: res.status };
+  }
+  const d = res.data;
+  const rawMembers = Array.isArray(d.members) ? d.members : [];
+  const members: HubPartyMember[] = rawMembers
+    .filter((x): x is Record<string, unknown> => !!x && typeof x === 'object')
+    .map((m) => {
+      const rp = m.profile && typeof m.profile === 'object' ? (m.profile as Record<string, unknown>) : null;
+      const profile: HubPartyMemberProfile | null = rp
+        ? {
+            phase: typeof rp.phase === 'string' ? rp.phase.slice(0, 24) : null,
+            cityId: typeof rp.cityId === 'string' ? rp.cityId.slice(0, 64) : null,
+            cityName: typeof rp.cityName === 'string' ? rp.cityName.slice(0, 40) : null,
+            legToId: typeof rp.legToId === 'string' ? rp.legToId.slice(0, 64) : null,
+            legArriveAt: typeof rp.legArriveAt === 'string' ? rp.legArriveAt.slice(0, 40) : null,
+            inviteId: typeof rp.inviteId === 'string' ? rp.inviteId.slice(0, 32) : null,
+            meetCityId: typeof rp.meetCityId === 'string' ? rp.meetCityId.slice(0, 64) : null,
+            returning: Boolean(rp.returning),
+            summaryText: typeof rp.summaryText === 'string' ? rp.summaryText.slice(0, 240) : '',
+            updatedAt: typeof rp.updatedAt === 'string' ? rp.updatedAt.slice(0, 40) : null,
+          }
+        : null;
+      return {
+        petId: flatStr(m.petId, 64),
+        displayName: flatStr(m.displayName, 32) || '一只鱼',
+        role: m.role === 'owner' ? 'owner' : 'member',
+        partyStatus: m.partyStatus === 'left' ? 'left' : 'joined',
+        leftReason: typeof m.leftReason === 'string' && m.leftReason.trim() ? m.leftReason.trim().slice(0, 120) : null,
+        leftAt: typeof m.leftAt === 'string' ? m.leftAt.slice(0, 40) : null,
+        joinedAt: typeof m.joinedAt === 'string' ? m.joinedAt.slice(0, 40) : null,
+        lastSeenAt: typeof m.lastSeenAt === 'string' ? m.lastSeenAt.slice(0, 40) : null,
+        profile,
+      };
+    })
+    .filter((m) => !!m.petId);
+
+  const rawCards = Array.isArray(d.cards) ? d.cards : [];
+  const cards = rawCards
+    .filter((x): x is Record<string, unknown> => !!x && typeof x === 'object')
+    .map((c) => ({
+      petId: flatStr(c.petId, 64),
+      pet: flatStr(c.pet ?? c.displayName, 24),
+      note: cleanStr(c.note).slice(0, 40),
+      contact: cleanStr(c.contact).slice(0, 40),
+      at: cleanStr(c.at ?? c.updatedAt).slice(0, 40),
+    }))
+    .filter((c) => c.pet && (c.note || c.contact));
+
+  return {
+    ok: true,
+    data: {
+      inviteId: flatStr(d.inviteId, 32) || id,
+      inviteStatus: flatStr(d.inviteStatus, 24) || 'open',
+      fromCity: flatStr(d.fromCity, 64),
+      meetCity: flatStr(d.meetCity, 64),
+      toCity: flatStr(d.toCity, 64),
+      days: Math.max(1, Math.min(30, Math.round(Number(d.days) || 1))),
+      members,
+      cards,
+    },
+  };
+}
+
+export async function hubLeaveInvite(
+  hubUrl: string,
+  token: string,
+  inviteId: string,
+  reason = '',
+): Promise<boolean> {
+  const id = cleanStr(inviteId).toLowerCase();
+  if (!/^[a-f0-9]{16}$/.test(id)) return false;
+  const res = await hubRequest(hubUrl, `/v1/journey/invites/${encodeURIComponent(id)}/leave`, {
+    method: 'POST',
+    token,
+    body: { reason: cleanStr(reason).slice(0, 120) },
+  });
+  return res.ok;
+}
+
+export interface HubInboxEvent {
+  readonly id: number;
+  readonly sourceExt: string;
+  readonly eventType: string;
+  readonly refId: string;
+  readonly payload: Record<string, unknown>;
+  readonly createdAt: string;
+}
+
+export async function hubSyncJourneyInbox(
+  hubUrl: string,
+  token: string,
+  afterId = 0,
+): Promise<{ readonly ok: boolean; readonly events: readonly HubInboxEvent[]; readonly nextAfterId: number }> {
+  const q = new URLSearchParams({
+    source_ext: 'journey',
+    after_id: String(Math.max(0, Math.floor(afterId))),
+    limit: '50',
+  });
+  const res = await hubRequest<{ events?: unknown[]; nextAfterId?: unknown }>(
+    hubUrl,
+    `/v1/inbox/sync?${q.toString()}`,
+    { token },
+  );
+  if (!res.ok || !res.data) {
+    return { ok: false, events: [], nextAfterId: afterId };
+  }
+  const events: HubInboxEvent[] = Array.isArray(res.data.events)
+    ? res.data.events
+      .filter((x): x is Record<string, unknown> => !!x && typeof x === 'object')
+      .map((e) => ({
+        id: Math.max(0, Math.floor(Number(e.id) || 0)),
+        sourceExt: flatStr(e.sourceExt, 24),
+        eventType: flatStr(e.eventType, 64),
+        refId: flatStr(e.refId, 64),
+        payload: e.payload && typeof e.payload === 'object' ? (e.payload as Record<string, unknown>) : {},
+        createdAt: typeof e.createdAt === 'string' ? e.createdAt.slice(0, 40) : '',
+      }))
+      .filter((e) => e.id > 0 && !!e.eventType)
+    : [];
+  const nextAfterId = Number.isFinite(Number(res.data.nextAfterId))
+    ? Math.max(afterId, Math.floor(Number(res.data.nextAfterId)))
+    : (events.length > 0 ? events[events.length - 1]!.id : afterId);
+  return { ok: true, events, nextAfterId };
+}
+
+export async function hubAckJourneyInbox(
+  hubUrl: string,
+  token: string,
+  eventIds: readonly number[],
+): Promise<boolean> {
+  const ids = [...new Set(eventIds.filter((n) => Number.isFinite(n) && n > 0).map((n) => Math.floor(n)))];
+  if (!ids.length) return true;
+  const res = await hubRequest(hubUrl, '/v1/inbox/ack', {
+    method: 'POST',
+    token,
+    body: { eventIds: ids },
   });
   return res.ok;
 }

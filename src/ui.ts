@@ -196,6 +196,8 @@ export interface UiSnapshot {
    */
   /** 正在往回走。面板据此把「叫她回来」换成「正在回来」，不让连点。 */
   readonly returning: boolean;
+  /** 回家方式配置：ask 先问用户 / travel 真实在途 / instant 立刻飞回。 */
+  readonly returnHomeMode?: 'ask' | 'travel' | 'instant';
   readonly work: {
     readonly city: string;
     readonly gig: string;
@@ -247,6 +249,11 @@ export interface UiSnapshot {
       readonly days: number;
       readonly daysLeft: number;
       readonly here: boolean;
+      readonly partyCheck?: {
+        readonly checkedAt: string;
+        readonly status: 'arrived' | 'en_route' | 'bailed' | 'stale' | 'waiting';
+        readonly summary: string;
+      } | null;
     } | null;
   } | null;
 

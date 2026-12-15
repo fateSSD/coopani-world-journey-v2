@@ -948,7 +948,12 @@ export const webUiMethods: Record<string, any> = {
        * 这一趟本来就是他从家里放出去的，他有权收回来。
        */
       if (method === 'returnHome') {
-        const r = await this.beginReturn(this.worldNow());
+        const rawMode = args?.[0];
+        const modeArg = rawMode === 'travel' || rawMode === 'instant' ? rawMode : undefined;
+        const r = await this.beginReturn(this.worldNow(), {
+          ...(modeArg ? { mode: modeArg } : {}),
+          reason: 'called',
+        });
         if (!r.ok) throw new Error(r.text);
         return this.uiSnapshot();
       }
@@ -1431,6 +1436,7 @@ export const webUiMethods: Record<string, any> = {
       },
       /** 正在往回走。面板据此把按钮换成「正在回来」，不让连点。 */
       returning: this.st.returning,
+      returnHomeMode: this.cfg.returnHomeMode ?? 'ask',
       work: this.st.work
         ? {
           city: this.cityName(this.st.work.cityId),
@@ -1505,15 +1511,33 @@ export const webUiMethods: Record<string, any> = {
         };
         if (!p) return { ...base, pledge: null };
         const city = this.cityName(p.cityId);
+        const partyCheck = p.partyCheck ?? null;
         if (!p.arrivedAt) {
           // 还没到：天数就是他答应人家的天数，不能算「还剩」。
-          return { ...base, pledge: { withPet: this.whoOfPledge(p), city, days: p.days, daysLeft: p.days, here: false } };
+          return {
+            ...base,
+            pledge: {
+              withPet: this.whoOfPledge(p),
+              city,
+              days: p.days,
+              daysLeft: p.days,
+              here: false,
+              ...(partyCheck ? { partyCheck } : {}),
+            },
+          };
         }
         const ms = now.getTime() - Date.parse(p.arrivedAt);
         const left = Math.max(0, Math.ceil((p.days * 86_400_000 - ms) / 86_400_000));
         return {
           ...base,
-          pledge: { withPet: this.whoOfPledge(p), city, days: p.days, daysLeft: left, here: this.st.hereId === p.cityId },
+          pledge: {
+            withPet: this.whoOfPledge(p),
+            city,
+            days: p.days,
+            daysLeft: left,
+            here: this.st.hereId === p.cityId,
+            ...(partyCheck ? { partyCheck } : {}),
+          },
         };
       })(),
       /*

@@ -750,7 +750,7 @@ test('叫她回来：当场飞回，钱不够也照飞（2026-11-15 改）', asy
 
   const tool = world.tools().find((t) => t.name === 'journey_return_home');
   assert.ok(tool, '没有 journey_return_home 这个工具 —— 聊天里说「回来吧」她听不见');
-  const r = await tool.handler({});
+  const r = await tool.handler({ mode: 'instant', reason: 'called' });
 
   // 余钱两百，成都回兰州的票要三百 —— 按老规则她只能一站站挪，现在是直接飞
   assert.equal(world.st.phase, 'home', '叫回来了却没到家');
@@ -785,7 +785,7 @@ test('叫她回来：正在打工就先收工，工钱不扣', async () => {
   await world.start(fakeHost());
 
   const t = world.tools().find((x) => x.name === 'journey_return_home');
-  await t.handler({});
+  await t.handler({ mode: 'instant', reason: 'called' });
 
   assert.equal(world.st.work, null, '叫回来了还在打它的工');
   /*
@@ -816,7 +816,7 @@ test('叫她回来：孤岛走不出去会直接到家，但回执得说实话',
   await world.start(fakeHost());
 
   const t = world.tools().find((x) => x.name === 'journey_return_home');
-  const r = await t.handler({});
+  const r = await t.handler({ mode: 'instant', reason: 'called' });
 
   if (world.st.phase === 'home') {
     assert.match(r.text, /回兰州了/, `一步到家了，回执却说「${r.text}」`);
@@ -852,7 +852,7 @@ test('叫她回来：钱紧也不会因为挑了个买不起的地方就传送',
   assert.ok(range > 600 && range < 2000, `可走范围算成了 ${range} 公里，不合理`);
 
   const t = world.tools().find((x) => x.name === 'journey_return_home');
-  const r = await t.handler({});
+  const r = await t.handler({ mode: 'instant', reason: 'called' });
   /*
    * 两种结局都合法：钱够就直飞（那是有票就买，不是传送），不够才一站站走。
    * 这条盯的是**回执不许撒谎** —— 人到家了却说「往回走了」，第二天他一看人已在兰州，

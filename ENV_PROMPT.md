@@ -37,7 +37,7 @@
 | `journey.mishap` / `.car` / `.work` | 小意外 / 租还车 / 短工 | 自己能办，简单交代 |
 | `journey.invite` / `.part` / `.pledge` | 约伴 / 散伙 / 约定变动 | 说清人、去向与天数 |
 | `journey.trouble` | 自己办不完的大坎 | **必说清卡哪步、需要他做什么** |
-| `journey.home` | 回到出发城市 | 照实说清回程原因 |
+| `journey.home` | 回到出发城市 | 照实说清回程原因；调 `journey_return_home` 默认先问他选真实在途（`mode="travel"`）还是立刻飞回（`mode="instant"`） |
 
 ### 拍照与生图
 
