@@ -265,6 +265,12 @@ const CLIMATE: Record<string, SeasonRegion> = {
   tokyo: 'eastAsia',
   osaka: 'eastAsia',
   kyoto: 'eastAsia',
+  fukuoka: 'eastAsia',
+  naha: 'eastAsia',
+  kanazawa: 'eastAsia',
+  hiroshima: 'eastAsia',
+  nagoya: 'eastAsia',
+  sendai: 'eastAsia',
   seoul: 'eastAsia',
   /* 河内：亚热带，冬天有一段湿冷，不是曼谷那种全年热 */
   hanoi: 'eastAsia',

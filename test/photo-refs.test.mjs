@@ -200,7 +200,7 @@ test('collectRefPaths：默认关 / 开了才读 / 只取命中条目', () => {
   }
 });
 
-test('loadRefDataUrls：读不到 / 不是图片 / 太大都跳过，绝不抛错', () => {
+test('loadRefDataUrls：读不到 / 不是图片都跳过，绝不抛错（图片大小无限制）', () => {
   const dir = mkdtempSync(join(tmpdir(), 'journey-refs2-'));
   try {
     const good = join(dir, 'good.png');

@@ -196,17 +196,14 @@ export function mergeCenterPromptWithDirection(
 /* ---------------- 参考图：图鉴条目、体积闸门 ---------------- */
 
 /**
- * 参考图上限，全是量过的保守值：
+ * 参考图上限。图片文件大小无限制（2026-12-16 单 16）：
  * - `REF_MAX_COUNT`：方舟系最多 10 张（5.5 / 5.0 pro / 5.0 flash），
  *   5.0 lite / 4.5 / 4.0 是 14 张 —— 按最小的那个来，换模型不用重配。
- * - `REF_MAX_EDGE`：长边 1600，像素数掉到原图一成多，模型仍认得出人。
- * - `REF_MAX_BYTES` / `REF_MAX_TOTAL`：base64 膨胀 4/3，单张 4MB、总量 12MB
- *   对应约 5.3MB / 16MB 的请求体。再大就该考虑是不是把原图直接塞进去了。
+ * - `REF_MAX_EDGE`：长边 1600，只是可选缩放，不因字节数拒图 ——
+ *   任意体积的 PNG/JPEG/WebP 都完整进入 `loadRefDataUrls` 返回的 `urls`。
  */
 const REF_MAX_COUNT = 10;
 const REF_MAX_EDGE = 1600;
-const REF_MAX_BYTES = 4 * 1024 * 1024;
-const REF_MAX_TOTAL = 12 * 1024 * 1024;
 
 interface LibEntry {
   id: string;
@@ -1237,7 +1234,7 @@ export const photoMethods: Record<string, any> = {
       const refPack = this.loadRefDataUrls(refPick.paths);
       if (!previewing && (refPick.dropped.length || refPack.dropped.length)) {
         const gone = [...refPick.dropped, ...refPack.dropped];
-        this.log?.warn(`参考图跳过 ${gone.length} 张（读不到或太大，单张上限 4MB）：${gone.slice(0, 3).join('、')}`);
+        this.log?.warn(`参考图跳过 ${gone.length} 张（读不到或非图片；图片大小无限制）：${gone.slice(0, 3).join('、')}`);
       }
       const refsOn = refPack.urls.length > 0;
       /*
@@ -2818,17 +2815,16 @@ export const photoMethods: Record<string, any> = {
   },
 
   /**
-   * 把路径读成 data URI。读不到、解不出图片、太大，都**跳过并记账**，绝不抛错。
+   * 把路径读成 data URI。读不到、解不出图片都**跳过并记账**，绝不抛错。
    *
-   * 体积闸门是必要的：base64 之后按 4/3 膨胀，十张两兆就是二十多兆的请求体，
-   * 上传超时比"少带一张参考图"严重得多。PNG 先缩到长边 1600，JPEG 不重编码
-   * （写 JPEG 编码器是另一个模块的量级，而两兆的 JPEG 在方舟 10MB 内能直发）。
+   * 图片文件大小无限制：单张多大、合计多大都不因字节数丢弃；PNG 先按长边 1600
+   * 可选缩放，JPEG/WebP 不重编码，原样完整进入 data URI。只有张数上限与合法
+   * 图片格式校验仍然生效。
    */
   loadRefDataUrls(paths: readonly string[]): { urls: string[]; names: string[]; dropped: string[] } {
     const urls: string[] = [];
     const names: string[] = [];
     const dropped: string[] = [];
-    let total = 0;
     for (const fp of paths) {
       if (urls.length >= REF_MAX_COUNT) { dropped.push(fp); continue; }
       try {
@@ -2836,9 +2832,6 @@ export const photoMethods: Record<string, any> = {
         const mime = sniffImage(bytes);
         if (!mime) { dropped.push(fp); continue; }
         if (mime === 'image/png') bytes = scalePng(bytes, REF_MAX_EDGE);
-        if (bytes.length > REF_MAX_BYTES) { dropped.push(fp); continue; }
-        if (total + bytes.length > REF_MAX_TOTAL) { dropped.push(fp); continue; }
-        total += bytes.length;
         urls.push(`data:${mime};base64,${Buffer.from(bytes).toString('base64')}`);
         names.push(fp.split(/[\\/]/).pop() ?? fp);
       } catch {

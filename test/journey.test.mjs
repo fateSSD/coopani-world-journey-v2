@@ -2183,10 +2183,13 @@ test('中转：没有机场的城市，得先落到能飞的地方再过去', ()
    *
    *   1. 从上海选目的地，选不到京都（到不了的地方不进候选）；
    *   2. 从东京选，选得到（JR 三百六十公里）；
-   *   3. 在京都想回兰州，第一站是东京（新干线过去，再从成田走），不是札幌。
+   *   3. 在京都想回兰州，第一站是「距京都 ≥60km 的最近日本机场枢纽」，不是札幌。
    *
    * 第三条是最容易错的一步：日本境内没有哪座城比京都离兰州更近，
    * 原来那套「一路逼近」的收敛会整个落空，然后退回随机。
+   *
+   * 2026-12-16 合入名古屋（距京都 ~105km、air:true）后，这个枢纽从东京
+   * （~360km）变成名古屋 —— 合入的是更近的直飞枢纽，不是可达性退化。
    */
   const sh = cityById('shanghai');
   const kyo = cityById('kyoto');
@@ -2211,13 +2214,27 @@ test('中转：没有机场的城市，得先落到能飞的地方再过去', ()
   }
   assert.ok(fromTokyo > 20, `从东京八百年都没选中京都（${fromTokyo} 次），JR 白修了`);
 
-  // 在京都往回走：第一站必须是能飞的（东京），不能是札幌
+  // 在京都往回走：第一站必须稳定落到「距京都 ≥60km 的最近日本机场枢纽」，
+  // 不能是没机场的城、不能是太近的大阪（关西机场不在大阪市内），也不能是札幌。
   const back = new Map();
   for (let i = 0; i < 300; i++) {
     const r = pickDestination({ from: kyo, toward: lz, home: lz });
     back.set(r?.city.id ?? 'null', (back.get(r?.city.id ?? 'null') ?? 0) + 1);
   }
-  assert.equal(back.get('tokyo'), 300, `京都回兰州的第一站该全是东京，实际：${[...back.entries()].map(([k, v]) => k + ':' + v).join(' ')}`);
+  assert.equal(back.size, 1, `京都回兰州的第一站该稳定落在同一座城，实际：${[...back.entries()].map(([k, v]) => k + ':' + v).join(' ')}`);
+  const [first, hits] = [...back.entries()][0];
+  assert.equal(hits, 300);
+  const hubs = CITIES
+    .filter((c) => c.country === 'JP' && c.air && c.id !== kyo.id)
+    .map((c) => ({ id: c.id, km: distanceKm(kyo, c) }))
+    .filter((h) => h.km >= 60)
+    .sort((a, b) => a.km - b.km);
+  const nearest = hubs[0];
+  assert.equal(first, nearest.id, `第一站该是距京都 ≥60km 的最近日本机场枢纽 ${nearest.id}（${Math.round(nearest.km)}km），实际 ${first}`);
+  assert.equal(first, 'nagoya', '名古屋合入后应是距京都最近的日本机场枢纽（~105km）');
+  // 原图的可达性断言不能被破坏：这一站确实能飞，且能从它飞向兰州
+  assert.equal(cityById(first).air, true, '中转第一站必须能飞');
+  assert.equal(canTravel(cityById(first), lz), true, '中转第一站必须能飞向兰州');
 });
 
 test('可达性：每座城都至少有一条进得去、出得来的路', () => {

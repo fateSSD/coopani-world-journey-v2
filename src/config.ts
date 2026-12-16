@@ -326,7 +326,7 @@ export interface JourneyConfigSection extends WorldSection {
    * 所以跟人物图鉴同一条闸 —— 否则空镜也会带上人物参考图，出来「有时有她有时没有」。
    * 想让某个文件任何一张都带上（画风参考之类），**行首加一个 `*`**。
    *
-   * 单个文件上限 4MB、总量 12MB；PNG 会自动缩到长边 1600，JPEG 原样发。
+   * 图片文件大小无限制；PNG 会自动缩到长边 1600，JPEG/WebP 原样发。
    */
   imageRefs: string;
   /**

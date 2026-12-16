@@ -493,6 +493,7 @@ const ISLAND_GROUPS: Readonly<Record<string, string>> = {
   catania: 'sicily',
   syracuse: 'sicily',
   sapporo: 'hokkaido',
+  naha: 'okinawa',
 };
 
 /** 判定两座城市之间是否支持跨城包车（同陆路且不跨海岛）。 */
