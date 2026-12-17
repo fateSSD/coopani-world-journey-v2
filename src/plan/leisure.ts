@@ -580,7 +580,7 @@ export function hotelNightLifeEffect(
     }
     return {
       note: '酒店冲热水澡',
-      vitalsDelta: { clean: 50 },
+      vitalsDelta: { clean: 50, energy: 6 },
       moodlet: { text: '在酒店冲了个热水澡，身上清爽了不少', kind: 'good', hours: 3 },
     };
   }

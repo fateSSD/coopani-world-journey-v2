@@ -1534,7 +1534,7 @@ export const planMethods: Record<string, any> = {
             && needClean;
           if (fallbackOk) {
             if (queueLifeEffectOnce(this, `bath:${dateKey}|${city.id}|fallback`, '回酒店洗漱保底', {
-              vitalsDelta: { clean: tier === 'luxury' || tier === 'view' ? 40 : 35 },
+              vitalsDelta: { clean: tier === 'luxury' || tier === 'view' ? 40 : 35, energy: 3 },
             })) {
               markBathDone(this, dateKey, city.id);
               this.markBeatSent?.(b);
