@@ -89,6 +89,7 @@ test('结算真的落进 state，并且顺手写出公开快照', () => {
   assert.equal(pub.rides.spendEnabled, true);
   assert.deepEqual(pub.rides.settled, [{ id: 'ride-w1', status: 'applied' }]);
   assert.equal(pub.city.id, 'luoyang');
+  assert.equal(pub.city.timezone, 'Asia/Shanghai', 'city.timezone 是跨仓时钟契约字段（单 28）');
   // 事实字段在，现值字段不该有。
   assert.equal(pub.clock.worldNow, NOW.toISOString());
   assert.equal('progress' in (pub.leg ?? {}), false);

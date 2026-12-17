@@ -1686,6 +1686,11 @@ export const purseMethods: Record<string, any> = {
 
     const moment = localMoment(now, here.tz);
     const plan = this.plan;
+    /* 单 28：life 读条中（独占场所活动未结束）时，避免现状里同时出现「正在忙」与「该睡了/回酒店后写」。 */
+    const lifeSchNow = this.readLifeSchedule?.() ?? null;
+    const realNowMs = (this.realNow ? this.realNow() : new Date()).getTime();
+    const busyUntilMsNow = lifeBusyUntilFromView(lifeSchNow, realNowMs);
+    const lifeBusy = Boolean(lifeSchNow && busyUntilMsNow > realNowMs && lifeSchNow.activity?.occupiesPlace);
     /*
      * 「下一个点」要跳过景点里的中段话（`activity` 且没有 `until`）——
      * 那不是「接下来去哪儿」，只是「还在那儿」。混进来会读成
@@ -1701,6 +1706,17 @@ export const purseMethods: Record<string, any> = {
       (b) => b.at > moment.decimal && !(b.kind === 'activity' && b.until === undefined)
         && !(restingToday && b.kind === 'activity'),
     );
+    const lastBeatAt = (() => {
+      const k = this.st.lastBeatKey;
+      if (!k || !k.startsWith(`${moment.dateKey}|`)) return -Infinity;
+      const n = Number(k.split('|')[2]);
+      return Number.isFinite(n) ? n : -Infinity;
+    })();
+    const skippedEvening = lifeBusy
+      ? plan?.beats.findLast(
+          (b) => (b.kind === 'hotel' || b.kind === 'night') && b.at <= moment.decimal && b.at > lastBeatAt,
+        )
+      : undefined;
     /*
      * 正在进行的活动（有 until，且此刻落在区间里）。
      * 只认带 `until` 的那条：中段插话的节点没有 until，拿它当「正在」会算出一个零点。
@@ -1741,7 +1757,7 @@ export const purseMethods: Record<string, any> = {
        *
        * `lodgingLabel` 就是面板用的那个函数，两边从此同一句话。
        */
-      plan ? `今晚住：${lodgingLabel(plan.lodging)}，${plan.lodging.price} 块左右。${plan.lodging.feel}` : '',
+      plan ? `今晚住：${lodgingLabel(plan.lodging)}，${plan.lodging.price} 块左右。${plan.lodging.feel}${lifeBusy ? '等手头的事忙完再回去。' : ''}` : '',
       /*
        * **今天日记写了没**（2026-11-07）。
        *
@@ -1755,7 +1771,7 @@ export const purseMethods: Record<string, any> = {
        * 措辞按时刻分两档，是为了**不让她中午就写**：日记该是晚上回酒店之后的事，
        * 中午看到「今天还没写」就动笔，那篇会写成半天的流水。
        */
-      this.diaryLine(now, here),
+      this.diaryLine(now, here, lifeBusy),
       this.yesterdayDigestLine(here, now),
       this.cfg.waitMode
         ? `等你模式开着：${here.name}已过 ${this.stayDaysSoFar(now)} 晚，陪着逛过 ${this.effectiveStayDays(now)} 个有效日（单日累计满 ${Math.max(15, Math.min(240, Math.round(Number(this.cfg.waitDayMinMinutes) || 60)))} 分钟记 1 天）。`
@@ -1831,13 +1847,10 @@ export const purseMethods: Record<string, any> = {
         ? `今天歇着，剩下的点都不去了（${this.st.rest.reason}）—— 饭点照吃，晚上照常回酒店。`
         : '',
       (() => {
-        const sch = this.readLifeSchedule?.() ?? null;
-        if (!sch) return '';
-        const realMs = this.realNow().getTime();
-        const busyMs = lifeBusyUntilFromView(sch, realMs);
-        const care = lifeNeedsCareFromView(sch);
-        if (busyMs > realMs && sch.activity?.occupiesPlace) {
-          return `这会儿正在「${sch.activity.label}」，出门的日程跟着往后顺延，等忙完再走。`;
+        if (!lifeSchNow) return '';
+        const care = lifeNeedsCareFromView(lifeSchNow);
+        if (lifeBusy) {
+          return `这会儿正在${lifeSchNow.activity?.label ?? '忙生活里的事'}，手头的事还没忙完，出门和回酒店都跟着往后顺延，等忙完再走。`;
         }
         if (care) {
           return `这会儿先照看身体（${care.reasons.join('、')}），出门安排顺延着等你先补好。`;
@@ -1845,7 +1858,14 @@ export const purseMethods: Record<string, any> = {
         return '';
       })(),
       this.todaySoFar(plan, moment.decimal),
-      next ? `下一个点：${fmtHour(next.at)} ${next.what}。` : '今天的点都过完了，该睡了。',
+      skippedEvening
+        ? `原定 ${fmtHour(skippedEvening.at)} ${skippedEvening.what}，手头的事还没忙完，这一段跟着往后顺延，等忙完再回去。`
+        : '',
+      next
+        ? `下一个点：${fmtHour(next.at)} ${next.what}。`
+        : lifeBusy
+          ? '手头的事还没忙完，回酒店和睡觉跟着往后顺延，等忙完再说。'
+          : '今天的点都过完了，该睡了。',
       /*
        * 今天排上的地方，哪些在作品里出现过。
        *
@@ -2025,7 +2045,7 @@ export const purseMethods: Record<string, any> = {
     return '';
   },
 
-  diaryLine(now: Date, here: City): string {
+  diaryLine(now: Date, here: City, lifeBusy = false): string {
     if (this.cfg.diaryEnabled === false) return '';
     if (this.st.phase === 'home' && this.lifeActive()) {
       return '日记：这会儿在家过日子，日记写到生活那边去（life_diary_write）。';
@@ -2043,6 +2063,11 @@ export const purseMethods: Record<string, any> = {
     const beforeTrip = Boolean(tripStart) && y < tripStart;
     const gap = !beforeTrip && !this.diary.read(y) ? `；${y.slice(5)} 那天也空着` : '';
 
+    if (lifeBusy) {
+      return moment.decimal >= 20
+        ? `日记：今天还没写${gap} —— 手头的事还没忙完，歇下来再写一条。`
+        : `日记：今天还没写${gap}（晚上歇下来再写）。`;
+    }
     return moment.decimal >= 20
       ? `日记：今天还没写${gap} —— 回酒店后写一条。`
       : `日记：今天还没写${gap}（晚上回酒店再写）。`;

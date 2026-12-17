@@ -91,6 +91,8 @@ export interface Beat {
   readonly pilgrim?: Pilgrim;
   /** 本节点是否已因生理需求低被顺延过一次（防止连拍无限向后漂移）。 */
   readonly careDeferred?: boolean;
+  /** 单 28：life 读条期间本格被顺延/标注（避免 hotel/night 先于读条结束）。 */
+  readonly deferredByLife?: boolean;
   /** 酒店夜间活动枚举（如 `bath` / `gym` / `pool`）及展示标签，供联动精准结算五维。 */
   readonly hotelAction?: string;
   readonly hotelLabel?: string;

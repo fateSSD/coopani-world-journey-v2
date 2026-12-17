@@ -133,6 +133,12 @@ const MEAL_LIKE_TEXT = /吃|饭|餐|面馆|米粉|粉店|火锅|烧烤|小吃|�
  */
 const REST_LIKE_TEXT = /小憩|打个盹|打盹|眯一会儿|歇一会儿|休息一下|午睡|睡会儿/;
 
+/**
+ * 单 28：life 读条（occupiesPlace / asleepUntil）期间要避让的非餐食节拍。
+ * 这些节点读条中不推、不推进 lastBeatKey，等忙完下一拍按届时真实状态合成。
+ */
+const DEFER_ON_LIFE_BUSY = new Set<string>(['hotel', 'night', 'activity', 'commute', 'sunrise']);
+
 /** `feedMealToLife()` 只需要宿主这几样东西 —— 抽成自由函数，手搭桩不必再补方法。 */
 export interface MealFeedCtx {
   st: {
@@ -448,6 +454,34 @@ export function adjustPlanForLife(
       }
     }
     changed = true;
+  }
+
+  /*
+   * 单 28：生命层读条（读条跨过 hotel/night）时，把尚未推的 hotel/night 顺延到读条结束之后。
+   * 目标是 ceilToMin(busyUntilHour + 5min) 与出门块同一锚点；若会撞上/越过 sleep，
+   * 就不硬拖到睡后，改为 deferredByLife 标注，由 advanceBeats 的 busy 避让兜底。
+   */
+  if (input.busyUntilHour !== null && input.busyUntilHour > input.localNow) {
+    const busyTarget = ceilToMin(input.busyUntilHour + 5 / 60);
+    if (busyTarget < 24) {
+      for (let i = 0; i < beats.length; i++) {
+        const b = beats[i]!;
+        if (b.kind !== 'hotel' && b.kind !== 'night') continue;
+        if (b.at <= minMutableAt) continue;
+        if (b.at >= busyTarget) continue;
+        const nextSleep = beats.find((x) => x.kind === 'sleep' && x.at > b.at);
+        const limit = nextSleep ? nextSleep.at : 24;
+        if (busyTarget >= limit) {
+          if (!b.deferredByLife) {
+            beats[i] = { ...b, deferredByLife: true };
+            changed = true;
+          }
+          continue;
+        }
+        beats[i] = { ...b, at: busyTarget, deferredByLife: true };
+        changed = true;
+      }
+    }
   }
 
   syncMealScheduleMetadata(input, shiftedMeals, droppedMealIds);
@@ -1327,7 +1361,28 @@ export const planMethods: Record<string, any> = {
     const key = `${dateKey}|${last.kind}|${last.at}`;
     if (key === this.st.lastBeatKey) return;
 
-    const prevKey = this.st.lastBeatKey;
+    const prevKey0 = this.st.lastBeatKey;
+    const lifeSchEarly = this.readLifeSchedule?.() ?? null;
+    const realNowMsEarly = (this.realNow ? this.realNow() : new Date()).getTime();
+    const lifeBusyEarly = lifeBusyUntilFromView(lifeSchEarly, realNowMsEarly) > realNowMsEarly;
+    if (lifeBusyEarly) {
+      const deferThis = DEFER_ON_LIFE_BUSY.has(last.kind);
+      let pendingDeferred = false;
+      if (!deferThis && (last.kind === 'sleep' || last.kind === 'beat')) {
+        const sameDay = Boolean(prevKey0 && prevKey0.startsWith(`${dateKey}|`));
+        const prevIdx = sameDay
+          ? due.findIndex((b) => `${dateKey}|${b.kind}|${b.at}` === prevKey0)
+          : -1;
+        const prevAt = sameDay ? Number(prevKey0!.split('|')[2]) : NaN;
+        const pending = prevIdx >= 0
+          ? due.slice(prevIdx + 1)
+          : (Number.isFinite(prevAt) ? due.filter((b) => b.at > prevAt) : due);
+        pendingDeferred = pending.some((b) => DEFER_ON_LIFE_BUSY.has(b.kind));
+      }
+      if (deferThis || pendingDeferred) return;
+    }
+
+    const prevKey = prevKey0;
     const isSameDayContinuation = Boolean(prevKey && prevKey.startsWith(`${dateKey}|`));
     const isCrossDayReviewBoot = !isSameDayContinuation && this.pendingReviewDateKey === dateKey;
     const awaySpanMs = Math.max(0, Number(this.awayReviewMs) || 0);
@@ -1384,7 +1439,7 @@ export const planMethods: Record<string, any> = {
      */
     const tier = plan.lodging?.tier ?? 'budget';
     const hasMate = Boolean(this.st.pledge && this.st.pledge.arrivedAt && this.st.pledge.cityId === city.id);
-    const lifeSch = this.readLifeSchedule?.();
+    const lifeSch = lifeSchEarly;
     const skipFood = Boolean(
       (lifeSch?.vitals?.food !== null && lifeSch?.vitals?.food !== undefined && lifeSch.vitals.food >= 88)
       || (lifeSch?.activity && ['eat', 'feast', 'cook', 'supper'].includes(lifeSch.activity.id)),
@@ -1442,6 +1497,8 @@ export const planMethods: Record<string, any> = {
           vitalsDelta: { fun: 14, social: activitySocial },
         });
       } else if (b.kind === 'hotel') {
+        /* 单 28：life 读条中先不递酒店洗漱/落脚票；等读条结束后下一拍统一重算结算一次。 */
+        if (lifeBusyEarly) continue;
         /* 普通入住严禁宽松洗浴正则；只有结构化 hotelAction 或历史固定模板句才算数。 */
         const act = b.hotelAction
           ? { what: b.hotelAction, label: b.hotelLabel ?? '' }
@@ -1616,6 +1673,12 @@ export const planMethods: Record<string, any> = {
         }
         const liveCity = cityById(this.st.hereId ?? '');
         if (!liveCity || liveCity.id !== city.id) {
+          clearPending();
+          return null;
+        }
+        const liveSch = this.readLifeSchedule?.() ?? null;
+        const liveRealMs = (this.realNow ? this.realNow() : new Date()).getTime();
+        if (lifeBusyUntilFromView(liveSch, liveRealMs) > liveRealMs) {
           clearPending();
           return null;
         }
