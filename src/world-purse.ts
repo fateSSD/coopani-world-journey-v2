@@ -461,6 +461,18 @@ export const purseMethods: Record<string, any> = {
     if (!existsSync(file)) return null;
     try {
       const raw = JSON.parse(readFileSync(file, 'utf8'));
+      /*
+       * 广播新鲜度（单 25）：life 停了/小时级旧快照不能拿来卡她。
+       * 带 `updatedAt` 时要求真实时间 30 分钟内；旧夹具没写 `updatedAt` 时按兼容口径继续采信。
+       */
+      if (raw?.updatedAt !== undefined && raw?.updatedAt !== null && String(raw.updatedAt).trim() !== '') {
+        const upd = Date.parse(String(raw.updatedAt));
+        const nowMs = (this.realNow ? this.realNow() : new Date()).getTime();
+        if (Number.isFinite(upd) && Math.abs(nowMs - upd) > 30 * 60_000) {
+          this.log?.warn('BUDGET_UNAVAILABLE: life-public.json 的 updatedAt 超过 30 分钟未更新，按未知处理');
+          return null;
+        }
+      }
       const allowance = Number(raw?.ledger?.travelAllowance);
       if (Number.isFinite(allowance)) return Math.max(0, Math.round(allowance));
       this.log?.warn('BUDGET_UNAVAILABLE: life-public.json 缺少有效的 ledger.travelAllowance 字段');
@@ -531,6 +543,249 @@ export const purseMethods: Record<string, any> = {
     if (life !== null) return life;
     if (this.cfg.budget <= 0) return null;
     return this.cfg.budget - (this.st.spent - this.st.earned);
+  },
+
+  /**
+   * 旅费意愿分档阈值（单 25）。`willStayFloor <= 0` 或 `willingnessEnabled=false` 视为关分档。
+   */
+  travelWillingConfig(): { stay: number; short: number; long: number; far: number } {
+    const pos = (v: unknown, d: number): number => {
+      const n = Number(v);
+      return Number.isFinite(n) && n > 0 ? n : d;
+    };
+    return {
+      stay: pos(this.cfg?.willStayFloor ?? 1000, 1000),
+      short: pos(this.cfg?.willShort ?? 3000, 3000),
+      long: pos(this.cfg?.willLong ?? 6000, 6000),
+      far: pos(this.cfg?.willFar ?? 12000, 12000),
+    };
+  },
+
+  /**
+   * 意愿判定用的可用旅费（单 25）。
+   *
+   * 与 `purseLeft()` **分开**：请客（`payFromLife=false`）只影响谁扣款，
+   * 只要装了 life 且广播可读就按她的可用旅费分档；life 读不到/过期才退回手填预算。
+   * `moneyEnabled=false` 或没有任何口径（无 life 且预算 0）返回 `null` = 旧行为不拦。
+   */
+  travelWillingLeft(): number | null {
+    if (!this.cfg?.moneyEnabled) return null;
+    if (this.cfg?.willingnessEnabled === false) return null;
+    if (!(Number(this.cfg?.willStayFloor ?? 1000) > 0)) return null;
+    const life = this.lifeAllowance();
+    if (life !== null) return life;
+    if (Number(this.cfg?.budget) > 0) {
+      return Math.max(0, this.cfg.budget - (this.st.spent - this.st.earned));
+    }
+    return null;
+  },
+
+  travelWillingTier(left: number): 'stay' | 'near' | 'short' | 'long' | 'far' {
+    const c = this.travelWillingConfig();
+    if (left < c.stay) return 'stay';
+    if (left < c.short) return 'near';
+    if (left < c.long) return 'short';
+    if (left < c.far) return 'long';
+    return 'far';
+  },
+
+  travelWillingTierInfo(): { left: number; tier: 'stay' | 'near' | 'short' | 'long' | 'far'; c: { stay: number; short: number; long: number; far: number } } | null {
+    const left = this.travelWillingLeft();
+    if (left === null) return null;
+    return { left, tier: this.travelWillingTier(left), c: this.travelWillingConfig() };
+  },
+
+  /** 当前旅费是否已落到 stay（宅家）档。 */
+  travelWillingIsStay(): boolean {
+    const info = this.travelWillingTierInfo();
+    return Boolean(info && info.tier === 'stay');
+  },
+
+  /** 当前旅费下是否不坐飞机（stay/near/short 档）。 */
+  travelWillingNoFly(): boolean {
+    const info = this.travelWillingTierInfo();
+    return Boolean(info && (info.tier === 'stay' || info.tier === 'near' || info.tier === 'short'));
+  },
+
+  /** 组装愿意判定用的 legs；家出发默认往返两段（去程 + 回程票价都算进 need）。 */
+  travelWillingLegs(from: City, to: City, km: number, round = true): Array<{ km: number; crossBorder: boolean; from: City; to: City }> {
+    const cross = from.country !== to.country;
+    const out = { km, crossBorder: cross, from, to };
+    if (!round) return [out];
+    return [out, { km, crossBorder: cross, from: to, to: from }];
+  },
+
+  /**
+   * 统一旅游意愿判定（单 25，2026-12-17）。
+   *
+   * 复用 `pledgeAffordable` 的整趟 need 算式（票 + 天数 ×（床 + 饭）），
+   * 再按可用旅费分档检查距离/天数/机票/跨境/单趟上限：
+   *   stay  <1000       不主动出门、不接约、不发约、被点名也婉拒
+   *   near  1000–2999    ≤200km、≤1晚、need ≤ min(300, left-1000)，不发/不接跨城约
+   *   short 3000–5999    ≤3天、≤600km、不坐飞机、need ≤ min(left*0.5, left-1000)
+   *   long  6000–11999   ≤7天、≤2500km、国内、可高铁/折扣机票、need ≤ left*0.5
+   *   far   ≥12000       放开跨境/远洋/飞机（仍受既有 purseStage/noFly/affordMode 约束）
+   * 无旅费口径（left=null）一律 `ok:true`，不新增拦截。
+   */
+  travelWillingCheck(input: {
+    legs: readonly { km: number; crossBorder?: boolean; from?: City; to?: City }[];
+    days?: number;
+    to: City;
+    kind?: 'depart' | 'ask' | 'announce' | 'move_on' | 'go_to' | 'invite' | 'accept' | 'rebook' | string;
+    modeId?: string | null;
+  }): {
+    ok: boolean; tier: 'stay' | 'near' | 'short' | 'long' | 'far' | null;
+    left: number | null; need: number; fare: number; bed: number; meals: number; days: number;
+    km: number; modeId: string; cap: number | null; floor: number; tierMin: number;
+    crossBorder: boolean; code: string; reason: string;
+  } {
+    const c = this.travelWillingConfig();
+    const left = this.travelWillingLeft();
+    const daysIn = Math.max(1, Math.min(14, Math.round(Number(input.days ?? STAY_DAYS_MIN) || STAY_DAYS_MIN)));
+    const trip = this.pledgeAffordable(input.legs, daysIn, input.to);
+    const km = input.legs.reduce((m, l) => Math.max(m, Number(l.km) || 0), 0);
+    const crossBorder = input.legs.some((l) =>
+      l.crossBorder === true || Boolean(l.from && l.to && l.from.country !== l.to.country));
+    const modeId = String(input.modeId ?? '');
+    if (left === null) {
+      return {
+        ok: true, tier: null, left: null, need: trip.need, fare: trip.fare, bed: trip.bed, meals: trip.meals,
+        days: trip.days, km, modeId, cap: null, floor: c.stay, tierMin: 0, crossBorder, code: '', reason: '',
+      };
+    }
+    const tier = this.travelWillingTier(left);
+    const tierMin = tier === 'stay' ? 0 : tier === 'near' ? c.stay : tier === 'short' ? c.short : tier === 'long' ? c.long : c.far;
+    const need = trip.need;
+    const gap = Math.max(0, need - left);
+    const kind = String(input.kind ?? '');
+    let cap: number;
+    if (tier === 'stay') cap = 0;
+    else if (tier === 'near') cap = Math.max(0, Math.min(300, left - c.stay));
+    else if (tier === 'short') cap = Math.max(0, Math.min(left * 0.5, left - c.stay));
+    else if (tier === 'long') cap = left * 0.5;
+    else cap = left;
+    const base = {
+      tier, left, need, fare: trip.fare, bed: trip.bed, meals: trip.meals, days: trip.days,
+      km, modeId, cap, floor: c.stay, tierMin, crossBorder,
+    };
+    const fail = (code: string, reason: string) => ({ ...base, ok: false, code, reason });
+    const pass = () => ({ ...base, ok: true, code: '', reason: '' });
+
+    if (tier === 'stay') {
+      return fail('STAY',
+        `手头能动用旅费 ${left} 元，低于 ${c.stay} 元出游下限（当前 stay 宅家档，下限 ${c.stay} 元）：`
+        + `不主动出门、不接约、不发约；这趟约需 ${need} 元${gap > 0 ? `，差 ${gap} 元` : ''}，`
+        + `还差 ${Math.max(0, c.stay - left)} 元到 ${c.stay} 元门槛，先攒够再说。`);
+    }
+    if (tier === 'near') {
+      const toShort = Math.max(0, c.short - left);
+      if (kind === 'invite' || kind === 'accept') {
+        return fail('NEAR_INVITE',
+          `手头能动用旅费 ${left} 元，当前 near 周边档（下限 ${c.stay} 元，${c.stay}–${c.short - 1} 元只够周边微旅行）：`
+          + `不发/不接跨城约；这趟约需 ${need} 元${gap > 0 ? `，差 ${gap} 元` : ''}，`
+          + `还差 ${toShort} 元到 short 档 ${c.short} 元再约。`);
+      }
+      if (km > 200) {
+        return fail('KM',
+          `手头能动用旅费 ${left} 元，当前 near 周边档（下限 ${c.stay} 元）：只走 ≤200km 的周边微旅行，`
+          + `这趟 ${km} 公里超了，约需 ${need} 元${gap > 0 ? `，差 ${gap} 元` : ''}，`
+          + `还差 ${toShort} 元到 short 档 ${c.short} 元；换近一点的城，或先攒。`);
+      }
+      if (trip.days > 1) {
+        return fail('DAYS',
+          `手头能动用旅费 ${left} 元，当前 near 周边档（下限 ${c.stay} 元）：只够 ≤1 晚的周边微旅行，`
+          + `这趟要待 ${trip.days} 晚（约需 ${need} 元）超了，还差 ${toShort} 元到 short 档 ${c.short} 元；少待一晚或先攒。`);
+      }
+      if (need > cap) {
+        return fail('NEED',
+          `手头能动用旅费 ${left} 元，当前 near 周边档（下限 ${c.stay} 元）：单趟上限 ${Math.round(cap)} 元`
+          + `（须 ≤ min(300, 旅费-${c.stay})），这趟约需 ${need} 元，差 ${Math.max(0, need - cap)} 元；`
+          + `还差 ${toShort} 元到 short 档 ${c.short} 元，或换近一点的城。`);
+      }
+      return pass();
+    }
+    if (tier === 'short') {
+      const toLong = Math.max(0, c.long - left);
+      if (km > 600) {
+        return fail('KM',
+          `手头能动用旅费 ${left} 元，当前 short 短途档（下限 ${c.short} 元）：只走 ≤600km 的短期游，`
+          + `这趟 ${km} 公里超了，约需 ${need} 元${gap > 0 ? `，差 ${gap} 元` : ''}，`
+          + `还差 ${toLong} 元到 long 档 ${c.long} 元；换近一点的城，或先攒。`);
+      }
+      if (trip.days > 3) {
+        return fail('DAYS',
+          `手头能动用旅费 ${left} 元，当前 short 短途档（下限 ${c.short} 元）：最多 3 天，`
+          + `这趟要待 ${trip.days} 天（约需 ${need} 元）超了，还差 ${toLong} 元到 long 档 ${c.long} 元；少待几天或先攒。`);
+      }
+      if (modeId === 'plane') {
+        return fail('NO_FLY',
+          `手头能动用旅费 ${left} 元，当前 short 短途档（下限 ${c.short} 元）：不坐飞机，`
+          + `这趟机票不批（约需 ${need} 元）${gap > 0 ? `，差 ${gap} 元` : ''}，`
+          + `还差 ${Math.max(0, c.far - left)} 元到 far 档 ${c.far} 元再飞；改坐高铁/火车，或先攒。`);
+      }
+      if (crossBorder) {
+        return fail('CROSS_BORDER',
+          `手头能动用旅费 ${left} 元，当前 short 短途档（下限 ${c.short} 元）：只走国内，`
+          + `这趟跨境约需 ${need} 元超档，还差 ${Math.max(0, c.far - left)} 元到 far 档 ${c.far} 元；换国内目的地或先攒。`);
+      }
+      if (need > cap) {
+        return fail('NEED',
+          `手头能动用旅费 ${left} 元，当前 short 短途档（下限 ${c.short} 元）：单趟上限 ${Math.round(cap)} 元`
+          + `（须 ≤ min(旅费一半, 旅费-${c.stay})），这趟约需 ${need} 元，差 ${Math.max(0, need - cap)} 元；`
+          + `还差 ${toLong} 元到 long 档 ${c.long} 元，或换个近点/少待几天。`);
+      }
+      return pass();
+    }
+    if (tier === 'long') {
+      const toFar = Math.max(0, c.far - left);
+      if (crossBorder) {
+        return fail('CROSS_BORDER',
+          `手头能动用旅费 ${left} 元，当前 long 长途档（下限 ${c.long} 元）：只走国内长途，`
+          + `这趟跨境约需 ${need} 元超档，还差 ${toFar} 元到 far 档 ${c.far} 元；换国内目的地或先攒。`);
+      }
+      if (km > 2500) {
+        return fail('KM',
+          `手头能动用旅费 ${left} 元，当前 long 长途档（下限 ${c.long} 元）：单程上限 2500 公里，`
+          + `这趟 ${km} 公里超了，约需 ${need} 元${gap > 0 ? `，差 ${gap} 元` : ''}，还差 ${toFar} 元到 far 档 ${c.far} 元；换近一点的城或先攒。`);
+      }
+      if (trip.days > 7) {
+        return fail('DAYS',
+          `手头能动用旅费 ${left} 元，当前 long 长途档（下限 ${c.long} 元）：最多 7 天，`
+          + `这趟要待 ${trip.days} 天（约需 ${need} 元）超了，还差 ${toFar} 元到 far 档 ${c.far} 元；少待几天或先攒。`);
+      }
+      if (need > cap) {
+        return fail('NEED',
+          `手头能动用旅费 ${left} 元，当前 long 长途档（下限 ${c.long} 元）：单趟上限为旅费一半 ${Math.round(cap)} 元，`
+          + `这趟约需 ${need} 元，差 ${Math.max(0, need - cap)} 元；还差 ${toFar} 元到 far 档 ${c.far} 元，或换个近点/少待几天。`);
+      }
+      return pass();
+    }
+    // far：放开跨境/远洋/飞机，只保留既有「整趟 need <= 余钱」与 purseStage/noFly/affordMode 约束。
+    if (need > cap) {
+      return fail('NEED',
+        `手头能动用旅费 ${left} 元，当前 far 远行档（下限 ${c.far} 元）：这趟约需 ${need} 元，差 ${Math.max(0, need - cap)} 元，暂撑不住。`);
+    }
+    return pass();
+  },
+
+  /** 旅费分档的一句话说明（nowSummary 与回执用）。无生效分档时返回空串。 */
+  travelWillingLine(): string {
+    const info = this.travelWillingTierInfo();
+    if (!info) return '';
+    const { left, tier, c } = info;
+    if (tier === 'stay') {
+      return `手头能动用旅费 ${left} 元，当前 stay 宅家档（下限 ${c.stay} 元）：低于 ${c.stay} 元不出去玩、别人叫也婉拒，先攒钱。`;
+    }
+    if (tier === 'near') {
+      return `手头能动用旅费 ${left} 元，当前 near 周边档（下限 ${c.stay} 元）：只够 200km 内周边微旅行，低于 ${c.stay} 不出去玩、别人叫也婉拒，${c.short} 元才肯短途。`;
+    }
+    if (tier === 'short') {
+      return `手头能动用旅费 ${left} 元，当前 short 短途档（下限 ${c.short} 元）：只走 ≤3 天、≤600km、不坐飞机的短期游，${c.long} 元才走长途，${c.far} 元才放开跨境远行。`;
+    }
+    if (tier === 'long') {
+      return `手头能动用旅费 ${left} 元，当前 long 长途档（下限 ${c.long} 元）：只走 ≤7 天、≤2500km 的国内长途，${c.far} 元才放开跨境远行。`;
+    }
+    return `手头能动用旅费 ${left} 元，当前 far 远行档（下限 ${c.far} 元）：${c.far} 元以上，可放开跨境/远洋/飞机（仍受既有余额档位约束）。`;
   },
 
   purseStage(): 'ok' | 'tight' | 'low' | 'empty' {
@@ -1530,41 +1785,47 @@ export const purseMethods: Record<string, any> = {
    */
   purseTravelLine(): string {
     if (!this.cfg.moneyEnabled) return '';
+    const willing = typeof this.travelWillingLine === 'function' ? this.travelWillingLine() : '';
+    const withWilling = (base: string) => {
+      if (!base) return willing;
+      if (!willing) return base;
+      return `${base}\n${willing}`;
+    };
     if (this.cfg.payFromLife === false) {
       const hasLife = existsSync(join(this.opts.dataDir, 'life-state.json')) || this.lifeAllowance() !== null;
       if (this.cfg.budget <= 0) {
         if (!hasLife) return '';
-        return this.st.spent > 0
+        return withWilling(this.st.spent > 0
           ? `这一趟由他出钱（不扣你的钱包），目前记了 ${this.st.spent} 块花销。`
-          : '这一趟由他出钱，不扣你的钱包。';
+          : '这一趟由他出钱，不扣你的钱包。');
       }
       const left = this.cfg.budget - (this.st.spent - this.st.earned);
       const spentPart = this.st.spent > 0 ? `目前记了 ${this.st.spent} 块，` : '';
-      if (left <= 0) return `这一趟由他出钱（不扣你的钱包），${spentPart}预算 ${this.cfg.budget} 已用完。`;
-      if (left < PURSE_TIGHT.floor) return `这一趟由他出钱（不扣你的钱包），${spentPart}预算还剩 ${left} 块，得省着来。`;
-      return `这一趟由他出钱（不扣你的钱包），${spentPart}预算还剩 ${left} 块。`;
+      if (left <= 0) return withWilling(`这一趟由他出钱（不扣你的钱包），${spentPart}预算 ${this.cfg.budget} 已用完。`);
+      if (left < PURSE_TIGHT.floor) return withWilling(`这一趟由他出钱（不扣你的钱包），${spentPart}预算还剩 ${left} 块，得省着来。`);
+      return withWilling(`这一趟由他出钱（不扣你的钱包），${spentPart}预算还剩 ${left} 块。`);
     }
     const life = this.lifeAllowance();
     if (life !== null) {
       const spentPart = this.st.spent > 0 ? `已花 ${this.st.spent} 块，` : '';
       if (life <= 0) {
-        return `这一趟花你自己的钱（从「模拟鱼生」钱包扣），${spentPart}能动用的钱见底了 —— 想走下一段，得先在这座城打几天短工攒路费。`;
+        return withWilling(`这一趟花你自己的钱（从「模拟鱼生」钱包扣），${spentPart}能动用的钱见底了 —— 想走下一段，得先在这座城打几天短工攒路费。`);
       }
       if (life < PURSE_TIGHT.floor) {
-        return `这一趟花你自己的钱（从「模拟鱼生」钱包扣），${spentPart}还能动用 ${life} 块，走不远也住不好；想去的地方太远，就先攒。`;
+        return withWilling(`这一趟花你自己的钱（从「模拟鱼生」钱包扣），${spentPart}还能动用 ${life} 块，走不远也住不好；想去的地方太远，就先攒。`);
       }
-      return `这一趟花你自己的钱（从「模拟鱼生」钱包扣），${spentPart}还能动用 ${life} 块。`;
+      return withWilling(`这一趟花你自己的钱（从「模拟鱼生」钱包扣），${spentPart}还能动用 ${life} 块。`);
     }
     const left = this.purseLeft();
     if (left === null) return '';
     const spentPart = this.st.spent > 0 ? `这一趟花了 ${this.st.spent} 块，` : '';
     if (left <= 0) {
-      return `${spentPart}能动用的钱见底了 —— 想走下一段，得先在这座城打几天短工攒路费。`;
+      return withWilling(`${spentPart}能动用的钱见底了 —— 想走下一段，得先在这座城打几天短工攒路费。`);
     }
     if (left < PURSE_TIGHT.floor) {
-      return `${spentPart}能动用 ${left} 块，走不远也住不好；想去的地方太远，就先攒。`;
+      return withWilling(`${spentPart}能动用 ${left} 块，走不远也住不好；想去的地方太远，就先攒。`);
     }
-    return `${spentPart}能动用 ${left} 块。`;
+    return withWilling(`${spentPart}能动用 ${left} 块。`);
   },
 
 

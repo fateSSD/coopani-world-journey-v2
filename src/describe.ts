@@ -153,7 +153,7 @@ export const TOOL_DECLS = [
   {
     name: 'journey_invite',
     description:
-      'Post a multi-day travel invite to the pool (max 3/day).',
+      'Post a multi-day travel invite to the pool (max 3/day; refused when travel-fund willingness tier/balance or day/km cap cannot cover the trip).',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -171,7 +171,7 @@ export const TOOL_DECLS = [
   {
     name: 'journey_accept',
     description:
-      'List open travel invites (omit id) or accept one (pass id; max 1/day).',
+      'List open travel invites (omit id) or accept one (pass id; max 1/day; refuses when travel-fund willingness tier/balance is below the trip and writes no pledge).',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -185,7 +185,7 @@ export const TOOL_DECLS = [
   {
     name: 'journey_go_to',
     description:
-      'Depart now or schedule tomorrow morning (when="tomorrow") for a named city (rebooks promised city; queues as wish if travelling).',
+      'Depart now or schedule tomorrow morning (when="tomorrow") for a named city (rebooks promised city; queues as wish if travelling; refuses below travel-fund willingness tier/floor and receipts left/need/gap).',
     parameters: {
       type: 'object',
       additionalProperties: false,

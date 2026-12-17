@@ -67,20 +67,26 @@ test('开关关着（默认 = 你请）：也不递条子', () => {
   assert.throws(() => readdirSync(join(dir, 'life-spend')), '不该建这个目录');
 });
 
-test('请客模式（payFromLife=false）：不受鱼生余额为 0 限制，提示明确由他出钱且面板标为你请客', () => {
+test('请客模式（payFromLife=false）：不扣她的钱包，但按旅费分档决定愿不愿出门', () => {
   const dir = dirWithLife();
   writeFileSync(join(dir, 'life-public.json'), JSON.stringify({
     schema: 2, asleepUntil: '', ledger: { cash: 0, travelAllowance: 0 },
   }));
   const w = new JourneyWorld(opts(dir, { payFromLife: false, budget: 0 }));
   w.st = { ...w.st, spent: 207 };
+  /* 请客只影响谁扣款：purseLeft/purseStage 旧口径不变（null/ok）。 */
   assert.equal(w.purseLeft(), null);
   assert.equal(w.purseStage(), 'ok');
+  /* 单 25：意愿分档独立读 life 广播 —— 0 元落到 stay 档。 */
+  assert.equal(w.travelWillingLeft(), 0);
+  assert.equal(w.travelWillingTier(0), 'stay');
   const money = w.moneyLine();
   const travel = w.purseTravelLine();
   assert.match(money, /由他出钱（不扣你的钱包）/);
   assert.doesNotMatch(money, /还能动用/);
   assert.match(travel, /由他出钱（不扣你的钱包）/);
+  assert.match(travel, /stay 宅家档/);
+  assert.match(travel, /低于 1000 元/);
   assert.doesNotMatch(travel, /见底|还能动用/);
 
   const badges = w.settingBadges();
@@ -242,14 +248,17 @@ test('在途阶段（phase=traveling）且双开关全开时：nowSummary 明确
   assert.equal(w.uiSnapshot().trip.hasLife, true);
 });
 
-test('设置页文案：记花销与旅行花她的钱均写明需同时打开才按经济情况决定出门', async () => {
+test('设置页文案：请客只影响扣款，意愿分档独立读旅费（低于门槛不出门）', async () => {
   const { journeyConfigGroups } = await import('../src/config.ts');
   const lifeGroup = journeyConfigGroups().find((g) => g.id === 'journey.life');
   const moneyDesc = String(lifeGroup?.schema?.properties?.['worlds.journey.moneyEnabled']?.description ?? '');
   const payDesc = String(lifeGroup?.schema?.properties?.['worlds.journey.payFromLife']?.description ?? '');
-  assert.match(moneyDesc, /同时打开/);
-  assert.match(moneyDesc, /经济情况/);
-  assert.match(payDesc, /同时打开/);
-  assert.match(payDesc, /经济情况决定出不出去/);
-  assert.equal(moneyDesc.includes('**') || payDesc.includes('**'), false);
+  const willDesc = String(lifeGroup?.schema?.properties?.['worlds.journey.willingnessEnabled']?.description ?? '');
+  assert.match(moneyDesc, /可用旅费分档/);
+  assert.match(moneyDesc, /不再要求同时打开/);
+  assert.match(moneyDesc, /不会按钱拦她出门/);
+  assert.match(payDesc, /只决定谁掏钱，是否出门看旅费分档/);
+  assert.match(payDesc, /不扣她的钱包/);
+  assert.match(willDesc, /请客只影响扣款/);
+  assert.equal(moneyDesc.includes('**') || payDesc.includes('**') || willDesc.includes('**'), false);
 });

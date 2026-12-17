@@ -127,7 +127,9 @@ test('到点之后：巡检自己把等的那一趟补发出去', async () => {
   const w = makeWorld(dir);
   try {
     writeLife(dir, NOW, { activityMin: 30 });
-    await goTo(w)({ city: '成都' });
+    // 单 25 起 5000 元属 short 档（≤600km），改用 ≤600km 的西安验证等待/补发链路；
+    // 成都直线约 611km 超出 short 档上限，见 travel-willingness-tiers.test.mjs。
+    await goTo(w)({ city: '西安' });
     assert.equal(w.st.phase, 'home');
 
     // 时间走 31 分钟：饭吃完，pending 也到点。
@@ -137,7 +139,7 @@ test('到点之后：巡检自己把等的那一趟补发出去', async () => {
     const w2 = new WorldAt(w, later, dir);
     await w2.tick();
     assert.equal(w.st.phase, 'traveling', `该补发这一趟了，实际 ${w.st.phase}`);
-    assert.equal(w.st.leg?.toId, 'chengdu');
+    assert.equal(w.st.leg?.toId, 'xian');
     assert.equal(w.st.pendingDepart, null, '补发完要清掉，不能一直挂着');
   } finally {
     restore();
@@ -170,7 +172,8 @@ test('钱够：照走，回执把这一趟的账摊开', async () => {
   const w = makeWorld(dir);
   try {
     writeLife(dir, NOW, { allowance: 5000 });
-    const r = await goTo(w)({ city: '成都' });
+    // 单 25：5000 元属 short 档（≤600km），用西安（约 502km）验证钱够照走与「这趟账：」摊开。
+    const r = await goTo(w)({ city: '西安' });
     assert.equal(r.isError, undefined, `该走：${r.text}`);
     assert.equal(w.st.phase, 'traveling');
     assert.match(r.text, /这趟账：/, `得把账摊开：${r.text}`);

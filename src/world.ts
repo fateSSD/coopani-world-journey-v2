@@ -2034,22 +2034,64 @@ export class JourneyWorld implements World {
       to = picked.city;
       km = picked.km;
       if (!manual) {
-        const afford = this.homeDepartAffordable(from, to, km);
-        if (!afford.ok) {
-          const dayKey = localMoment(now, from.tz).dateKey;
-          if (this.lastLowBudgetLogDay !== dayKey) {
-            this.lastLowBudgetLogDay = dayKey;
-            this.log?.info(`手头可动用旅费仅 ${afford.left} 元，不够往返${to.name}吃住（约需 ${afford.need} 元），先在家攒钱。`);
+        if (this.travelWillingLeft() !== null) {
+          const wc = this.travelWillingCheck({
+            legs: this.travelWillingLegs(from, to, km, true),
+            days: STAY_DAYS_MIN,
+            to,
+            kind: 'depart',
+          });
+          if (!wc.ok) {
+            const dayKey = localMoment(now, from.tz).dateKey;
+            if (this.lastLowBudgetLogDay !== dayKey) {
+              this.lastLowBudgetLogDay = dayKey;
+              this.log?.info(`手头可动用旅费仅 ${wc.left} 元，不够往返${to.name}吃住（约需 ${wc.need} 元），先在家攒钱（${wc.tier} 档，下限 ${wc.floor} 元）。`);
+            }
+            return;
           }
-          return;
+        } else {
+          const afford = this.homeDepartAffordable(from, to, km);
+          if (!afford.ok) {
+            const dayKey = localMoment(now, from.tz).dateKey;
+            if (this.lastLowBudgetLogDay !== dayKey) {
+              this.lastLowBudgetLogDay = dayKey;
+              this.log?.info(`手头可动用旅费仅 ${afford.left} 元，不够往返${to.name}吃住（约需 ${afford.need} 元），先在家攒钱。`);
+            }
+            return;
+          }
         }
       }
     }
+    /*
+     * 单 25：意愿分档接入 `depart()`（含 pledgedCity 出发前复检）。
+     * 用户点名（goTo/answerAsk）已先检查过，这里再兜一次底，防止中途跌档。
+     */
+    if (this.travelWillingLeft() !== null) {
+      const wc = this.travelWillingCheck({
+        legs: this.travelWillingLegs(from, to, km, true),
+        days: pledged?.days ?? STAY_DAYS_MIN,
+        to,
+        kind: 'depart',
+        modeId: opts.mode?.id,
+      });
+      if (!wc.ok) {
+        if (pledged && pledgedCity && to.id === pledgedCity.id) {
+          this.dropPledge(now, `去${to.name}那趟旅费不够（${wc.reason}），跟${this.whoOfPledge(pledged)}说好的那趟只能算了。`);
+        }
+        this.log?.info(`去${to.name}这一趟按旅费分档先不走：${wc.reason}`);
+        return;
+      }
+    }
+    const willingNoFly = typeof this.travelWillingNoFly === 'function' && this.travelWillingNoFly();
     const mode = opts.mode
       // 约定里点过走法就照它 —— 那是他自己说的「买机票吧」，不该被掷骰子盖掉。
       // 他这次又点了名（`opts.to`）但没再说方式时，`pledged` 是 null，要靠 `pledgeFor` 找回来。
       ?? this.pledgedMode(pledged ?? this.pledgeFor(to), from, to, km)
-      ?? pickMode(from, to, km, Math.random, this.isTight(), this.noFly(), this.affordMode(km, 0.5, from.country !== to.country, { from, to }), !this.effectiveHasLicense(), this.effectiveLifeEnergy());
+      ?? pickMode(from, to, km, Math.random, this.isTight(), this.noFly() || willingNoFly, this.affordMode(km, 0.5, from.country !== to.country, { from, to }), !this.effectiveHasLicense(), this.effectiveLifeEnergy());
+    if (mode && mode.id === 'plane' && willingNoFly && !opts.mode) {
+      this.log?.info(`当前旅费档位不坐飞机，去${to.name}这一趟先不飞。`);
+      return;
+    }
     if (!mode) {
       /*
        * **「没有可用交通方式」和「买不起」是两件事，原来都说成前一句。**
@@ -2284,7 +2326,22 @@ export class JourneyWorld implements World {
       this.log?.warn('没有可去的地方，这一轮连问都不用问。');
       return;
     }
-    if (!pledgedCity) {
+    if (this.travelWillingLeft() !== null) {
+      const wc = this.travelWillingCheck({
+        legs: this.travelWillingLegs(from, picked.city, picked.km, true),
+        days: pledged?.days ?? STAY_DAYS_MIN,
+        to: picked.city,
+        kind: 'ask',
+      });
+      if (!wc.ok) {
+        const dayKey = localMoment(now, from.tz).dateKey;
+        if (this.lastLowBudgetLogDay !== dayKey) {
+          this.lastLowBudgetLogDay = dayKey;
+          this.log?.info(`手头可动用旅费仅 ${wc.left} 元，不够往返${picked.city.name}吃住（约需 ${wc.need} 元），先在家攒钱暂不问出门（${wc.tier} 档，下限 ${wc.floor} 元）。`);
+        }
+        return;
+      }
+    } else if (!pledgedCity) {
       const afford = this.homeDepartAffordable(from, picked.city, picked.km);
       if (!afford.ok) {
         const dayKey = localMoment(now, from.tz).dateKey;
@@ -3329,6 +3386,24 @@ export class JourneyWorld implements World {
       }
 
       /*
+       * 单 25：旅费落到 stay 档（< 1000）—— 停止开新行程，先在这座城打短工攒钱；
+       * 打过够多次还是没攒起来就回家（`broke`）。**只拦新行程，不拦上面的返程。**
+       */
+      if (this.travelWillingLeft() !== null && this.travelWillingIsStay()) {
+        await this.flushPendingStayReview(now, here, moment.decimal, moment.dateKey, lifeSch);
+        const holdPledge = this.activePledge(now);
+        if (holdPledge) {
+          this.dropPledge(now, `手头旅费只剩 ${this.travelWillingLeft()} 元（低于 ${this.travelWillingConfig().stay} 元），去${this.cityName(holdPledge.cityId)}那趟只能先算了。`);
+        }
+        if (this.st.workStints >= MAX_WORK_STINTS) {
+          await this.goHome(now, here, 'broke');
+          return;
+        }
+        await this.startWork(now, here);
+        return;
+      }
+
+      /*
        * 钱见底了：先找活，别继续往外走。
        *
        * 这一条替代的是「今天走不走」——钱只够明天一顿饭的时候，
@@ -4010,6 +4085,19 @@ export class JourneyWorld implements World {
       this.log?.info('待够了，但眼下挑不出下一站，今天留在原地。');
       return;
     }
+    /* 单 25：不宣布超出当前旅费档位的下一站（钱不够就先不预告，明天再看）。 */
+    if (this.travelWillingLeft() !== null) {
+      const wc = this.travelWillingCheck({
+        legs: this.travelWillingLegs(here, picked.city, picked.km, true),
+        days: STAY_DAYS_MIN,
+        to: picked.city,
+        kind: 'announce',
+      });
+      if (!wc.ok) {
+        this.log?.info(`待够了，但当前旅费档位（${wc.tier}，下限 ${wc.floor} 元）不适合宣布去${picked.city.name}（约需 ${wc.need} 元、手上 ${wc.left} 元），今天不预告。`);
+        return;
+      }
+    }
     const local = localMoment(now, here.tz);
     const waitKey = `${local.dateKey}|${this.effectiveStayDays(now)}`;
     this.st = {
@@ -4266,10 +4354,41 @@ export class JourneyWorld implements World {
       to = picked.city;
       km = picked.km;
     }
+    /*
+     * 单 25：普通换城/赴约前做旅费意愿判定。
+     * **回落 / `returning` / `toward home` 一律豁免** —— 不能把她困在外面回不了家。
+     */
+    const willExempt = Boolean(target) || this.st.returning || to.id === home.id;
+    if (!willExempt && this.travelWillingLeft() !== null) {
+      const wc = this.travelWillingCheck({
+        legs: this.travelWillingLegs(from, to, km, true),
+        days: pledge?.days ?? STAY_DAYS_MIN,
+        to,
+        kind: 'move_on',
+        modeId: opts.mode?.id,
+      });
+      if (!wc.ok) {
+        if (pledge) {
+          this.dropPledge(now, `去${to.name}那趟旅费不够（${wc.reason}），跟${this.whoOfPledge(pledge)}说好的那趟只能算了。`);
+        } else {
+          this.log?.info(`换下一站不达标，先留在${from.name}（${wc.reason}）`);
+        }
+        return;
+      }
+    }
+    const willingNoFly = !willExempt && typeof this.travelWillingNoFly === 'function' && this.travelWillingNoFly();
     // 他点名了怎么去就用那个；约定里点过也照它；都没说才照旧掷骰子。
     const mode = opts.mode
       ?? this.pledgedMode(target ? null : (pledge ?? this.pledgeFor(to)), from, to, km)
-      ?? pickMode(from, to, km, Math.random, this.isTight(), this.noFly(), this.affordMode(km, 0.5, from.country !== to.country, { from, to }), !this.effectiveHasLicense(), this.effectiveLifeEnergy());
+      ?? pickMode(from, to, km, Math.random, this.isTight(), this.noFly() || willingNoFly, this.affordMode(km, 0.5, from.country !== to.country, { from, to }), !this.effectiveHasLicense(), this.effectiveLifeEnergy());
+    if (mode && mode.id === 'plane' && willingNoFly && !willExempt) {
+      if (pledge) {
+        this.dropPledge(now, `去${to.name}那趟当前旅费档位不坐飞机，跟${this.whoOfPledge(pledge)}说好的那趟只能算了。`);
+      } else {
+        this.log?.info(`当前旅费档位不坐飞机，去${to.name}这一趟先不走。`);
+      }
+      return;
+    }
     if (!mode) {
       /*
        * 买不起票 ≠ 没有路。但如果这一趟是**为了赴约**，那就不能一直卡在原地：
@@ -5125,6 +5244,23 @@ export class JourneyWorld implements World {
 
     const beenThere = this.st.everVisited.includes(dest.id);
 
+    if (departWhen === 'tomorrow' && this.travelWillingLeft() !== null) {
+      const wcT = this.travelWillingCheck({
+        legs: this.travelWillingLegs(from, dest, km, true),
+        days: STAY_DAYS_MIN,
+        to: dest,
+        kind: 'go_to',
+        modeId: mode?.id,
+      });
+      if (!wcT.ok) {
+        return {
+          text: `旅费档位不够，明天去${dest.name}这趟也先不排：${wcT.reason}`
+            + `（手上 ${wcT.left} 元、约需 ${wcT.need} 元、当前 ${wcT.tier} 档、下限 ${wcT.floor} 元）。`
+            + '\n三条路，让他挑一条：① 换近一点的城；② 他补上差额（或把旅费档位调高）；③ 等她先攒钱/调低门槛再排。',
+          isError: true,
+        };
+      }
+    }
     if (departWhen === 'tomorrow') {
       const local = localMoment(now, from.tz);
       this.st = {
@@ -5214,20 +5350,46 @@ export class JourneyWorld implements World {
      *  · 差得远（连一半都凑不上）→ **不走**，把差额和三条路摆给他，别硬撑；
      *  · 差一点 → 照走（他点名的），但回执里必须把账摊开，让他知道走完还剩多少。
      */
-    const budget = this.homeDepartAffordable(from, dest, km);
-    const ledgerLine = budget.left === null
-      ? '（没记账：这趟不按钱算，别跟他报预算。）'
-      : budget.ok
-        ? `这趟账：往返路费加最少 ${STAY_DAYS_MIN} 天吃住约需 ${budget.need} 元，手上 ${budget.left} 元，走完大约还剩 ${budget.left - budget.need} 元。`
-        : `这趟账：往返路费加最少 ${STAY_DAYS_MIN} 天吃住约需 ${budget.need} 元，手上只有 ${budget.left} 元，差 ${budget.need - budget.left} 元。`;
-    if (budget.left !== null && !budget.ok && budget.left < budget.need * 0.5) {
-      return {
-        text: `钱差得太远，这趟先不走：往${dest.name}往返路费加最少 ${STAY_DAYS_MIN} 天吃住约需 ${budget.need} 元，`
-          + `她手上只有 ${budget.left} 元，差 ${budget.need - budget.left} 元。`
-          + '\n三条路，让他挑一条：① 换座近一点的城；② 到了只待一两天就回；③ 他补上差额（或把「旅行花她的钱」关掉、由他出）。'
-          + '\n别自己硬走 —— 走到一半钱不够，房和票都得退，那不是省钱，是折腾。',
-        isError: true,
-      };
+    let ledgerLine: string;
+    if (this.travelWillingLeft() !== null) {
+      const wc = this.travelWillingCheck({
+        legs: this.travelWillingLegs(from, dest, km, true),
+        days: STAY_DAYS_MIN,
+        to: dest,
+        kind: 'go_to',
+        modeId: mode?.id,
+      });
+      const leftNow = wc.left ?? 0;
+      const gap = Math.max(0, wc.need - leftNow);
+      ledgerLine = `这趟账：往返路费加最少 ${STAY_DAYS_MIN} 天吃住约需 ${wc.need} 元，手上 ${leftNow} 元`
+        + (gap > 0 ? `，差 ${gap} 元（当前 ${wc.tier} 档，下限 ${wc.floor} 元）。` : `，走完大约还剩 ${leftNow - wc.need} 元。`);
+      if (!wc.ok) {
+        const path3 = '三条路，让他挑一条：① 换近一点的城（当前档位能走的更近）；② 他补上差额（或把旅费档位调高）；③ 调低门槛/先在家攒钱再出门。';
+        const lead = wc.tier === 'stay'
+          ? `钱不够，这趟先不走：${wc.reason}`
+          : `旅费档位不够，这趟先不走：${wc.reason}`;
+        return {
+          text: `${lead}\n${ledgerLine}\n${path3}`
+            + '\n跟他说清当前档位与差额，别自己硬走 —— 走到一半钱不够，房和票都得退，那不是省钱，是折腾。',
+          isError: true,
+        };
+      }
+    } else {
+      const budget = this.homeDepartAffordable(from, dest, km);
+      ledgerLine = budget.left === null
+        ? '（没记账：这趟不按钱算，别跟他报预算。）'
+        : budget.ok
+          ? `这趟账：往返路费加最少 ${STAY_DAYS_MIN} 天吃住约需 ${budget.need} 元，手上 ${budget.left} 元，走完大约还剩 ${budget.left - budget.need} 元。`
+          : `这趟账：往返路费加最少 ${STAY_DAYS_MIN} 天吃住约需 ${budget.need} 元，手上只有 ${budget.left} 元，差 ${budget.need - budget.left} 元。`;
+      if (budget.left !== null && !budget.ok && budget.left < budget.need * 0.5) {
+        return {
+          text: `钱差得太远，这趟先不走：往${dest.name}往返路费加最少 ${STAY_DAYS_MIN} 天吃住约需 ${budget.need} 元，`
+            + `她手上只有 ${budget.left} 元，差 ${budget.need - budget.left} 元。`
+            + '\n三条路，让他挑一条：① 换座近一点的城；② 到了只待一两天就回；③ 他补上差额（或把「旅行花她的钱」关掉、由他出）。'
+            + '\n别自己硬走 —— 走到一半钱不够，房和票都得退，那不是省钱，是折腾。',
+          isError: true,
+        };
+      }
     }
 
     if (this.st.phase === 'home') {
@@ -5348,6 +5510,20 @@ export class JourneyWorld implements World {
      * 买不买得起新票 —— 按**现价**判，不是按旧票抵完之后的余钱。
      * 退款是结果，不是筹码：先看这一张买不买得起，买不起就别退旧票。
      */
+    /* 单 25：stay 档不接新段；short 及以下不改坐飞机、不升舱。 */
+    const willInfo = typeof this.travelWillingTierInfo === 'function' ? this.travelWillingTierInfo() : null;
+    if (willInfo?.tier === 'stay') {
+      return {
+        text: `当前旅费 ${willInfo.left} 元属于 stay 宅家档（下限 ${willInfo.c.stay} 元）：这段先不改签，也别接新的一段 —— 先攒钱或补差额。`,
+        isError: true,
+      };
+    }
+    if (willInfo && (willInfo.tier === 'near' || willInfo.tier === 'short') && mode.id === 'plane') {
+      return {
+        text: `当前旅费 ${willInfo.left} 元属于 ${willInfo.tier} 档（下限 ${willInfo.tier === 'short' ? willInfo.c.short : willInfo.c.stay} 元）：本档不坐飞机，这段改不了飞机票，继续坐原来的走法。`,
+        isError: true,
+      };
+    }
     const afford = this.affordMode(leg.km, 0.5, from.country !== dest.country, { from, to: dest });
     if (afford && !afford(mode)) {
       return {
@@ -5359,7 +5535,10 @@ export class JourneyWorld implements World {
     }
 
     const refund = this.refundFare(leg);
-    const grade = this.pickSeatFor(mode.id, leg.km, this.legCrossBorder({ fromId: from.id, toId: dest.id } as Journey), wanted, { from, to: dest });
+    const noUpgrade = Boolean(willInfo && (willInfo.tier === 'near' || willInfo.tier === 'short'));
+    const grade = noUpgrade
+      ? gradesFor(mode, leg.km, { from, to: dest })[0]
+      : this.pickSeatFor(mode.id, leg.km, this.legCrossBorder({ fromId: from.id, toId: dest.id } as Journey), wanted, { from, to: dest });
     const fresh = this.buyTicket(buildJourney({
       from, to: dest, mode, km: leg.km, at: now, speed: this.speedNow(), grade,
     }));
@@ -5418,6 +5597,23 @@ export class JourneyWorld implements World {
           + '他只是说走法，那就把能用的告诉他 —— **别改成立刻出发**。',
         isError: true,
       };
+    }
+    /* 单 25：记走法前过意愿分档（stay 不接新段；short 及以下不选飞机/超档）。 */
+    if (typeof this.travelWillingTierInfo === 'function' && this.travelWillingTierInfo()) {
+      const wc = this.travelWillingCheck({
+        legs: this.travelWillingLegs(from, dest, km, true),
+        days: pledge.days,
+        to: dest,
+        kind: 'rebook',
+        modeId: mode.id,
+      });
+      if (!wc.ok) {
+        return {
+          text: `当前旅费档位不答应这种走法：${wc.reason}`
+            + `（当前 ${wc.tier} 档、下限 ${wc.floor} 元，手上 ${wc.left} 元、约需 ${wc.need} 元）。`,
+          isError: true,
+        };
+      }
     }
     const afford = this.affordMode(km, 0.5, from.country !== dest.country, { from, to: dest });
     if (afford && !afford(mode)) {

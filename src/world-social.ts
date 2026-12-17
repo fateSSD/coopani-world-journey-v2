@@ -1278,6 +1278,19 @@ export const socialMethods: Record<string, any> = {
         isError: true,
       };
     }
+    /* 单 25：旅费意愿分档 —— stay/near 不发跨城约，short/long 超天数/距离/票种/上限也拒发。 */
+    if (typeof this.travelWillingLeft === 'function' && this.travelWillingLeft() !== null) {
+      const wc = this.travelWillingCheck({ legs, days: d, to: c, kind: 'invite' });
+      if (!wc.ok) {
+        const gap = Math.max(0, wc.need - (wc.left ?? 0));
+        return {
+          text: `这趟约发不出去：${wc.reason}`
+            + `（当前 ${wc.tier} 档、下限 ${wc.floor} 元；手上 ${wc.left} 元、约需 ${wc.need} 元${gap > 0 ? `，差 ${gap} 元` : ''}）。`
+            + '换个近一点的地方、少待几天，或者攒到下一档再约。',
+          isError: true,
+        };
+      }
+    }
     const r = await sendInvite(meet, {
       from: here.id,
       to: c.id,
@@ -1394,11 +1407,24 @@ export const socialMethods: Record<string, any> = {
            * 用真实时间算（`realNow`），世界时钟是乘过流速的。
            */
           const age = x.postedAt ? agoText(x.postedAt, this.realNow()) : '';
+          const destCity = dest ?? null;
+          let cantTake = '';
+          if (destCity && typeof this.travelWillingLeft === 'function' && this.travelWillingLeft() !== null) {
+            const kmTo = Math.round(distanceKm(here, destCity));
+            const wc = this.travelWillingCheck({
+              legs: [{ km: kmTo, crossBorder: here.country !== destCity.country, from: here, to: destCity }],
+              days: x.days,
+              to: destCity,
+              kind: 'accept',
+            });
+            if (!wc.ok) cantTake = `（她眼下接不起：${wc.tier} 档、需 ${wc.need} 元、手上 ${wc.left} 元）`;
+          }
           return `- ${this.nameOf(x.pet)} 想去${dest?.name ?? x.to}，待 ${x.days} 天`
             + (where ? `，${where}` : '')
             + (x.mode ? `，坐${x.mode}` : '')
             + (age ? `，${age}发的` : '')
             + (x.note ? `（「${x.note}」）` : '')
+            + cantTake
             + `　id=${x.id}`;
         }).join('\n')
         + tail,
@@ -1852,6 +1878,19 @@ export const socialMethods: Record<string, any> = {
           + '（要把花销关掉、或者把预算调大，这条才会放开。）',
         isError: true,
       };
+    }
+    /* 单 25：旅费意愿分档 —— stay/near 拒接跨城约，short/long 超档也拒接；拒绝时不写 pledge。 */
+    if (typeof this.travelWillingLeft === 'function' && this.travelWillingLeft() !== null) {
+      const wc = this.travelWillingCheck({ legs, days: one.days, to: dest, kind: 'accept' });
+      if (!wc.ok) {
+        const gap = Math.max(0, wc.need - (wc.left ?? 0));
+        return {
+          text: `这趟接不了：${wc.reason}`
+            + `（当前 ${wc.tier} 档、下限 ${wc.floor} 元；手上 ${wc.left} 元、约需 ${wc.need} 元${gap > 0 ? `，差 ${gap} 元` : ''}）。`
+            + '先别接 —— 答应了去不成，比不接更难看。',
+          isError: true,
+        };
+      }
     }
     /*
      * **赶得到吗**（2026-11-07 的 invite 档抓到）。

@@ -117,6 +117,24 @@ export interface JourneyConfigSection extends WorldSection {
    */
   budget: number;
   /**
+   * 旅费意愿分档开关（2026-12-17，单 25）。
+   *
+   * 打开（默认）后，按她手头可用旅费（模拟鱼生广播的 `ledger.travelAllowance`，
+   * 读不到时退回手填预算）分出 stay/near/short/long/far 五档：低于 `willStayFloor`
+   * 不出去玩、别人叫也婉拒；只有达到对应门槛才肯短途/长途/跨境远行。
+   * 与「谁掏钱」（`payFromLife`）独立：请客只影响扣款，不豁免意愿分档。
+   * 记账关闭（`moneyEnabled=false`）或没有任何可用旅费口径时不启用。
+   */
+  willingnessEnabled: boolean;
+  /** 意愿分档：宅家门槛（默认 1000；填 0 或关闭 switches 即关分档）。低于它不主动出门、不接约、不发约。 */
+  willStayFloor: number;
+  /** 意愿分档：短途门槛（默认 3000）。达到它才肯 ≤3 天、≤600km、不坐飞机的短期游。 */
+  willShort: number;
+  /** 意愿分档：长途门槛（默认 6000）。达到它才走 ≤7 天、≤2500km 的国内长途。 */
+  willLong: number;
+  /** 意愿分档：远行门槛（默认 12000）。达到它才放开跨境/远洋/飞机。 */
+  willFar: number;
+  /**
    * 车费桥（2026-11-10）：把第三方打车扩展的车费接进来。
    *
    * 三个分开的开关，因为坏起来的后果不同 —— 记账错了是钱的事，
@@ -447,6 +465,11 @@ export const JOURNEY_DEFAULTS = (): JourneyConfigSection => ({
    */
   payFromLife: false,
   budget: 0,
+  willingnessEnabled: true,
+  willStayFloor: 1000,
+  willShort: 3000,
+  willLong: 6000,
+  willFar: 12000,
   bridgeSpend: true,
   bridgeDiary: true,
   bridgeLive: true,
@@ -635,7 +658,7 @@ export function journeyConfigGroups(): ConfigGroup[] {
           'worlds.journey.moneyEnabled': {
             type: 'boolean',
             title: '记花销',
-            description: '打开才累计交通、房费、三餐，并按余额/预算约束行程。关着一分不记，也不会按钱拦她出门；想让她根据自己在「模拟鱼生」里的经济情况决定出不出去，必须把「记花销」和下面的「旅行花她的钱」同时打开。',
+            description: '打开才累计交通、房费、三餐，并按可用旅费分档（低于门槛不出门、达到门槛才肯短途/长途/远行）约束行程。关着一分不记，也不会按钱拦她出门；读她的旅费分档只需打开这一项，不再要求同时打开「旅行花她的钱」。',
             'x-hot': true,
           },
           'worlds.journey.hasLicense': {
@@ -646,15 +669,49 @@ export function journeyConfigGroups(): ConfigGroup[] {
           'worlds.journey.payFromLife': {
             type: 'boolean',
             title: '旅行花她的钱',
-            description: '关掉（默认）= 这趟你请：绝不扣她的钱包，也不拿她的余额卡预算，面板会标成你请客照记花销。'
-              + '打开 = 路费房费每笔从她在「模拟鱼生」的钱包里扣，她会根据自己的经济情况决定出不出去、去多远——必须把上面的「记花销」和这一项同时打开才会生效（只开一项不会扣钱，也不会按余额拦她出门）。'
-              + '你修改后的选择会随存档记住，后续版本更新不会改回默认；要装了「模拟鱼生」才生效，没装就走这里自己的预算。',
+            description: '只决定谁掏钱，是否出门看旅费分档：关掉（默认）= 这趟你请，绝不扣她的钱包、面板标成你请客照记花销，但装了她生活层时仍按她广播的可用旅费分档决定愿不愿意出门。'
+              + '打开 = 路费房费每笔从她在「模拟鱼生」的钱包里扣（需同时打开「记花销」才会扣）。'
+              + '你修改后的选择会随存档记住，后续版本更新不会改回默认；要装了「模拟鱼生」才有生活层钱包可扣，没装就走这里自己的预算或按不拦处理。',
             'x-hot': true,
           },
           'worlds.journey.budget': {
             type: 'integer',
             title: '预算（可留空）',
-            description: '0 = 不限。见底后她走近处、不坐飞机，再紧就在当地打几天短工攒路费。填多少，决定她能走多远。',
+            description: '0 = 不限。见底后她走近处、不坐飞机，再紧就在当地打几天短工攒路费。填多少，决定她能走多远；装了生活层时优先按她广播的可用旅费分档。',
+            minimum: 0,
+            'x-suffix': '元',
+          },
+          'worlds.journey.willingnessEnabled': {
+            type: 'boolean',
+            title: '按旅费分档决定愿不愿意出门',
+            description: '默认打开：按她手头可用旅费（模拟鱼生的 travelAllowance，读不到时退回手填预算；广播超过 30 分钟未更新按未知处理）分 stay/near/short/long/far 五档决定出不出门、接不接约；与「谁掏钱」独立，请客只影响扣款。记账关着时不会生效。',
+            'x-hot': true,
+          },
+          'worlds.journey.willStayFloor': {
+            type: 'integer',
+            title: '宅家门槛（元）',
+            description: '默认 1000，填 0 等于关闭分档。可用旅费低于它时不出门、不接约也不发约，先攒钱或请对方先补差额。',
+            minimum: 0,
+            'x-suffix': '元',
+          },
+          'worlds.journey.willShort': {
+            type: 'integer',
+            title: '短途门槛（元）',
+            description: '默认 3000。达到它才肯走 ≤3 天、≤600km、不坐飞机的短期游；此前 1000–2999 只够周边微旅行且不发/不接跨城约。',
+            minimum: 0,
+            'x-suffix': '元',
+          },
+          'worlds.journey.willLong': {
+            type: 'integer',
+            title: '长途门槛（元）',
+            description: '默认 6000。达到它才走 ≤7 天、≤2500km 的国内长途（单趟开销不超过可用旅费一半）。',
+            minimum: 0,
+            'x-suffix': '元',
+          },
+          'worlds.journey.willFar': {
+            type: 'integer',
+            title: '远行门槛（元）',
+            description: '默认 12000。达到它才放开跨境/远洋/飞机，仍受既有余额档位与不坐飞机规则约束。',
             minimum: 0,
             'x-suffix': '元',
           },
