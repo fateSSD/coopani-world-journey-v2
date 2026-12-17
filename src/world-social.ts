@@ -1280,7 +1280,10 @@ export const socialMethods: Record<string, any> = {
     }
     /* 单 25：旅费意愿分档 —— stay/near 不发跨城约，short/long 超天数/距离/票种/上限也拒发。 */
     if (typeof this.travelWillingLeft === 'function' && this.travelWillingLeft() !== null) {
-      const wc = this.travelWillingCheck({ legs, days: d, to: c, kind: 'invite' });
+      const wc = this.travelWillingCheck({
+        legs, days: d, to: c, kind: 'invite',
+        modeId: mode ? (modeIdOf(mode) ?? modeById(mode as ModeId)?.id ?? undefined) : undefined,
+      });
       if (!wc.ok) {
         const gap = Math.max(0, wc.need - (wc.left ?? 0));
         return {
@@ -1416,6 +1419,7 @@ export const socialMethods: Record<string, any> = {
               days: x.days,
               to: destCity,
               kind: 'accept',
+              modeId: x.mode ? (modeIdOf(x.mode) ?? modeById(x.mode as ModeId)?.id ?? undefined) : undefined,
             });
             if (!wc.ok) cantTake = `（她眼下接不起：${wc.tier} 档、需 ${wc.need} 元、手上 ${wc.left} 元）`;
           }
@@ -1881,7 +1885,10 @@ export const socialMethods: Record<string, any> = {
     }
     /* 单 25：旅费意愿分档 —— stay/near 拒接跨城约，short/long 超档也拒接；拒绝时不写 pledge。 */
     if (typeof this.travelWillingLeft === 'function' && this.travelWillingLeft() !== null) {
-      const wc = this.travelWillingCheck({ legs, days: one.days, to: dest, kind: 'accept' });
+      const wc = this.travelWillingCheck({
+        legs, days: one.days, to: dest, kind: 'accept',
+        modeId: one.mode ? (modeIdOf(one.mode) ?? modeById(one.mode as ModeId)?.id ?? undefined) : undefined,
+      });
       if (!wc.ok) {
         const gap = Math.max(0, wc.need - (wc.left ?? 0));
         return {

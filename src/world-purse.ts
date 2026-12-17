@@ -472,8 +472,8 @@ export const purseMethods: Record<string, any> = {
       if (raw?.updatedAt !== undefined && raw?.updatedAt !== null && String(raw.updatedAt).trim() !== '') {
         const upd = Date.parse(String(raw.updatedAt));
         const nowMs = (this.realNow ? this.realNow() : new Date()).getTime();
-        if (Number.isFinite(upd) && Math.abs(nowMs - upd) > 30 * 60_000) {
-          this.log?.warn('BUDGET_UNAVAILABLE: life-public.json 的 updatedAt 超过 30 分钟未更新，按未知处理');
+        if (!Number.isFinite(upd) || Math.abs(nowMs - upd) > 30 * 60_000) {
+          this.log?.warn('BUDGET_UNAVAILABLE: life-public.json 的 updatedAt 无效或超过 30 分钟未更新，按未知处理');
           return null;
         }
       }
@@ -625,7 +625,7 @@ export const purseMethods: Record<string, any> = {
    * 复用 `pledgeAffordable` 的整趟 need 算式（票 + 天数 ×（床 + 饭）），
    * 再按可用旅费分档检查距离/天数/机票/跨境/单趟上限：
    *   stay  <1000       不主动出门、不接约、不发约、被点名也婉拒
-   *   near  1000–2999    ≤200km、≤1晚、need ≤ min(300, left-1000)，不发/不接跨城约
+   *   near  1000–2999    ≤200km、≤2天(=STAY_DAYS_MIN)、need ≤ min(300, left-1000)（扣除最少停留基线），不发/不接跨城约
    *   short 3000–5999    ≤3天、≤600km、不坐飞机、need ≤ min(left*0.5, left-1000)
    *   long  6000–11999   ≤7天、≤2500km、国内、可高铁/折扣机票、need ≤ left*0.5
    *   far   ≥12000       放开跨境/远洋/飞机（仍受既有 purseStage/noFly/affordMode 约束）
@@ -695,15 +695,36 @@ export const purseMethods: Record<string, any> = {
           + `这趟 ${km} 公里超了，约需 ${need} 元${gap > 0 ? `，差 ${gap} 元` : ''}，`
           + `还差 ${toShort} 元到 short 档 ${c.short} 元；换近一点的城，或先攒。`);
       }
-      if (trip.days > 1) {
+      if (trip.days > STAY_DAYS_MIN) {
         return fail('DAYS',
-          `手头能动用旅费 ${left} 元，当前 near 周边档（下限 ${c.stay} 元）：只够 ≤1 晚的周边微旅行，`
-          + `这趟要待 ${trip.days} 晚（约需 ${need} 元）超了，还差 ${toShort} 元到 short 档 ${c.short} 元；少待一晚或先攒。`);
+          `手头能动用旅费 ${left} 元，当前 near 周边档（下限 ${c.stay} 元）：只够 ≤${STAY_DAYS_MIN} 天的周边微旅行，`
+          + `这趟要待 ${trip.days} 天（约需 ${need} 元）超了，还差 ${toShort} 元到 short 档 ${c.short} 元；少待一天或先攒。`);
       }
-      if (need > cap) {
+      if (modeId === 'plane') {
+        return fail('NO_FLY',
+          `手头能动用旅费 ${left} 元，当前 near 周边档（下限 ${c.stay} 元）：不坐飞机，`
+          + `这趟机票不批（约需 ${need} 元）${gap > 0 ? `，差 ${gap} 元` : ''}，`
+          + `还差 ${Math.max(0, c.far - left)} 元到 far 档 ${c.far} 元再飞；改坐高铁/火车，或先攒。`);
+      }
+      if (crossBorder) {
+        return fail('CROSS_BORDER',
+          `手头能动用旅费 ${left} 元，当前 near 周边档（下限 ${c.stay} 元）：只走国内，`
+          + `这趟跨境约需 ${need} 元超档，还差 ${Math.max(0, c.far - left)} 元到 far 档 ${c.far} 元；换国内目的地或先攒。`);
+      }
+      /*
+       * R3：near 实际走的是 STAY_DAYS_MIN=2 天。最少 2 天吃住基线 = 2×(床+饭) ≥300，
+       * 若直接拿整趟 need 与上限 min(300,left-1000) 比较，任何 2 天行程都恒不可能通过。
+       * 这里保留「整趟必须留够 1000 元兜底」+ 上限只约束超出最少停留基线的那部分开销
+       * （1 天时基数为 0，与原口径完全等价）。
+       */
+      const nearBase = (trip.bed + trip.meals) * Math.max(0, trip.days - 1);
+      const nearExtra = Math.max(0, need - nearBase);
+      const reserveShort = Math.max(0, need - (left - c.stay));
+      if (nearExtra > cap || reserveShort > 0) {
+        const diff = Math.max(Math.max(0, nearExtra - cap), reserveShort);
         return fail('NEED',
           `手头能动用旅费 ${left} 元，当前 near 周边档（下限 ${c.stay} 元）：单趟上限 ${Math.round(cap)} 元`
-          + `（须 ≤ min(300, 旅费-${c.stay})），这趟约需 ${need} 元，差 ${Math.max(0, need - cap)} 元；`
+          + `（须 ≤ min(300, 旅费-${c.stay})，且整趟后至少留 ${c.stay} 元），这趟约需 ${need} 元，差 ${diff} 元；`
           + `还差 ${toShort} 元到 short 档 ${c.short} 元，或换近一点的城。`);
       }
       return pass();
@@ -781,7 +802,7 @@ export const purseMethods: Record<string, any> = {
       return `手头能动用旅费 ${left} 元，当前 stay 宅家档（下限 ${c.stay} 元）：低于 ${c.stay} 元不出去玩、别人叫也婉拒，先攒钱。`;
     }
     if (tier === 'near') {
-      return `手头能动用旅费 ${left} 元，当前 near 周边档（下限 ${c.stay} 元）：只够 200km 内周边微旅行，低于 ${c.stay} 不出去玩、别人叫也婉拒，${c.short} 元才肯短途。`;
+      return `手头能动用旅费 ${left} 元，当前 near 周边档（下限 ${c.stay} 元）：只够 200km 内、最多 ${STAY_DAYS_MIN} 天的周边微旅行，低于 ${c.stay} 不出去玩、别人叫也婉拒，${c.short} 元才肯短途。`;
     }
     if (tier === 'short') {
       return `手头能动用旅费 ${left} 元，当前 short 短途档（下限 ${c.short} 元）：只走 ≤3 天、≤600km、不坐飞机的短期游，${c.long} 元才走长途，${c.far} 元才放开跨境远行。`;

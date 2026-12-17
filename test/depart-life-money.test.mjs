@@ -108,12 +108,14 @@ test('life 还在吃饭：不走，记进 pendingDepart，回执说清在等什�
   const w = makeWorld(dir);
   try {
     writeLife(dir, NOW, { activityMin: 30 });
-    const r = await goTo(w)({ city: '成都' });
+    // 单 25：默认 5000 元属 short 档（≤600km），用西安（约 502km）验证忙时排 pending；
+    // 兰州→成都 611km 会被档位拒绝（见 travel-willingness-tiers.test.mjs R1 用例）。
+    const r = await goTo(w)({ city: '西安' });
     assert.equal(r.isError, undefined, `不该报错：${r.text}`);
     assert.match(r.text, /正在「吃顿好的」/, `得说清她在忙什么：${r.text}`);
     assert.match(r.text, /还有约 30 分钟/, `得报还要多久：${r.text}`);
     assert.equal(w.st.phase, 'home', '人不能走');
-    assert.equal(w.st.pendingDepart?.toId, 'chengdu', `这一趟要排上：${JSON.stringify(w.st.pendingDepart)}`);
+    assert.equal(w.st.pendingDepart?.toId, 'xian', `这一趟要排上：${JSON.stringify(w.st.pendingDepart)}`);
   } finally {
     restore();
     await w.stop?.();

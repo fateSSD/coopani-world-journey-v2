@@ -78,14 +78,25 @@ function freshDir() {
 }
 
 function writeLife(dir, allowance, opts = {}) {
+  const updatedAt = opts.updatedAt === undefined
+    ? NOW.toISOString()
+    : (opts.updatedAt instanceof Date ? opts.updatedAt.toISOString() : String(opts.updatedAt));
   const pub = {
     schema: 2,
     schemaVersion: 2,
-    updatedAt: (opts.updatedAt ?? NOW).toISOString(),
+    updatedAt,
     asleepUntil: '',
     ledger: { cash: allowance, ownCash: allowance, allowanceCash: 0, travelAllowance: allowance, currency: 'CNY' },
     vitals: { food: 60, energy: 70, clean: 60, fun: 60, social: 60, fitness: 20 },
-    activity: null,
+    activity: opts.activityMin > 0
+      ? {
+          id: 'feast',
+          kind: 'act',
+          label: opts.label ?? '吃顿好的',
+          until: new Date(NOW.getTime() + opts.activityMin * 60_000).toISOString(),
+          occupiesPlace: true,
+        }
+      : null,
   };
   if (opts.omitUpdatedAt) delete pub.updatedAt;
   writeFileSync(join(dir, 'life-public.json'), JSON.stringify(pub), 'utf8');
@@ -127,7 +138,7 @@ function makeWorld({ dir, allowance = null, cfg = {}, state = {}, withLifeState 
 
 const goToHandler = (w) => w.tools().find((t) => t.name === 'journey_go_to').handler;
 
-function seedInvite({ to = 'xian', days = 2, fromCity = 'xian', meet } = {}) {
+function seedInvite({ to = 'xian', days = 2, fromCity = 'xian', meet, mode } = {}) {
   lastInvite = {
     id: INVITE_ID,
     pet: '小满',
@@ -136,6 +147,7 @@ function seedInvite({ to = 'xian', days = 2, fromCity = 'xian', meet } = {}) {
     note: '',
     fromCity,
     ...(meet ? { meetCity: meet } : {}),
+    ...(mode ? { mode } : {}),
     pace: 1,
   };
 }
@@ -212,6 +224,14 @@ test('无 life / moneyEnabled=false / 无预算：不新增拦截，旧行为不
     assert.equal(w.travelWillingLeft(), 3000, '过期后回退 budget');
     assert.equal(w.travelWillingTier(3000), 'short');
   }
+});
+
+test('updatedAt 非法（NaN）：lifeAllowance 按未知回退 budget，不采信广播', () => {
+  const { w } = makeWorld({ allowance: 999, cfg: { budget: 3000 } });
+  writeLife(w.opts.dataDir, 999, { updatedAt: 'not-a-date' });
+  assert.equal(w.lifeAllowance(), null, '非法 updatedAt 必须按未知处理');
+  assert.equal(w.travelWillingLeft(), 3000, '回退 budget');
+  assert.equal(w.travelWillingTier(3000), 'short');
 });
 
 /* ---------------- stay 档（<1000） ---------------- */
@@ -296,13 +316,47 @@ test('stay=999：inviteSomeone 拒发；takeInvite 拒接且不写 pledge', asyn
   } finally { restore(); }
 });
 
-/* ---------------- near 档（1000–2999） ---------------- */
+test('R1 busy + short=5000 去超标成都(611km)：isError 且不写 pendingDepart、不推事件', async () => {
+  const { w, events } = makeWorld({ allowance: 5000 });
+  writeLife(w.opts.dataDir, 5000, { activityMin: 30 });
+  const r = await goToHandler(w)({ city: '成都' });
+  assert.equal(r.isError, true, `忙时也不能先写假承诺：${r.text}`);
+  assert.match(r.text, /short/);
+  assert.match(r.text, /600km|超了/);
+  assert.match(r.text, /这趟账：/);
+  assert.equal(w.st.phase, 'home');
+  assert.equal(w.st.pendingDepart ?? null, null, '被拒命令不得留下 pendingDepart');
+  assert.equal(events.length, 0, `被拒命令不得推任何事件：${JSON.stringify(events)}`);
+});
 
-test('near=1500：规则生效（≤200km/≤1晚/need≤min(300,left-1000)，不发/不接跨城约）', () => {
+test('R1 stay=999 持约定去别处被拒：约定原样保留、无 journey.pledge 事件', async () => {
+  const acceptedAt = new Date(NOW.getTime() - 3600_000).toISOString();
+  const pledge = {
+    cityId: 'tianshui', days: 2, withPet: '小满',
+    inviteId: INVITE_ID, acceptedAt, arrivedAt: null,
+  };
+  const { w, events } = makeWorld({
+    allowance: 999,
+    state: {
+      phase: 'staying', hereId: 'xian',
+      tripStartedAt: '2026-12-15T00:00:00Z', stayDateKey: '2026-12-17',
+      pledge,
+    },
+  });
+  const r = await goToHandler(w)({ city: '成都' });
+  assert.equal(r.isError, true, `stay 档被点名也应拒：${r.text}`);
+  assert.match(r.text, /stay/);
+  assert.match(r.text, /1000/);
+  assert.deepEqual(w.st.pledge, pledge, '被拒命令不得推掉既有约定');
+  assert.equal(events.some((e) => e.type === 'journey.pledge'), false);
+  assert.equal(w.st.hereId, 'xian');
+});
+
+test('near=1500：规则生效（≤200km/≤2天(=STAY_DAYS_MIN)/need≤min(300,left-1000)，不发/不接跨城约）', () => {
   const { w } = makeWorld({ allowance: 1500 });
   const lz = cityById('lanzhou');
   const ts = cityById('tianshui');
-  // 150km、1 晚、need=150 ≤ cap=min(300,500)=300 → 允许
+  // 150km、1 天、need ≤ cap=min(300,500)=300 → 允许
   const ok = w.travelWillingCheck({
     legs: [{ km: 150, crossBorder: false, from: lz, to: ts }],
     days: 1, to: ts, kind: 'go_to',
@@ -310,6 +364,13 @@ test('near=1500：规则生效（≤200km/≤1晚/need≤min(300,left-1000)，�
   assert.equal(ok.tier, 'near');
   assert.equal(ok.ok, true, ok.reason);
   assert.ok(ok.need <= 300 && ok.cap === 300);
+  // 2 天（真实入口 STAY_DAYS_MIN）同口径可走（按最少停留基线算额外开销，仍留够 1000）
+  const twoDays = w.travelWillingCheck({
+    legs: [{ km: 150, crossBorder: false, from: lz, to: ts }],
+    days: 2, to: ts, kind: 'go_to',
+  });
+  assert.equal(twoDays.ok, true, twoDays.reason);
+  assert.equal(twoDays.tier, 'near');
   // 超 200km
   const far = w.travelWillingCheck({
     legs: [{ km: 238, crossBorder: false, from: lz, to: ts }],
@@ -320,14 +381,28 @@ test('near=1500：规则生效（≤200km/≤1晚/need≤min(300,left-1000)，�
   assert.match(far.reason, /near/);
   assert.match(far.reason, /1500/);
   assert.match(far.reason, /差 \d+ 元/);
-  // 超 1 晚
+  // 超 2 天
   const longStay = w.travelWillingCheck({
     legs: [{ km: 150, crossBorder: false, from: lz, to: ts }],
-    days: 2, to: ts, kind: 'go_to',
+    days: 3, to: ts, kind: 'go_to',
   });
   assert.equal(longStay.ok, false);
   assert.equal(longStay.code, 'DAYS');
-  // 单趟上限：left=1100 → cap=min(300,100)=100 < need 150
+  assert.match(longStay.reason, /≤2 天/);
+  // near 也不坐飞机 / 不跨境（N1）
+  const plane = w.travelWillingCheck({
+    legs: [{ km: 150, crossBorder: false, from: lz, to: ts }],
+    days: 1, to: ts, kind: 'go_to', modeId: 'plane',
+  });
+  assert.equal(plane.ok, false);
+  assert.equal(plane.code, 'NO_FLY');
+  const cross = w.travelWillingCheck({
+    legs: [{ km: 150, crossBorder: true, from: lz, to: ts }],
+    days: 1, to: ts, kind: 'go_to',
+  });
+  assert.equal(cross.ok, false);
+  assert.equal(cross.code, 'CROSS_BORDER');
+  // 单趟上限：left=1100 → cap=min(300,100)=100 < need
   const tight = makeWorld({ allowance: 1100 }).w;
   const capFail = tight.travelWillingCheck({
     legs: [{ km: 150, crossBorder: false, from: lz, to: ts }],
@@ -351,6 +426,97 @@ test('near=1500：规则生效（≤200km/≤1晚/need≤min(300,left-1000)，�
   });
   assert.equal(acc.ok, false);
   assert.equal(acc.code, 'NEAR_INVITE');
+});
+
+test('R3 near 端到端：near(1500/2657) journey_go_to 西宁(194km) 出发成功，>200km 被拒', async () => {
+  for (const allowance of [1500, 2657]) {
+    const { w } = makeWorld({ allowance });
+    const r = await goToHandler(w)({ city: '西宁' });
+    assert.notEqual(r.isError, true, `near ${allowance} 应能去 194km 的西宁：${r.text}`);
+    assert.equal(w.st.phase, 'traveling');
+    assert.equal(w.st.leg?.toId, 'xining');
+    assert.match(r.text, /这趟账：/);
+  }
+  for (const city of ['天水', '西安']) {
+    const { w } = makeWorld({ allowance: 1500 });
+    const r = await goToHandler(w)({ city });
+    assert.equal(r.isError, true, `near 1500 不该去 >200km 的${city}：${r.text}`);
+    assert.match(r.text, /near/);
+    assert.match(r.text, /200km/);
+    assert.equal(w.st.phase, 'home');
+  }
+});
+
+test('R3 near：自动 depart 与 staying 下 go_to 也能走通 ≤200km 邻城', async () => {
+  {
+    const { w } = makeWorld({ allowance: 1500 });
+    w.pickNextLeg = () => ({ city: cityById('xining'), km: 194 });
+    await w.depart(NOW);
+    assert.equal(w.st.phase, 'traveling', 'near 档自动出发应能走 ≤200km');
+    assert.equal(w.st.leg?.toId, 'xining');
+  }
+  {
+    const { w } = makeWorld({
+      allowance: 1500,
+      state: { phase: 'staying', hereId: 'lanzhou', tripStartedAt: '2026-12-15T00:00:00Z', stayDateKey: '2026-12-17' },
+    });
+    const r = await goToHandler(w)({ city: '西宁' });
+    assert.notEqual(r.isError, true, `near 档 staying 去西宁应能走：${r.text}`);
+    assert.equal(w.st.phase, 'traveling');
+    assert.equal(w.st.leg?.toId, 'xining');
+  }
+});
+
+test('R3 near 真实等待/补发链路：忙时先 pendingDepart，到点巡检补发 ≤200km 城', async () => {
+  const { w } = makeWorld({ allowance: 1500 });
+  writeLife(w.opts.dataDir, 1500, { activityMin: 30 });
+  const r = await goToHandler(w)({ city: '西宁' });
+  assert.notEqual(r.isError, true, `near 忙时也应通过档位判定并排上：${r.text}`);
+  assert.equal(w.st.phase, 'home');
+  assert.equal(w.st.pendingDepart?.toId, 'xining', `这一趟要排上：${JSON.stringify(w.st.pendingDepart)}`);
+
+  const later = new Date(NOW.getTime() + 31 * 60_000);
+  writeLife(w.opts.dataDir, 1500, { updatedAt: later, activityMin: 0 });
+  const realNow = w.realNow.bind(w);
+  const worldNow = w.worldNow.bind(w);
+  w.realNow = () => later;
+  w.worldNow = () => later;
+  try {
+    await w.tick();
+  } finally {
+    w.realNow = realNow;
+    w.worldNow = worldNow;
+  }
+  assert.equal(w.st.phase, 'traveling', `到点应补发，实际 ${w.st.phase}`);
+  assert.equal(w.st.leg?.toId, 'xining');
+  assert.equal(w.st.pendingDepart ?? null, null);
+});
+
+test('R3 near：真实 invite/accept 仍拒发拒接不写 pledge', async () => {
+  const restore = installFetchMock();
+  try {
+    {
+      const { w, events } = makeWorld({
+        allowance: 1500,
+        state: { phase: 'staying', hereId: 'lanzhou', tripStartedAt: '2026-12-15T00:00:00Z', stayDateKey: '2026-12-17' },
+      });
+      const r = await w.inviteSomeone('西安', 2, '');
+      assert.equal(r.isError, true, `near 不该发跨城约：${r.text}`);
+      assert.match(r.text, /NEAR_INVITE|不发\/不接跨城约/);
+      assert.equal(events.some((e) => e.type === 'journey.invite'), false);
+    }
+    {
+      seedInvite({ to: 'xian', days: 2, fromCity: 'xian' });
+      const { w } = makeWorld({
+        allowance: 1500,
+        state: { phase: 'staying', hereId: 'xian', tripStartedAt: '2026-12-15T00:00:00Z', stayDateKey: '2026-12-17' },
+      });
+      const r = await w.takeInvite(INVITE_ID, true);
+      assert.equal(r.isError, true, `near 不该接跨城约：${r.text}`);
+      assert.match(r.text, /不发\/不接跨城约/);
+      assert.equal(w.st.pledge ?? null, null);
+    }
+  } finally { restore(); }
 });
 
 /* ---------------- short 档（3000–5999） ---------------- */
@@ -424,6 +590,56 @@ test('short=3000：≤3 天、≤600km 的短途约可接；超天数/超距离�
       assert.equal(r.isError, true);
       assert.match(r.text, /short/);
       assert.match(r.text, /差 \d+ 元/);
+      assert.equal(w.st.pledge ?? null, null);
+    }
+  } finally { restore(); }
+});
+
+test('R2 short=3000 + 约定记飞机：depart 复检按约定走法判 NO_FLY 并 dropPledge、推可读事件', async () => {
+  const restore = installFetchMock();
+  try {
+    const acceptedAt = new Date(NOW.getTime() - 3600_000).toISOString();
+    const pledge = {
+      cityId: 'xian', days: 3, modeId: 'plane', withPet: '小满',
+      inviteId: INVITE_ID, acceptedAt, arrivedAt: null,
+    };
+    const { w, events } = makeWorld({
+      allowance: 3000,
+      state: { phase: 'home', hereId: 'lanzhou', pledge },
+    });
+    assert.equal(w.travelWillingTier(3000), 'short');
+    await w.depart(NOW);
+    assert.equal(w.st.phase, 'home', 'short 档不能按飞机出发');
+    assert.equal(w.st.pledge ?? null, null, '跌档不坐飞机应作废约定');
+    const ev = events.find((e) => e.type === 'journey.invite');
+    assert.ok(ev, `应推出可读事件：${JSON.stringify(events)}`);
+    assert.match(ev.text, /不坐飞机|旅费不够|只能算了/);
+  } finally { restore(); }
+});
+
+test('N2 short=3000：带飞机走法的邀约/接约被拒（invite/accept 传 modeId）', async () => {
+  const restore = installFetchMock();
+  try {
+    {
+      const { w, events } = makeWorld({
+        allowance: 3000,
+        state: { phase: 'staying', hereId: 'xian', tripStartedAt: '2026-12-15T00:00:00Z', stayDateKey: '2026-12-17' },
+      });
+      const r = await w.inviteSomeone('天水', 2, '', undefined, '飞机');
+      assert.equal(r.isError, true, `short 档不该发飞机约：${r.text}`);
+      assert.match(r.text, /不坐飞机/);
+      assert.match(r.text, /short/);
+      assert.equal(events.some((e) => e.type === 'journey.invite'), false);
+    }
+    {
+      seedInvite({ to: 'tianshui', days: 2, fromCity: 'xian', mode: 'plane' });
+      const { w } = makeWorld({
+        allowance: 3000,
+        state: { phase: 'staying', hereId: 'xian', tripStartedAt: '2026-12-15T00:00:00Z', stayDateKey: '2026-12-17' },
+      });
+      const r = await w.takeInvite(INVITE_ID, true);
+      assert.equal(r.isError, true, `short 档不该接飞机约：${r.text}`);
+      assert.match(r.text, /不坐飞机/);
       assert.equal(w.st.pledge ?? null, null);
     }
   } finally { restore(); }
