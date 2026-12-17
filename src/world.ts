@@ -126,6 +126,11 @@ import {
 } from './helpers.ts';
 export * from './helpers.ts';
 
+/** 生成一趟行程的稳定编号（跨重启不变，只在新出发时生成）。 */
+function newTripId(nowMs: number): string {
+  return `trip-${nowMs.toString(36)}-${randomBytes(4).toString('hex')}`;
+}
+
 export interface JourneyWorldOptions {
   cfg: JourneyConfigSection;
   dataDir: string;
@@ -1041,6 +1046,7 @@ export class JourneyWorld implements World {
         hereId: atHome ? home.city.id : this.st.hereId,
         // 在家才算「这一趟还没开始」；在外面改家，这一趟照走。
         tripStartedAt: atHome ? null : this.st.tripStartedAt,
+        tripId: atHome ? null : this.st.tripId,
         // 这一趟的起点**要保留**：家搬了，但她是打兰州出来的，这不是一回事。
         // 老状态里没有这个字段，那就拿旧家补上 —— 她这一趟确实是打那儿出来的。
         tripHomeId: atHome ? null : (this.st.tripHomeId ?? this.st.homeId),
@@ -2140,6 +2146,9 @@ export class JourneyWorld implements World {
       hereId: from.id,
       leg,
       tripStartedAt: this.st.tripStartedAt ?? now.toISOString(),
+      tripId: this.st.tripStartedAt
+        ? (this.st.tripId ?? newTripId(now.getTime()))
+        : newTripId(now.getTime()),
       tripVisited,
       lastBeatKey: null,
       roadMarks: [],
@@ -2475,6 +2484,9 @@ export class JourneyWorld implements World {
       tripHomeId: this.st.tripHomeId ?? this.st.homeId,
       leg,
       tripStartedAt: this.st.tripStartedAt ?? new Date(startMs).toISOString(),
+      tripId: this.st.tripStartedAt
+        ? (this.st.tripId ?? newTripId(startMs))
+        : newTripId(startMs),
       tripVisited,
       ...(wasHome ? { restingUntil: null, homeAt: null, homeReason: null, returning: false, returnReason: null } : {}),
       lastBeatKey: null,
@@ -2549,6 +2561,9 @@ export class JourneyWorld implements World {
           ...this.st,
           tripHomeId: this.st.tripHomeId ?? this.st.homeId,
           tripStartedAt: this.st.tripStartedAt ?? new Date(startMs).toISOString(),
+          tripId: this.st.tripStartedAt
+            ? (this.st.tripId ?? newTripId(startMs))
+            : newTripId(startMs),
           tripVisited,
           ...(this.st.phase === 'home' ? { restingUntil: null, homeAt: null, homeReason: null, returning: false, returnReason: null } : {}),
         };
@@ -3865,6 +3880,16 @@ export class JourneyWorld implements World {
      * 而「打了 5 次工还是没钱」这句话恰好只能说给「被迫回家」那一种听。
      */
     const stints = this.st.workStints;
+    /*
+     * 本趟到访城市快照要在清空 tripVisited **之前**截下来 ——
+     * 回家后 `journey-public.json` 仍要能告诉模拟鱼生「上一趟去过哪些城」，
+     * 归途赠礼合照按 `lastTripId / lastTripCities` 找回本趟带回的纪念品。
+     */
+    const prevTripId = this.st.tripId;
+    const lastTripCities = this.st.tripVisited.flatMap((id) => {
+      const c = cityById(id);
+      return c ? [{ id: c.id, name: c.name }] : [];
+    });
 
     this.st = {
       ...this.st,
@@ -3874,6 +3899,9 @@ export class JourneyWorld implements World {
       tripHomeId: null,
       leg: null,
       tripStartedAt: null,
+      tripId: null,
+      lastTripId: prevTripId,
+      lastTripCities,
       tripVisited: [],
       workStints: 0,
       /*

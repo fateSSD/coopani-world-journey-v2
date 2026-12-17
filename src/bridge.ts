@@ -419,7 +419,13 @@ export interface PublicInput {
   readonly worldNow: number;
   readonly speed: number;
   readonly phase: string;
-  readonly city: { readonly id: string; readonly name: string; readonly tz: string };
+  readonly city: {
+    readonly id: string;
+    readonly name: string;
+    readonly tz: string;
+    readonly country?: string;
+    readonly tags?: readonly string[];
+  };
   readonly leg: {
     readonly fromId: string; readonly toId: string;
     readonly fromName: string; readonly toName: string;
@@ -444,6 +450,14 @@ export interface PublicInput {
   readonly rest?: { readonly until: string } | null;
   readonly work?: { readonly cityId: string; readonly gig: string; readonly until: string } | null;
   readonly party?: { readonly with: readonly string[]; readonly days: number } | null;
+  /** 当前这一趟的稳定编号（在途/停留非空，回家后省略）。 */
+  readonly tripId?: string;
+  /** 本趟到家的时刻（不在家/尚未到家时省略）。 */
+  readonly homeAt?: string;
+  /** 上一趟的 tripId（回家结算后保留）。 */
+  readonly lastTripId?: string;
+  /** 上一趟到访城市快照（回家清空 tripVisited 前截取）。 */
+  readonly lastTripCities?: readonly { readonly id: string; readonly name: string }[];
   /**
    * **她接下来要去哪儿**（2026-11-11，鱼鱼出行作者提的接口申请）。
    *
@@ -512,7 +526,19 @@ export function publicSnapshot(input: PublicInput): Record<string, unknown> {
     rest: input.rest ? { until: input.rest.until } : null,
     work: input.work ? { cityId: input.work.cityId, gig: input.work.gig, until: input.work.until } : null,
     party: input.party ? { with: [...input.party.with], days: input.party.days } : null,
-    city: { id: input.city.id, name: input.city.name, timezone: input.city.tz },
+    city: {
+      id: input.city.id,
+      name: input.city.name,
+      timezone: input.city.tz,
+      ...(input.city.country ? { country: input.city.country } : {}),
+      ...(input.city.tags ? { tags: [...input.city.tags] } : {}),
+    },
+    ...(input.tripId ? { tripId: input.tripId } : {}),
+    ...(input.homeAt ? { homeAt: input.homeAt } : {}),
+    ...(input.lastTripId ? { lastTripId: input.lastTripId } : {}),
+    ...(input.lastTripCities
+      ? { lastTripCities: input.lastTripCities.map((c) => ({ id: c.id, name: c.name })) }
+      : {}),
     leg: input.leg
       ? {
         fromId: input.leg.fromId,

@@ -1259,7 +1259,17 @@ export const purseMethods: Record<string, any> = {
         rest: restEnd && restEnd.getTime() > now.getTime() ? { until: restEnd.toISOString() } : null,
         work: w ? { cityId: w.cityId, gig: w.gig, until: w.until } : null,
         party: pl && partyNames.length ? { with: partyNames, days: pl.days } : null,
-        city: { id: c.id, name: c.name, tz: c.tz },
+        city: {
+          id: c.id,
+          name: c.name,
+          tz: c.tz,
+          country: c.country,
+          tags: c.tags,
+        },
+        tripId: this.st.phase !== 'home' ? (this.st.tripId ?? undefined) : undefined,
+        homeAt: this.st.homeAt ?? undefined,
+        lastTripId: this.st.lastTripId ?? undefined,
+        lastTripCities: this.st.lastTripCities,
         leg: this.st.phase === 'traveling' && this.st.leg
           ? {
             fromId: this.st.leg.fromId,

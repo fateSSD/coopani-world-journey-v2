@@ -392,6 +392,17 @@ export interface TripState {
   stayStartedAt: string | null;
   /** 这一趟已经去过的城市 id，用来给「来时路过」「又来了」这类判断。 */
   tripVisited: readonly string[];
+  /**
+   * 当前这一趟的稳定编号。
+   *
+   * 出发生成、跨重启不变、同趟换城不变；回家结算清空（下次出发换新 id）。
+   * 只用于跨扩展（模拟鱼生）把一趟行程里的纪念品与归途赠礼照归到同一趟。
+   */
+  tripId: string | null;
+  /** 上一趟的 tripId（回家结算时从 tripId 转存，直到下一趟回家再覆盖）。 */
+  lastTripId: string | null;
+  /** 上一趟到访城市快照（回家清空 tripVisited 之前截取）。 */
+  lastTripCities: Array<{ id: string; name: string }>;
   /** 历史上待过的所有城市，只增不减。挑目的地时的「没去过优先」靠它。 */
   everVisited: readonly string[];
   /**
@@ -806,6 +817,9 @@ export function initialState(homeId: string): TripState {
     tripStartedAt: null,
     stayStartedAt: null,
     tripVisited: [],
+    tripId: null,
+    lastTripId: null,
+    lastTripCities: [],
     everVisited: [],
     unfinished: [],
     restingUntil: null,
@@ -945,18 +959,51 @@ export class StateStore {
     const arr = (v: unknown): string[] =>
       Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && !!cityById(x)) : [];
 
+    const effectivePhase: Phase = leg ? 'traveling' : phase === 'traveling' ? 'home' : phase;
+    const tripStartedAt = isoOrNull(r.tripStartedAt);
+    const stayStartedAt = isoOrNull(r.stayStartedAt);
+    /*
+     * 老存档没有 tripId：在途/停留时给一个由本趟时间派生的稳定编号。
+     * 不能每次启动随机生成 —— 否则重启一次就换了趟，跨扩展会把同一趟记成两趟。
+     */
+    const storedTripId = typeof r.tripId === 'string' && r.tripId.trim()
+      ? r.tripId.trim().slice(0, 80)
+      : null;
+    const tripId = effectivePhase === 'home'
+      ? null
+      : (storedTripId ?? `legacy-${tripStartedAt
+        ? Date.parse(tripStartedAt).toString(36)
+        : (stayStartedAt ? Date.parse(stayStartedAt).toString(36) : effectivePhase)}`);
+    const lastTripCities = Array.isArray(r.lastTripCities)
+      ? (r.lastTripCities as unknown[]).flatMap((x) => {
+          if (!x || typeof x !== 'object') return [];
+          const o = x as Record<string, unknown>;
+          const id = typeof o.id === 'string' ? o.id.trim() : '';
+          if (!id || !cityById(id)) return [];
+          const name = typeof o.name === 'string' && o.name.trim()
+            ? o.name.trim().slice(0, 40)
+            : (cityById(id)?.name ?? '');
+          return name ? [{ id, name }] : [];
+        }).slice(0, 300)
+      : [];
+
     const state: TripState = {
       version: 1,
       clock: parseClock(r.clock),
-      phase: leg ? 'traveling' : phase === 'traveling' ? 'home' : phase,
+      phase: effectivePhase,
       hereId: here.id,
       homeId: home,
       // 老状态里没有这个字段：那就当这一趟从当前的家出发。
       tripHomeId: typeof r.tripHomeId === 'string' && cityById(r.tripHomeId) ? r.tripHomeId : null,
       leg,
-      tripStartedAt: isoOrNull(r.tripStartedAt),
-      stayStartedAt: isoOrNull(r.stayStartedAt),
+      tripStartedAt,
+      stayStartedAt,
       tripVisited: arr(r.tripVisited),
+      tripId,
+      lastTripId: typeof r.lastTripId === 'string' && r.lastTripId.trim()
+        ? r.lastTripId.trim().slice(0, 80)
+        : null,
+      lastTripCities,
       everVisited: arr(r.everVisited),
       unfinished: arr(r.unfinished),
       // 老状态里没有这一段：`normalizePets` 收到 undefined 就返回空表。
