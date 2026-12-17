@@ -293,7 +293,7 @@ export const TOOL_DECLS = [
   {
     name: 'journey_rest',
     description:
-      'Cancel remaining sightseeing spots today and rest at lodging.',
+      'Cancel remaining sightseeing spots today and rest at lodging. While traveling by bus, car, or motorcycle, take a 60-minute nap at a service area.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -305,7 +305,10 @@ export const TOOL_DECLS = [
       },
     },
     tags: ['write'] as const,
-    summary: { zh: '取消今天剩余外出安排，留在住处休息。', en: 'Stop sightseeing for today and rest.' },
+    summary: {
+      zh: '取消今天剩余外出安排，留在住处休息；长途大巴/自驾/摩托车途中可在服务区小憩一会（60 分钟）。',
+      en: 'Stop sightseeing for today and rest; nap 60 min at a service area while traveling by bus/car/motorcycle.',
+    },
   },
   {
     name: 'journey_plan_change',

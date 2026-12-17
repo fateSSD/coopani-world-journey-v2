@@ -150,7 +150,10 @@ export interface MealFeedCtx {
   queueLifeEffect?: (
     note: string,
     effect: {
-      vitalsDelta: Partial<Record<'food' | 'energy' | 'clean' | 'fun' | 'social', number>>;
+      /** 单 26：向 life 递 `{ amount: 0, act: 'nap' }` 让小憩一会真正启动 60 分钟读条。 */
+      act?: 'nap';
+      vitalsDelta?: Partial<Record<'food' | 'energy' | 'clean' | 'fun' | 'social', number>>;
+      fitnessDelta?: number;
       moodlet?: { text: string; kind: 'good' | 'bad'; hours: number };
     },
   ) => void;
@@ -1865,6 +1868,73 @@ export const planMethods: Record<string, any> = {
    * 挡不住顺序乱。
    */
   /**
+   * 单 26：在途服务区小憩（`phase === 'traveling'` 时的 `journey_rest`）。
+   *
+   * 长途汽车 / 自驾（含房车）/ 摩托车途中可以停进服务区小憩一会：向 life 递一张
+   * `{ amount: 0, act: 'nap', note: '服务区小憩' }` 的纯状态条子（无 vitalsDelta），
+   * 由 life 启动 60 分钟的 `nap` 读条。前置检查 life 日程：正忙（任意 activity 读条）
+   * 或正在睡时直接 isError 说明剩余分钟、不发票；同一段 leg 只发一次；
+   * 步行 / 自行车 / 电瓶车等仍拒绝，不递任何条子。
+   *
+   * 不碰 `this.plan` / `this.st.rest`，也不把 `journey.road` 服务区见闻自动变成 nap。
+   */
+  restOnRoad(reason: string): { text: string; isError?: boolean } {
+    const leg = this.st.leg as {
+      id?: string; fromId?: string; toId?: string; modeId?: string;
+      departedAt?: string; seatId?: string;
+    } | null;
+    const roadRestModes = new Set(['bus', 'car', 'motorcycle']);
+    if (!leg || !roadRestModes.has(String(leg.modeId ?? ''))) {
+      return {
+        text: '她这会儿不在城里待着 —— 路上（走路、骑车、电瓶车等）歇不了，'
+          + '这个动作只在停留或长途大巴/自驾/摩托车在途时才有用。',
+        isError: true,
+      };
+    }
+
+    const legKey = leg.id
+      ? String(leg.id)
+      : `${leg.fromId ?? ''}>${leg.toId ?? ''}|${leg.departedAt ?? ''}|${leg.modeId ?? ''}${leg.seatId ? `|${leg.seatId}` : ''}`;
+    const key = `road-rest:${legKey}`;
+    if (hasLifeEffectSent(this, key)) {
+      return { text: '这一段路已经在服务区小憩过了 —— 同一段车只歇一次，别叠着来。' };
+    }
+
+    const nowMs = (this.realNow?.() ?? new Date()).getTime();
+    const sch = this.readLifeSchedule?.();
+    const asleepUntil = sch && sch.asleepUntilMs > nowMs ? sch.asleepUntilMs : 0;
+    const actUntil = sch?.activity && sch.activity.untilMs > nowMs ? sch.activity.untilMs : 0;
+    if (asleepUntil > 0 || actUntil > 0) {
+      const until = Math.max(asleepUntil, actUntil);
+      const mins = Math.max(1, Math.ceil((until - nowMs) / 60_000));
+      if (asleepUntil >= actUntil) {
+        return { text: `她这会儿正在睡，还有约 ${mins} 分钟醒 —— 别叠小憩，等她醒了再说。`, isError: true };
+      }
+      const label = sch?.activity?.label || sch?.activity?.id || '忙着';
+      return {
+        text: `她正在忙（「${label}」），还有约 ${mins} 分钟才收尾 —— 等忙完再歇，别叠小憩。`,
+        isError: true,
+      };
+    }
+
+    if (!existsSync(join(this.opts.dataDir, 'life-state.json'))) {
+      return {
+        text: '在服务区停下车歇了口气 —— 不过没装「模拟鱼生」，那边没有 60 分钟小憩读条可开，精力还得你自己留意。',
+      };
+    }
+
+    if (!queueLifeEffectOnce(this, key, '服务区小憩', { act: 'nap' })) {
+      return { text: '这一段路已经在服务区小憩过了 —— 同一段车只歇一次，别叠着来。' };
+    }
+    const why = String(reason || '').trim();
+    return {
+      text: '在服务区停下车歇会儿'
+        + (why ? `（${why}）` : '')
+        + ' —— 已让小憩一会（60 分钟），那边会顺着把精力慢慢补回来。',
+    };
+  },
+
+  /**
    * 今天剩下的不逛了，真的歇下来（2026-11-07）。
    *
    * **不清 `this.plan`。** 清了会让下一轮巡检从 0 点重排当天，把上午已经推过的
@@ -1872,6 +1942,9 @@ export const planMethods: Record<string, any> = {
    * 这里只落一个 `rest` 标记，`advanceBeats` 自己会跳过被它盖住的 `activity`。
    */
   async restNow(reason: string): Promise<{ text: string; isError?: boolean }> {
+    if (this.st.phase === 'traveling') {
+      return this.restOnRoad(reason);
+    }
     if (this.st.phase !== 'staying') {
       return { text: '她这会儿不在城里待着 —— 这个动作只在停留时有用。路上照样会累，但那是另一回事。', isError: true };
     }

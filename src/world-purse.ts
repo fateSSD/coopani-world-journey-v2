@@ -253,6 +253,8 @@ export const purseMethods: Record<string, any> = {
     amount: number,
     note: string,
     effect?: {
+      /** 单 26：让 life 启动一个读条活动（目前只白名单 `nap`，{amount:0, act:'nap'} 走纯状态通道）。 */
+      act?: 'nap';
       vitalsDelta?: Partial<Record<'food' | 'energy' | 'clean' | 'fun' | 'social', number>>;
       fitnessDelta?: number;
       moodlet?: { text: string; kind: 'good' | 'bad'; hours: number };
@@ -283,6 +285,7 @@ export const purseMethods: Record<string, any> = {
           ...(meta?.ref ? { ref: String(meta.ref).slice(0, 64) } : {}),
           amount,
           note: String(note || '').slice(0, 60),
+          ...(effect?.act ? { act: effect.act } : {}),
           ...(effect?.vitalsDelta ? { vitalsDelta: effect.vitalsDelta } : {}),
           ...(effect?.fitnessDelta ? { fitnessDelta: effect.fitnessDelta } : {}),
           ...(effect?.moodlet ? { moodlet: effect.moodlet } : {}),
@@ -299,6 +302,7 @@ export const purseMethods: Record<string, any> = {
   queueLifeEffect(
     note: string,
     effect: {
+      act?: 'nap';
       vitalsDelta?: Partial<Record<'food' | 'energy' | 'clean' | 'fun' | 'social', number>>;
       fitnessDelta?: number;
       moodlet?: { text: string; kind: 'good' | 'bad'; hours: number };
