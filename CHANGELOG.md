@@ -1,5 +1,13 @@
 # 更新日志
 
+## 2.19.0 — 2026-12-17（纪念品桥接、意愿分档、服务区小憩、酒店洗澡回精、读条期节拍避让与当地钟）
+
+- **新增：纪念品双仓桥接信号**（单 22，`src/bridge.ts`、`src/state.ts`、`src/world.ts`）：补齐 `tripId` / `lastTripId` / `lastTripCities` / `homeAt` 与城市 `country` / `tags` 广播。
+- **新增：缺钱旅游意愿分档**（单 25，`src/config.ts`、`src/world-purse.ts`、`src/world.ts`、`src/world-social.ts`）：按预算分 `stay`（<1000）/ `near`（≤200km·2 天）/ `short`（≤3 天·600km）/ `long`（≤7 天·2500km）/ `far`（≥12000），默认读取 life `travelAllowance`，返程豁免。
+- **新增：服务区休息触发 life nap 票**（单 26，`src/world-plan.ts`、`src/world-purse.ts`）：在途服务区小憩向 life 发 `act:nap` 票。
+- **新增：酒店冲澡回精**（单 27，`src/plan/leisure.ts`、`src/world-plan.ts`）：酒店冲澡 `energy +6`，夜间洗漱保留保底 `+3`。
+- **修：life 读条期节拍避让**（单 28，`src/plan/dayplan.ts`、`src/world-plan.ts`、`src/world-purse.ts`）：life 读条期避让 hotel / night / 自由 beat，餐食不被吞，`nowSummary` 去矛盾，读条期不递洗漱票。
+
 ## 2.18.0 — 2026-12-16（日本 6 城补齐至 10 城与递图参考图大小无限制）
 
 - **新增：日本 6 城补齐至 10 城**（福冈 / 那霸 / 金泽 / 广岛 / 名古屋 / 仙台，`src/geo/cities.ts` 等）：枚举对齐、那霸无铁路、金泽非机场、严岛神社渡轮匹配；酒店 `PRICE_IDX` 平滑；管理页 `/pets` 与 `site/pets.html` 同步至 256 城。
