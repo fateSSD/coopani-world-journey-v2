@@ -63,6 +63,26 @@ function fakeHost() {
   };
 }
 
+function deferredHost() {
+  const events = [];
+  const deferred = [];
+  return {
+    events,
+    deferred,
+    log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} },
+    pushEvent: async (e) => {
+      const env = { ...e, blobs: [], cursor: events.length + 1 };
+      events.push(env);
+      return env;
+    },
+    pushDeferred(job) {
+      deferred.push(job);
+    },
+    store: {},
+    drainPendingEvents: async () => [],
+  };
+}
+
 function makePlan() {
   return {
     dateKey: DATE,
@@ -235,4 +255,238 @@ test('advanceBeats：读条跨过 sleep 时仍不提前递酒店洗漱保底票�
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+/* ------------------------------------------------------------------ *
+ * 单 28 复验返修 R2-R4 / N3
+ * ------------------------------------------------------------------ */
+
+const T_1905 = new Date('2026-12-17T03:05:00Z'); // 洛杉矶 12-16 19:05
+const T_2040 = new Date('2026-12-17T04:40:00Z'); // 洛杉矶 12-16 20:40
+
+function lifeActivity({ id = 'tea', label = '喝下午茶', from, until, occupiesPlace = true }) {
+  return { id, kind: 'act', label, from, until, occupiesPlace };
+}
+
+test('R2：读条中自由 beat「去泡汤」不推事件、不写 life-spend、不推进 lastBeatKey；读条后只结算一次', async () => {
+  const clockRef = { now: T_2135 };
+  const { w, dir, host } = boot(clockRef);
+  try {
+    w.plan = {
+      ...makePlan(),
+      beats: [
+        { at: 18.5, kind: 'dinner', what: '晚饭，墨西哥卷饼' },
+        { at: 21.55, kind: 'beat', what: '去泡汤' },
+        { at: 23.0, kind: 'sleep', what: '睡' },
+      ],
+    };
+    writeLifePublic(dir, clockRef.now, teaActivity());
+    await w.advanceBeats(clockRef.now, LA, 21 + 35 / 60, DATE);
+
+    assert.equal(host.events.length, 0, `读条中自由 beat 不应推事件：${JSON.stringify(host.events.map((e) => e.text))}`);
+    assert.equal(tickets(dir).length, 0, `读条中自由 beat 不应写 life-spend：${JSON.stringify(tickets(dir))}`);
+    assert.equal(w.st.lastBeatKey, `${DATE}|dinner|18.5`, '读条中不推进 lastBeatKey（否则该格被永久吞掉）');
+
+    clockRef.now = T_2220;
+    writeLifePublic(dir, clockRef.now, null);
+    await w.advanceBeats(clockRef.now, LA, 22 + 20 / 60, DATE);
+    assert.equal(host.events.filter((e) => e.type === 'journey.beat').length, 1, '读条结束后应只补推一次');
+    assert.equal(tickets(dir).length, 1, `读条结束后应只结算一次：${JSON.stringify(tickets(dir))}`);
+    assert.match(tickets(dir)[0].note, /泡汤/, '按自由格泡汤票结算');
+    assert.equal(w.st.lastBeatKey, `${DATE}|beat|21.55`);
+
+    clockRef.now = T_2240;
+    writeLifePublic(dir, clockRef.now, null);
+    await w.advanceBeats(clockRef.now, LA, 22 + 40 / 60, DATE);
+    assert.equal(host.events.filter((e) => e.type === 'journey.beat').length, 1, '再拍不重复推');
+    assert.equal(tickets(dir).length, 1, '再拍不重复结算');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('R2：读条中自由 beat「夜里散步」同样避让；读条后只推一次', async () => {
+  const clockRef = { now: T_2135 };
+  const { w, dir, host } = boot(clockRef);
+  try {
+    w.plan = {
+      ...makePlan(),
+      beats: [
+        { at: 18.5, kind: 'dinner', what: '晚饭，墨西哥卷饼' },
+        { at: 21.55, kind: 'beat', what: '夜里散步' },
+        { at: 23.0, kind: 'sleep', what: '睡' },
+      ],
+    };
+    writeLifePublic(dir, clockRef.now, teaActivity());
+    await w.advanceBeats(clockRef.now, LA, 21 + 35 / 60, DATE);
+    assert.equal(host.events.length, 0, '读条中不推自由 beat');
+    assert.equal(w.st.lastBeatKey, `${DATE}|dinner|18.5`, '不推进 lastBeatKey');
+
+    clockRef.now = T_2220;
+    writeLifePublic(dir, clockRef.now, null);
+    await w.advanceBeats(clockRef.now, LA, 22 + 20 / 60, DATE);
+    assert.equal(host.events.filter((e) => e.type === 'journey.beat').length, 1, '读条后补推一次');
+    assert.equal(w.st.lastBeatKey, `${DATE}|beat|21.55`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('R2 例外：读条中餐食自由 beat 仍放行并只反哺一次', async () => {
+  const clockRef = { now: T_2135 };
+  const { w, dir, host } = boot(clockRef);
+  try {
+    w.plan = {
+      ...makePlan(),
+      beats: [
+        { at: 18.5, kind: 'dinner', what: '晚饭，墨西哥卷饼' },
+        { at: 21.0, kind: 'beat', what: '去夜市吃烧烤' },
+        { at: 23.0, kind: 'sleep', what: '睡' },
+      ],
+    };
+    writeLifePublic(dir, clockRef.now, teaActivity());
+    await w.advanceBeats(clockRef.now, LA, 21 + 35 / 60, DATE);
+    assert.equal(host.events.filter((e) => e.type === 'journey.beat').length, 1, '餐食自由 beat 读条中仍应推送');
+    assert.equal(tickets(dir).filter((t) => t.note === '旅途加餐').length, 1, '餐食自由 beat 应反哺一次');
+    assert.equal(w.st.lastBeatKey, `${DATE}|beat|21`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('R3：读条中晚饭 journey.beat 不被 deferredRender 吞，餐票只写一次', async () => {
+  const clockRef = { now: T_1905 };
+  const { w, dir, host } = boot(clockRef);
+  try {
+    w.plan = {
+      ...makePlan(),
+      beats: [
+        { at: 18.5, kind: 'dinner', what: '晚饭，墨西哥卷饼' },
+        { at: 23.0, kind: 'sleep', what: '睡' },
+      ],
+    };
+    w.st = { ...w.st, lastBeatKey: `${DATE}|lunch|12.5` };
+    writeLifePublic(dir, clockRef.now, lifeActivity({
+      from: '2026-12-17T02:30:00.000Z', // LA 18:30
+      until: '2026-12-17T04:00:00.000Z', // LA 20:00
+    }));
+    await w.advanceBeats(clockRef.now, LA, 19 + 5 / 60, DATE);
+
+    const beats = host.events.filter((e) => e.type === 'journey.beat');
+    assert.equal(beats.length, 1, `读条中晚饭仍应推一次：${JSON.stringify(host.events.map((e) => e.text))}`);
+    assert.match(beats[0].text, /晚饭/, '应是晚饭事件');
+    assert.equal(tickets(dir).filter((t) => t.note === '旅途正餐').length, 1, '餐票只写一次');
+    assert.equal(w.st.lastBeatKey, `${DATE}|dinner|18.5`);
+
+    await w.advanceBeats(clockRef.now, LA, 19 + 10 / 60, DATE);
+    assert.equal(host.events.filter((e) => e.type === 'journey.beat').length, 1, '再拍不重复推');
+    assert.equal(tickets(dir).filter((t) => t.note === '旅途正餐').length, 1, '餐票不重复');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('R3：宿主有 pushDeferred 时异步渲染读条中的晚饭也不吞', async () => {
+  const clockRef = { now: T_1905 };
+  const { w, dir } = boot(clockRef);
+  const host = deferredHost();
+  w.host = host;
+  try {
+    w.plan = {
+      ...makePlan(),
+      beats: [
+        { at: 18.5, kind: 'dinner', what: '晚饭，墨西哥卷饼' },
+        { at: 23.0, kind: 'sleep', what: '睡' },
+      ],
+    };
+    w.st = { ...w.st, lastBeatKey: `${DATE}|lunch|12.5` };
+    writeLifePublic(dir, clockRef.now, lifeActivity({
+      from: '2026-12-17T02:30:00.000Z',
+      until: '2026-12-17T04:00:00.000Z',
+    }));
+    await w.advanceBeats(clockRef.now, LA, 19 + 5 / 60, DATE);
+
+    assert.equal(host.events.length, 0, '异步宿主先进入 deferred 队列');
+    assert.equal(host.deferred.length, 1, '应有一条 deferred 渲染');
+    const rendered = host.deferred[0].render();
+    assert.ok(rendered && /晚饭/.test(rendered.text), `读条中异步渲染不应吞掉晚饭：${JSON.stringify(rendered)}`);
+    assert.equal(tickets(dir).filter((t) => t.note === '旅途正餐').length, 1, '餐票仍只写一次');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function busyEvening(w, dir, clockRef, from, until) {
+  w.plan = {
+    ...makePlan(),
+    beats: [
+      { at: 18.5, kind: 'dinner', what: '晚饭，墨西哥卷饼' },
+      { at: 20.25, kind: 'night', what: '夜里逛夜市' },
+      { at: 21.5, kind: 'hotel', what: '回舒适型连锁酒店。房间干净，床软硬适中。' },
+      { at: 23.0, kind: 'sleep', what: '睡' },
+    ],
+  };
+  writeLifePublic(dir, clockRef.now, lifeActivity({ from, until }));
+}
+
+test('R4：20:40 读条中 nowSummary 不把顺延酒店当下一站，无重复标点', () => {
+  const clockRef = { now: T_2040 };
+  const { w, dir } = boot(clockRef);
+  try {
+    busyEvening(w, dir, clockRef, '2026-12-17T04:00:00.000Z', '2026-12-17T06:15:00.000Z');
+    const s = w.nowSummary();
+    assert.match(s, /正在喝下午茶/, `busy 行缺失：\n${s}`);
+    assert.doesNotMatch(s, /下一个点：[^\n]*回舒适型连锁酒店/, `读条到 22:15，21:30 酒店不应作为下一站：\n${s}`);
+    assert.doesNotMatch(s, /已回酒店|路上回舒适型连锁酒店/, `20:40 不应已回酒店：\n${s}`);
+    assert.doesNotMatch(s, /。。|。，|，。/, `不应出现重复/粘连标点：\n${s}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('R4：21:35 读条至 23:45 跨 sleep，nowSummary 不含已回酒店/下一个点睡，todaySoFar 过滤顺延节拍', async () => {
+  const clockRef = { now: T_2135 };
+  const { w, dir } = boot(clockRef);
+  try {
+    busyEvening(w, dir, clockRef, '2026-12-17T05:00:00.000Z', '2026-12-17T07:45:00.000Z');
+    const check = (s) => {
+      assert.match(s, /正在喝下午茶/, `busy 行缺失：\n${s}`);
+      assert.doesNotMatch(s, /已回酒店|路上回舒适型连锁酒店/, `顺延酒店不应算已发生：\n${s}`);
+      assert.match(s, /原定 二十一点半 回舒适型连锁酒店/, `应说明原定酒店顺延：\n${s}`);
+      assert.doesNotMatch(s, /下一个点：[^\n]*睡/, `23:00 睡落在读条期内不应作为下一个点：\n${s}`);
+      assert.doesNotMatch(s, /。。|。，|，。/, `不应出现重复/粘连标点：\n${s}`);
+    };
+    check(w.nowSummary());
+
+    /* syncPlanWithLife 后再看一遍，仍须一致。 */
+    await w.syncPlanWithLife(clockRef.now, LA);
+    check(w.nowSummary());
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('N3：busyUntil 跨零点时 adjustPlanForLife 也标 deferredByLife 且不越界移动', () => {
+  const plan = makePlan();
+  plan.beats = [
+    { at: 18.5, kind: 'dinner', what: '晚饭' },
+    { at: 20.25, kind: 'night', what: '夜里逛夜市' },
+    { at: 21.5, kind: 'hotel', what: '回酒店' },
+    { at: 23.0, kind: 'sleep', what: '睡' },
+  ];
+  const r = adjustPlanForLife(plan, {
+    localNow: 22 + 30 / 60,
+    pushedAt: 18.5,
+    busyUntilHour: 23.95,
+    busyActId: 'tea',
+    isHotelAct: false,
+    needsCare: false,
+  });
+  assert.equal(r.changed, true, '跨零点 busy 也应标记');
+  const hotel = r.plan.beats.find((b) => b.kind === 'hotel');
+  const night = r.plan.beats.find((b) => b.kind === 'night');
+  assert.equal(hotel.deferredByLife, true, 'hotel 应标 deferredByLife');
+  assert.equal(night.deferredByLife, true, 'night 应标 deferredByLife');
+  assert.equal(hotel.at, 21.5, '跨零点不硬拖到 24 点后');
+  assert.equal(night.at, 20.25, '跨零点不硬拖到 24 点后');
 });

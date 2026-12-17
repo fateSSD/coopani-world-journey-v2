@@ -101,6 +101,7 @@ import {
   photoProtocolOf, shouldCropWatermark, gist, homeReasonText, weatherLine,
   partWord, seededRandom, modeIdOf, roadText, matchSpot, todayPilgrimLines, clockInText,
   pilgrimNote, beatText, stripClashClock, lifeBusyUntilFromView, lifeNeedsCareFromView, dailyErrandHint,
+  MEAL_LIKE_TEXT, REST_LIKE_TEXT, shouldDeferBeatOnLifeBusy,
   type LifeScheduleView,
 } from './helpers.ts';
 export * from './helpers.ts';
@@ -117,27 +118,6 @@ export * from './helpers.ts';
  * 判据：**容差是给口误留的，不是给「差不多那个意思」留的。**
  */
 export const SLOT_NEAR_HOURS = 0.25;
-
-/**
- * 一格自由作息里是不是在说「吃饭」。
- *
- * 只认明确入口的词，不认「汤」「茶」这类会误伤的字（泡汤、茶馆听评弹都不是吃饭）。
- * 用途只有一个：`kind === 'beat'` 的格子在 `advanceBeats` 里补一张饱腹条子。
- */
-const MEAL_LIKE_TEXT = /吃|饭|餐|面馆|米粉|粉店|火锅|烧烤|小吃|夜宵|早点|馄饨|饺子|包子|盖饭|粥铺|大排档/;
-
-/**
- * 自由作息格里「小憩一下」的说法（单 5）。
- *
- * 不认裸「睡」字 —— `sleep` 是日程节点，精力归 life 主导，journey 不补。
- */
-const REST_LIKE_TEXT = /小憩|打个盹|打盹|眯一会儿|歇一会儿|休息一下|午睡|睡会儿/;
-
-/**
- * 单 28：life 读条（occupiesPlace / asleepUntil）期间要避让的非餐食节拍。
- * 这些节点读条中不推、不推进 lastBeatKey，等忙完下一拍按届时真实状态合成。
- */
-const DEFER_ON_LIFE_BUSY = new Set<string>(['hotel', 'night', 'activity', 'commute', 'sunrise']);
 
 /** `feedMealToLife()` 只需要宿主这几样东西 —— 抽成自由函数，手搭桩不必再补方法。 */
 export interface MealFeedCtx {
@@ -466,24 +446,23 @@ export function adjustPlanForLife(
    */
   if (input.busyUntilHour !== null && input.busyUntilHour > input.localNow) {
     const busyTarget = ceilToMin(input.busyUntilHour + 5 / 60);
-    if (busyTarget < 24) {
-      for (let i = 0; i < beats.length; i++) {
-        const b = beats[i]!;
-        if (b.kind !== 'hotel' && b.kind !== 'night') continue;
-        if (b.at <= minMutableAt) continue;
-        if (b.at >= busyTarget) continue;
-        const nextSleep = beats.find((x) => x.kind === 'sleep' && x.at > b.at);
-        const limit = nextSleep ? nextSleep.at : 24;
-        if (busyTarget >= limit) {
-          if (!b.deferredByLife) {
-            beats[i] = { ...b, deferredByLife: true };
-            changed = true;
-          }
-          continue;
+    for (let i = 0; i < beats.length; i++) {
+      const b = beats[i]!;
+      if (b.kind !== 'hotel' && b.kind !== 'night') continue;
+      if (b.at <= minMutableAt) continue;
+      if (b.at >= busyTarget) continue;
+      const nextSleep = beats.find((x) => x.kind === 'sleep' && x.at > b.at);
+      const limit = nextSleep ? nextSleep.at : 24;
+      /* 单 28 N3：跨零点（busyTarget >= 24）时不能硬拖到明天，但也要打标供 nowSummary 过滤。 */
+      if (busyTarget >= 24 || busyTarget >= limit) {
+        if (!b.deferredByLife) {
+          beats[i] = { ...b, deferredByLife: true };
+          changed = true;
         }
-        beats[i] = { ...b, at: busyTarget, deferredByLife: true };
-        changed = true;
+        continue;
       }
+      beats[i] = { ...b, at: busyTarget, deferredByLife: true };
+      changed = true;
     }
   }
 
@@ -1369,7 +1348,7 @@ export const planMethods: Record<string, any> = {
     const realNowMsEarly = (this.realNow ? this.realNow() : new Date()).getTime();
     const lifeBusyEarly = lifeBusyUntilFromView(lifeSchEarly, realNowMsEarly) > realNowMsEarly;
     if (lifeBusyEarly) {
-      const deferThis = DEFER_ON_LIFE_BUSY.has(last.kind);
+      const deferThis = shouldDeferBeatOnLifeBusy(last);
       let pendingDeferred = false;
       if (!deferThis && (last.kind === 'sleep' || last.kind === 'beat')) {
         const sameDay = Boolean(prevKey0 && prevKey0.startsWith(`${dateKey}|`));
@@ -1380,7 +1359,7 @@ export const planMethods: Record<string, any> = {
         const pending = prevIdx >= 0
           ? due.slice(prevIdx + 1)
           : (Number.isFinite(prevAt) ? due.filter((b) => b.at > prevAt) : due);
-        pendingDeferred = pending.some((b) => DEFER_ON_LIFE_BUSY.has(b.kind));
+        pendingDeferred = pending.some((b) => shouldDeferBeatOnLifeBusy(b));
       }
       if (deferThis || pendingDeferred) return;
     }
@@ -1469,7 +1448,10 @@ export const planMethods: Record<string, any> = {
         /*
          * 自由格的顺序是死规矩（单 5）：洗浴动作 → 吃饭 → 小憩。
          * 「去泡汤」只能落到温泉（只加清爽），绝不能被 MEAL_LIKE_TEXT 误判成吃饭。
+         * 单 28 复验 R2：读条期间非餐食自由 beat（泡汤/小憩/散步）不结算五维；餐食例外放行。
          */
+        const mealLike = MEAL_LIKE_TEXT.test(b.what ?? '');
+        if (lifeBusyEarly && !mealLike) continue;
         const bathAct = inferHotelActionFromText(b.what ?? '', { mode: 'user-beat' });
         if (bathAct && isMainBathAction(bathAct.what)) {
           const bathKey = `${dateKey}|${city.id}|free-bath|${b.at}`;
@@ -1484,7 +1466,7 @@ export const planMethods: Record<string, any> = {
               this.markBeatSent?.(b);
             }
           }
-        } else if (MEAL_LIKE_TEXT.test(b.what ?? '')) {
+        } else if (mealLike) {
           if (feedMealToLife(this, mealKey, '旅途加餐', {
             vitalsDelta: skipFood ? { social: 1 } : { food: 18 },
           })) this.markBeatSent?.(b);
@@ -1657,6 +1639,8 @@ export const planMethods: Record<string, any> = {
     const usesDeferred = Boolean(
       this.host && typeof this.host.pushDeferred === 'function' && this.host.pushDeferred.length > 0,
     );
+    /* 单 28 复验 R3：只有应避让类型才因读条被 deferredRender 丢弃；餐食（含餐食自由格）照推。 */
+    const deferrableBeat = shouldDeferBeatOnLifeBusy(last);
     const senderKey = `beat-${dateKey}-${last.kind}-${last.at}`;
     if (usesDeferred) this.pendingBeats.set(senderKey, key);
     const clearPending = () => {
@@ -1681,7 +1665,7 @@ export const planMethods: Record<string, any> = {
         }
         const liveSch = this.readLifeSchedule?.() ?? null;
         const liveRealMs = (this.realNow ? this.realNow() : new Date()).getTime();
-        if (lifeBusyUntilFromView(liveSch, liveRealMs) > liveRealMs) {
+        if (deferrableBeat && lifeBusyUntilFromView(liveSch, liveRealMs) > liveRealMs) {
           clearPending();
           return null;
         }

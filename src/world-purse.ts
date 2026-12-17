@@ -24,7 +24,7 @@ import { readNowPlaying, songLine, cityMentioned, type NowPlaying } from './musi
 import { rollTrouble } from './easter.ts';
 import { makeSchedule, scheduleText } from './plan/timetable.ts';
 import { join, dirname, resolve } from 'node:path';
-import { planDay, fmtHour, pickFood, CAR_TIERS, type DayPlan, type BeatKind } from './plan/dayplan.ts';
+import { planDay, fmtHour, pickFood, CAR_TIERS, type DayPlan, type Beat, type BeatKind } from './plan/dayplan.ts';
 import { banterWith, bondWith, partWith, stayWith, travelWith } from './mate-talk.ts';
 import type { Pilgrim } from './geo/pilgrim.ts';
 import { actionsPrompt } from './pet-vocab.ts';
@@ -97,7 +97,7 @@ import {
   slotClock, slotBrief, coverLine, whoOf, namesIn, impressionAsk, festivalCities,
   photoProtocolOf, shouldCropWatermark, gist, homeReasonText, weatherLine,
   partWord, seededRandom, modeIdOf, seatHintOf, roadText, matchSpot, todayPilgrimLines,
-  pilgrimNote, beatText, lifeBusyUntilFromView, lifeNeedsCareFromView, pledgeWaitDays,
+  pilgrimNote, beatText, lifeBusyUntilFromView, lifeNeedsCareFromView, shouldDeferBeatOnLifeBusy, pledgeWaitDays,
   type LifeScheduleView,
 } from './helpers.ts';
 export * from './helpers.ts';
@@ -1977,6 +1977,36 @@ export const purseMethods: Record<string, any> = {
     const realNowMs = (this.realNow ? this.realNow() : new Date()).getTime();
     const busyUntilMsNow = lifeBusyUntilFromView(lifeSchNow, realNowMs);
     const lifeBusy = Boolean(lifeSchNow && busyUntilMsNow > realNowMs && lifeSchNow.activity?.occupiesPlace);
+    /* 单 28 复验 R4：busy 时把读条结束换算成当日当地小数小时（跨日按 23.95 收口）。 */
+    const busyUntilHour = (() => {
+      if (!lifeBusy || !(busyUntilMsNow > realNowMs)) return null;
+      const endWorld = new Date(now.getTime() + (busyUntilMsNow - realNowMs) * this.speedNow());
+      const endMoment = localMoment(endWorld, here.tz);
+      return endMoment.dateKey === moment.dateKey ? endMoment.decimal : 23.95;
+    })();
+    const lastBeatAt = (() => {
+      const k = this.st.lastBeatKey;
+      if (!k || !k.startsWith(`${moment.dateKey}|`)) return -Infinity;
+      const n = Number(k.split('|')[2]);
+      return Number.isFinite(n) ? n : -Infinity;
+    })();
+    /*
+     * 单 28 复验 R4：被读条顺延的节拍集合 —— `adjustPlanForLife` 打的 deferredByLife，
+     * 以及读条前已到点、但排在最后一次成功推进之后的可延后节拍（hotel/night/activity/非餐食 beat 等）。
+     * `todaySoFar` 必须过滤它们，否则会出现「正在喝下午茶 + 路上回酒店」的矛盾。
+     */
+    const deferredByLife = new Set<Beat>();
+    if (lifeBusy && plan) {
+      for (const b of plan.beats) {
+        if (b.deferredByLife) {
+          deferredByLife.add(b);
+          continue;
+        }
+        if (b.at <= moment.decimal && b.at > lastBeatAt && shouldDeferBeatOnLifeBusy(b)) {
+          deferredByLife.add(b);
+        }
+      }
+    }
     /*
      * 「下一个点」要跳过景点里的中段话（`activity` 且没有 `until`）——
      * 那不是「接下来去哪儿」，只是「还在那儿」。混进来会读成
@@ -1988,21 +2018,30 @@ export const purseMethods: Record<string, any> = {
      * 这就是 ro-berry 看到的那个矛盾：嘴上说歇着，行为照旧。
      */
     const restingToday = Boolean(this.st.rest && this.st.rest.dateKey === moment.dateKey);
+    /*
+     * 单 28 复验 R4：busy 时跳过落在读条期内的可延后节拍（及 sleep），
+     * 避免把 21:30 酒店 / 23:00 睡当成「下一个点」；顺延到读条之后仍会由 advanceBeats 补推。
+     */
+    const busySkipsNext = (b: Beat): boolean =>
+      lifeBusy && (
+        b.deferredByLife
+        || b.kind === 'sleep'
+        || (busyUntilHour !== null && b.at <= busyUntilHour && shouldDeferBeatOnLifeBusy(b))
+      );
     const next = plan?.beats.find(
       (b) => b.at > moment.decimal && !(b.kind === 'activity' && b.until === undefined)
-        && !(restingToday && b.kind === 'activity'),
+        && !(restingToday && b.kind === 'activity')
+        && !busySkipsNext(b),
     );
-    const lastBeatAt = (() => {
-      const k = this.st.lastBeatKey;
-      if (!k || !k.startsWith(`${moment.dateKey}|`)) return -Infinity;
-      const n = Number(k.split('|')[2]);
-      return Number.isFinite(n) ? n : -Infinity;
-    })();
     const skippedEvening = lifeBusy
-      ? plan?.beats.findLast(
-          (b) => (b.kind === 'hotel' || b.kind === 'night') && b.at <= moment.decimal && b.at > lastBeatAt,
-        )
+      ? [...deferredByLife]
+          .filter((b) => (b.kind === 'hotel' || b.kind === 'night') && b.at <= moment.decimal && b.at > lastBeatAt)
+          .sort((a, b) => a.at - b.at)
+          .at(-1)
       : undefined;
+    /* 去掉 what 自带尾句号，避免拼出 `。。` / `。，`（N4）。 */
+    const cleanWhat = (what: string): string =>
+      String(what ?? '').replace(/。{2,}/g, '。').replace(/[。；;，,\s]+$/, '');
     /*
      * 正在进行的活动（有 until，且此刻落在区间里）。
      * 只认带 `until` 的那条：中段插话的节点没有 until，拿它当「正在」会算出一个零点。
@@ -2143,12 +2182,12 @@ export const purseMethods: Record<string, any> = {
         }
         return '';
       })(),
-      this.todaySoFar(plan, moment.decimal),
+      this.todaySoFar(plan, moment.decimal, deferredByLife),
       skippedEvening
-        ? `原定 ${fmtHour(skippedEvening.at)} ${skippedEvening.what}，手头的事还没忙完，这一段跟着往后顺延，等忙完再回去。`
+        ? `原定 ${fmtHour(skippedEvening.at)} ${cleanWhat(skippedEvening.what)}，手头的事还没忙完，这一段跟着往后顺延，等忙完再回去。`
         : '',
       next
-        ? `下一个点：${fmtHour(next.at)} ${next.what}。`
+        ? `下一个点：${fmtHour(next.at)} ${cleanWhat(next.what)}。`
         : lifeBusy
           ? '手头的事还没忙完，回酒店和睡觉跟着往后顺延，等忙完再说。'
           : '今天的点都过完了，该睡了。',
@@ -2233,10 +2272,11 @@ export const purseMethods: Record<string, any> = {
    * 所以现在：**去掉时间，去掉分号，只说去过哪儿、路上干了什么**。
    * 顺序天然在（她按先后说），但读起来是一句话，不是一张表。
    */
-  todaySoFar(plan: DayPlan | null, nowDecimal: number): string {
+  todaySoFar(plan: DayPlan | null, nowDecimal: number, deferredBeats?: ReadonlySet<Beat>): string {
     if (!plan) return '';
     const done = plan.beats.filter(
       (b) => b.at <= nowDecimal
+        && !(deferredBeats?.has(b))
         && b.kind !== 'commute' && b.kind !== 'wake' && b.kind !== 'sleep'
         && !(b.kind === 'breakfast' && nowDecimal > 12),
     );

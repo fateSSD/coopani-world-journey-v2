@@ -741,6 +741,34 @@ export function beatText(
   }
 }
 
+/**
+ * 一格自由作息里是不是在说「吃饭」。
+ *
+ * 只认明确入口的词，不认「汤」「茶」这类会误伤的字（泡汤、茶馆听评弹都不是吃饭）。
+ * 用途：`kind === 'beat'` 的格子在 `advanceBeats` 里补一张饱腹条子；读条期间餐食 beat
+ * 仍放行，非餐食自由 beat 与 hotel/night 一样避让（单 28 复验 R2）。
+ */
+export const MEAL_LIKE_TEXT = /吃|饭|餐|面馆|米粉|粉店|火锅|烧烤|小吃|夜宵|早点|馄饨|饺子|包子|盖饭|粥铺|大排档/;
+
+/**
+ * 自由作息格里「小憩一下」的说法（单 5）。
+ *
+ * 不认裸「睡」字 —— `sleep` 是日程节点，精力归 life 主导，journey 不补。
+ */
+export const REST_LIKE_TEXT = /小憩|打个盹|打盹|眯一会儿|歇一会儿|休息一下|午睡|睡会儿/;
+
+/**
+ * 单 28：life 读条（occupiesPlace / asleepUntil）期间要避让的非餐食节拍。
+ * 这些节点读条中不推、不推进 lastBeatKey，等忙完下一拍按届时真实状态合成。
+ */
+const DEFER_ON_LIFE_BUSY = new Set<string>(['hotel', 'night', 'activity', 'commute', 'sunrise']);
+
+/** 这一拍是否应在 life 读条期间避让（非餐食自由 beat 也算可延后）。 */
+export function shouldDeferBeatOnLifeBusy(b: { kind: string; what?: string }): boolean {
+  if (DEFER_ON_LIFE_BUSY.has(b.kind)) return true;
+  return b.kind === 'beat' && !MEAL_LIKE_TEXT.test(b.what ?? '');
+}
+
 /** 模拟鱼生公开广播的睡眠、正在进行的动作与五条需求快照结构。 */
 export interface LifeScheduleView {
   asleepUntilMs: number;
