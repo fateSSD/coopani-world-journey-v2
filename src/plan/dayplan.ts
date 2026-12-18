@@ -1771,8 +1771,9 @@ export function planDay(args: {
     const sunriseActStart = Math.max(sunriseHour + 3.5, morningStart);
     if (!args.skipDaySpots) {
       if (wholeDay) {
-        const sunriseWholeSpan = wholeDayEnd - sunriseActStart;
-        if (sunriseWholeSpan >= MIN_ACT_SPAN) act(sunriseActStart, dayLine, spotA, sunriseWholeSpan);
+        // R3：整日同一景点在午饭处拆成上午/下午两段，任一段不足最短时长则跳过该段。
+        const sunriseWholeAm = sched.lunchHour - 0.5 - sunriseActStart;
+        if (sunriseWholeAm >= MIN_ACT_SPAN) act(sunriseActStart, dayLine, spotA, sunriseWholeAm);
       } else {
         const sunriseAmRoom = sched.lunchHour - 0.5 - sunriseActStart;
         if (sunriseAmRoom >= MIN_ACT_SPAN) {
@@ -1781,20 +1782,34 @@ export function planDay(args: {
       }
     }
     push(sched.lunchHour, 'lunch', `午饭，${foodOf(1)}`);
-    if (!wholeDay && !args.skipDaySpots && canPmSlot) act(afternoonStart, `下午，${spotB}`, spotB, pmSpan);
+    if (!args.skipDaySpots) {
+      if (wholeDay) {
+        const sunriseWholePm = wholeDayEnd - afternoonStart;
+        if (sunriseWholePm >= MIN_ACT_SPAN) act(afternoonStart, dayLine, spotA, sunriseWholePm);
+      } else if (canPmSlot) {
+        act(afternoonStart, `下午，${spotB}`, spotB, pmSpan);
+      }
+    }
   } else {
     push(sched.wakeHour, 'wake', '起床');
     push(sched.breakfastHour, 'breakfast', `早饭，${foodOf(0)}`);
     if (!args.skipDaySpots) {
       if (wholeDay) {
-        const wholeSpan = wholeDayEnd - morningStart;
-        if (wholeSpan >= MIN_ACT_SPAN) act(morningStart, dayLine, spotA, wholeSpan);
+        const wholeAmSpan = sched.lunchHour - 0.5 - morningStart;
+        if (wholeAmSpan >= MIN_ACT_SPAN) act(morningStart, dayLine, spotA, wholeAmSpan);
       } else if (canAmSlot) {
         act(morningStart, dayLine, spotA, amSpan);
       }
     }
     push(sched.lunchHour, 'lunch', `午饭，${foodOf(1)}`);
-    if (!wholeDay && !args.skipDaySpots && canPmSlot) act(afternoonStart, `下午，${spotB}`, spotB, pmSpan);
+    if (!args.skipDaySpots) {
+      if (wholeDay) {
+        const wholePmSpan = wholeDayEnd - afternoonStart;
+        if (wholePmSpan >= MIN_ACT_SPAN) act(afternoonStart, dayLine, spotA, wholePmSpan);
+      } else if (canPmSlot) {
+        act(afternoonStart, `下午，${spotB}`, spotB, pmSpan);
+      }
+    }
   }
   /*
    * 赶上当地的时节就单独说一句。

@@ -20,6 +20,7 @@ const { cityById } = await import('../src/geo/cities.ts');
 
 const LODGING = { tier: 'budget', kind: '快捷酒店', name: '测试客栈', price: 120, feel: '干净利落。' };
 const XIAN = cityById('xian');
+const HUANGSHAN = cityById('huangshan');
 const CUSTOM = { wakeHour: 8.5, breakfastHour: 9, lunchHour: 13, dinnerHour: 19.5, sleepHour: 23.5 };
 
 const byKind = (plan, kind) => plan.beats.filter((b) => b.kind === kind);
@@ -463,6 +464,8 @@ test('复验返修 R1 扫描：wake 4–11 / sleep 20–26 合法配置无 activ
       for (const shape of ['full', 'last']) {
         const plan = buildDayPlan({ city: XIAN, dateKey, shape, lodging: LODGING, schedule: s });
         assertNoMealOverlap(plan, `${JSON.stringify(s)}/${dateKey}/${shape}`);
+        const hsPlan = buildDayPlan({ city: HUANGSHAN, dateKey, shape, lodging: LODGING, schedule: s });
+        assertNoMealOverlap(hsPlan, `${JSON.stringify(s)}/${dateKey}/${shape}/huangshan`);
       }
     }
     for (const startHour of [0.5, 5, 8, 10, 12, 13.5, 14, 16.25, 16.5, 16.75, 17.5, 19, 20.5]) {
@@ -470,4 +473,45 @@ test('复验返修 R1 扫描：wake 4–11 / sleep 20–26 合法配置无 activ
       assertNoMealOverlap(plan, `${JSON.stringify(s)}/arrival@${startHour}`);
     }
   }
+});
+
+test('复验返修 R3：黄山 wholeDay 整日景点在午饭处拆成上午/下午两段，任何合法作息下不覆盖/同刻饭点', () => {
+  const cases = [
+    { label: 'default', schedule: undefined },
+    { label: 'wake=11', schedule: { wakeHour: 11 } },
+    { label: 'lunch15.5-dinner17.5-sleep26', schedule: { lunchHour: 15.5, dinnerHour: 17.5, sleepHour: 26 } },
+    { label: 'wake=4-sleep=20', schedule: { wakeHour: 4, sleepHour: 20 } },
+  ];
+  for (const { label, schedule } of cases) {
+    const plan = buildDayPlan({ city: HUANGSHAN, dateKey: '2026-11-10', shape: 'full', lodging: LODGING, schedule });
+    assertNoMealOverlap(plan, `huangshan/${label}`);
+    const spotActs = byKind(plan, 'activity').filter((a) => a.until !== undefined && a.spot);
+    assert.ok(spotActs.length >= 1, `huangshan/${label}: 缺少带时段景点活动`);
+    assert.equal(new Set(spotActs.map((a) => a.spot)).size, 1, `huangshan/${label}: wholeDay 必须保持同一景点`);
+    for (let i = 1; i < plan.beats.length; i += 1) {
+      assert.ok(plan.beats[i].at > plan.beats[i - 1].at,
+        `huangshan/${label}: beats 应严格递增无重复 at，${plan.beats[i - 1].at}(${plan.beats[i - 1].kind}) → ${plan.beats[i].at}(${plan.beats[i].kind})`);
+    }
+  }
+
+  // 默认作息：整日景点拆为上午（<= lunch-0.5）与下午（>=17 收尾）两段，同景点。
+  const dplan = buildDayPlan({ city: HUANGSHAN, dateKey: '2026-11-10', shape: 'full', lodging: LODGING });
+  const dActs = byKind(dplan, 'activity').filter((a) => a.until !== undefined && a.spot);
+  assert.ok(dActs.length >= 2, `默认 wholeDay 应拆成上午/下午两段，实际 ${dActs.length} 段`);
+  assert.ok(dActs.some((a) => a.at < 12.5 && a.until <= 12.0 + 1e-9), '上午段必须在 lunch@12.5 前 0.5h 收尾');
+  assert.ok(dActs.some((a) => a.at >= 12.5 && a.until >= 17 && a.until <= 17.5 + 1e-9), '下午段应撑到 17 点以后且不超过 17.5');
+  assert.equal(new Set(dActs.map((a) => a.spot)).size, 1, '默认 wholeDay 上午/下午必须是同一景点');
+
+  // wake=11：morningStart=13 与 lunch@13 同刻的上午段必须跳过，只留下午段。
+  const wplan = buildDayPlan({ city: HUANGSHAN, dateKey: '2026-11-10', shape: 'full', lodging: LODGING, schedule: { wakeHour: 11 } });
+  const wActs = byKind(wplan, 'activity').filter((a) => a.until !== undefined && a.spot);
+  assert.equal(byKind(wplan, 'lunch')[0].at, 13);
+  assert.equal(wActs.some((a) => a.at < 13), false, 'wake=11 不得排与 lunch@13 同刻/在前的上午段');
+  assert.ok(wActs.some((a) => a.at >= 13), 'wake=11 仍应保留下午段');
+
+  // lunch15.5 dinner17.5：上午段最晚到 15.0，下午窗不足应跳过，不得覆盖/同刻 dinner。
+  const lplan = buildDayPlan({ city: HUANGSHAN, dateKey: '2026-11-10', shape: 'full', lodging: LODGING, schedule: { lunchHour: 15.5, dinnerHour: 17.5, sleepHour: 26 } });
+  const lActs = byKind(lplan, 'activity').filter((a) => a.until !== undefined && a.spot);
+  assert.ok(lActs.length >= 1);
+  assert.ok(lActs.every((a) => a.until <= 15.0 + 1e-9), 'lunch15.5 配置上午段最晚到 15.0');
 });

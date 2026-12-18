@@ -2360,18 +2360,24 @@ test('景点是一段时间：14:30 进伏羲庙，不是一秒钟就逛完', ()
   }
 });
 
-test('景点是时间段：一整天的地方要撑到下午，不能中午就结束', () => {
+test('景点是时间段：一整天的地方在午饭处拆段，上午不撞饭、下午撑到 17 点后', () => {
   const hs = cityById('huangshan');
   const plan = planDay({
     city: hs, dateKey: '2026-11-02', shape: 'full',
     lodging: rollLodging(() => 0.2), weather: null, dayIndex: 0,
   });
-  const main = plan.beats.find((b) => b.kind === 'activity' && b.until !== undefined);
-  assert.ok(main, '没有带结束时刻的活动');
-  assert.ok((main.until ?? 0) >= 17, `一整天的地方只到 ${main.until} 点`);
-  // 中段不能在午饭之前就跑完了
-  const mid = plan.beats.filter((b) => b.kind === 'activity' && b.until === undefined)[0];
-  assert.ok(mid && mid.at > 12.5, '中段那句压在午饭前，像是上午就散了');
+  // 单 30 R3：wholeDay 整日同一景点必须在午饭处拆成上午/下午两段，不得让 activity 区间跨过午饭。
+  const spots = plan.beats.filter((b) => b.kind === 'activity' && b.until !== undefined);
+  assert.ok(spots.length >= 2, `一整天的地方应拆成上午/下午两段，实际 ${spots.length} 段`);
+  const am = spots.find((b) => b.at < 12.5);
+  const pm = spots.find((b) => b.at >= 12.5);
+  assert.ok(am && pm, '一整天的地方应有午饭前/午饭后两段');
+  assert.ok(am.until <= 12.0 + 1e-9, `上午段必须在午饭前 0.5h 收尾：${am.at}..${am.until}`);
+  assert.ok((pm.until ?? 0) >= 17, `一整天的地方下午段只到 ${pm.until} 点`);
+  assert.equal(new Set(spots.map((b) => b.spot)).size, 1, '上午/下午拆段必须保持同一景点');
+  // 中段不能在午饭之前就跑完了；下午段应另有中段活动
+  const mids = plan.beats.filter((b) => b.kind === 'activity' && b.until === undefined);
+  assert.ok(mids.some((b) => b.at > 12.5), '下午中段那句压在午饭前，像是上午就散了');
 });
 
 // ---- 2026-11-14：动作段只讲用法，不再读宿主目录 ----
