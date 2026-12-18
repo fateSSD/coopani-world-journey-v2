@@ -16,7 +16,7 @@ import type {
   Logger, ToolDef, World, WorldHost, WorldWebUiDecl, TriggerMode, BlobInput, EventEnvelope, WorldLamp,
 } from 'cortico/core/types.ts';
 import { JOURNEY_ID, journeyConfigGroups, type JourneyConfigSection } from './config.ts';
-import { cityByName, cityById, CITIES, terrainOf, type City } from './geo/cities.ts';
+import { cityByName, cityById, CITIES, terrainOf, spotIndoorOf, type City } from './geo/cities.ts';
 import { spotKindLine, spotProfile } from './geo/spot-profile.ts';
 import { distanceKm } from './geo/distance.ts';
 import { modeById, hoursFor, type ModeId, type TravelMode, type SeatGrade } from './geo/modes.ts';
@@ -78,7 +78,10 @@ import {
   shootPhoto, photoPrompt, photoTitle, spotFromBeat, skyOf, nightNegative, shotIsNight,
   sunAltitude, sunPhase, daylitAt, clipPromptByWeight,
   imagePixelSize, sniffImage, type SkyView, type PhotoSubject,
+  CITY_WINDOW_OVERRIDES, cityWindowViewHint, isLodgingSpotName, lightingSlotOf, weatherCodeOf,
 } from './photo.ts';
+import { resolveHighLatitudeLighting } from './geo/sky.ts';
+export { CITY_WINDOW_OVERRIDES };
 import {
   buildPhotoFacts, compileDirectorPrompt, buildCognitionPromptBrief, clothingForTemp,
   sanitizeDirectorText, type PhotoFacts,
@@ -779,6 +782,7 @@ export const photoMethods: Record<string, any> = {
     libraryHint: string;
     outfit?: string;
     style: string;
+    lodgingTier?: 'budget' | 'view' | 'luxury' | 'dingy';
   }): PhotoFacts {
     const month = Number(opts.dateKey.slice(5, 7)) || 1;
     const day = Number(opts.dateKey.slice(8, 10)) || 1;
@@ -802,6 +806,7 @@ export const photoMethods: Record<string, any> = {
       personRefActive: opts.personRefActive,
       libraryHint: opts.libraryHint,
       ...(opts.outfit ? { outfit: opts.outfit } : {}),
+      ...(opts.lodgingTier ? { lodgingTier: opts.lodgingTier } : {}),
       style: opts.style,
       lang: this.cfg.imagePromptLang,
       companion: photoMethods.photoCompanionLabel.call(this, opts.city.id),
@@ -1203,7 +1208,19 @@ export const photoMethods: Record<string, any> = {
       const tempCNow = typeof tempRawNow === 'number' && Number.isFinite(tempRawNow) ? tempRawNow : null;
       const spotCleanNow = onRoad ? '' : spot;
       const indoorNow = Boolean(spotCleanNow) && !onRoad && view !== 'sky' && subject === 'ground'
-        && !spotLook(city.id, spotCleanNow) && spotProfile(spotCleanNow).indoor;
+        && (spotIndoorOf(city.id, spotCleanNow) !== undefined
+          ? spotIndoorOf(city.id, spotCleanNow) === true
+          : (!spotLook(city.id, spotCleanNow) && spotProfile(spotCleanNow).indoor));
+      /** 住宿房间的档位：仅当镜头落在当前住处房间时下传，用于百城酒店窗景覆写。 */
+      const lodgingNow = (this.st.lodging && this.st.lodging.cityId === city.id
+        ? (this.st.lodging.value as Lodging)
+        : null)
+        ?? this.plan?.lodging ?? null;
+      const isLodgingNow = Boolean(spotCleanNow) && !onRoad
+        && (spotCleanNow === this.lodgingRoomLabel()
+          || spotProfile(spotCleanNow).kind === 'lodging'
+          || isLodgingSpotName(spotCleanNow));
+      const lodgingTierNow = isLodgingNow && lodgingNow ? lodgingNow.tier : undefined;
       const clothingHintNow = indoorNow ? '' : clothingForTemp(tempCNow);
       const resolvedOutfit = typeof this.resolvePhotoOutfit === 'function'
         ? this.resolvePhotoOutfit({
@@ -1284,6 +1301,7 @@ export const photoMethods: Record<string, any> = {
         personRefActive,
         libraryHint: libHintNow,
         ...(classicOutfit ? { outfit: classicOutfit } : {}),
+        ...(lodgingTierNow ? { lodgingTier: lodgingTierNow } : {}),
         style: shootStyle,
       });
       const sceneSeed = `${dateKey}:${sceneId}:${spot}:${subject}:${Math.floor(hour)}`;
@@ -1376,6 +1394,7 @@ export const photoMethods: Record<string, any> = {
           cityIdx: city.priceIdx,
           month,
           day,
+          ...(lodgingTierNow ? { lodgingTier: lodgingTierNow } : {}),
         });
         moduleResult = document ? compileModules(document, {
           city: city.name,
@@ -1406,6 +1425,24 @@ export const photoMethods: Record<string, any> = {
           prompt = this.cfg.imageDirector === 'auto'
             ? ((await photoMethods.draftPromptWithCognition.call(this, facts, fallbackPrompt, signal)) ?? fallbackPrompt)
             : fallbackPrompt;
+        }
+      }
+      /*
+       * 高纬度通用光照 + 酒店窗景兜底（2026-12-18 第九批单 31）：
+       * 规则模板（photoPrompt）已注入过；这里保证走 center / 模块 / 自写 prompt
+       * 时也不会漏掉同一组光影与窗景约束。纯室内景点由 facts.lightingSetting 为空兜住。
+       */
+      if (!override?.prompt) {
+        const pureIndoorNow = facts.indoor && !facts.windowViewHint;
+        const lightingNow = resolveHighLatitudeLighting(
+          city.lat ?? 0, month, lightingSlotOf(hour), weatherCodeOf(facts.weatherText || weather?.dayWeather),
+        );
+        const lightingSettingNow = pureIndoorNow ? '' : lightingNow.lightingSetting;
+        const extra: string[] = [];
+        if (lightingSettingNow && !prompt.includes(lightingSettingNow)) extra.push(lightingSettingNow);
+        if (facts.windowViewHint && !prompt.includes(facts.windowViewHint)) extra.push(facts.windowViewHint);
+        if (extra.length) {
+          prompt = prompt.trim() ? `${prompt.trim()} ${extra.join('. ')}` : extra.join('. ');
         }
       }
       if (moduleCapture) {

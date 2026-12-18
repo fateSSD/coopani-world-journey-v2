@@ -416,6 +416,11 @@ const LAND_NEIGHBORS: Record<string, readonly string[]> = {
   GR: ['AL', 'MK', 'BG', 'TR'],
   IS: [],                              // 冰岛孤悬北大西洋，不与任何国家接壤
   RU: ['CN', 'MN', 'KZ', 'FI', 'NO', 'EE', 'LV', 'LT', 'PL', 'BY', 'UA', 'GE', 'AZ'],
+  /* 2026-12-18 第九批单 31：北欧四国陆路相连（厄勒海峡大桥 / 瑞挪 / 瑞芬 / 挪芬边境）。 */
+  DK: ['DE', 'SE'],
+  SE: ['DK', 'NO', 'FI'],
+  NO: ['SE', 'FI', 'RU'],
+  FI: ['SE', 'NO', 'RU'],
   US: ['CA', 'MX'],
   BR: ['AR', 'UY', 'PY', 'BO', 'PE', 'CO', 'VE', 'GY', 'SR'],
   // 第二批：阿根廷挨着巴西/智利/玻利维亚/巴拉圭/乌拉圭；加拿大和墨西哥都只跟美国接壤

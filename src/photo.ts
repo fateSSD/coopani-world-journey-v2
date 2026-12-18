@@ -1,7 +1,101 @@
-import { vistaOf, spotLook, cityById } from './geo/cities.ts';
+import { vistaOf, spotLook, cityById, spotIndoorOf } from './geo/cities.ts';
 import { spotProfile, trimVistaFor } from './geo/spot-profile.ts';
 import { seasonLine, regionOf } from './geo/season.ts';
+import { resolveHighLatitudeLighting, type HighLatitudeSlot } from './geo/sky.ts';
 import { tzOffsetHours } from './clock.ts';
+
+/**
+ * 百城通用住宿窗景覆写表（2026-12-18 第九批单 31）。
+ *
+ * 仅对酒店 `view` / `luxury` 档生效，且只在画面是「住宿房间」时注入；
+ * 普通档（budget / dingy）与非酒店景点一律不注入。键是城市 id，
+ * 值是英文 `windowViewHint`（来自 `10_journey.md` 第二节第 3 项）。
+ * 画面同时被强锁为「室内视角、从客房窗内向外看」，不把窗景写成站在街上的外景。
+ */
+export const CITY_WINDOW_OVERRIDES: Record<string, { readonly view?: string; readonly luxury?: string }> = {
+  copenhagen: {
+    view: 'colorful gabled brick townhouses and quiet canal rooftops framed outside the tall window',
+    luxury: 'panoramic Copenhagen copper church spires and harbor waterfront visible outside floor-to-ceiling glass',
+  },
+  aarhus: {
+    view: 'warm Danish brick quarter roofs and harborfront cranes framed outside the glass window',
+    luxury: 'panoramic Aarhus bay coastline and modern waterfront architecture visible outside floor-to-ceiling glass',
+  },
+  stockholm: {
+    view: 'ochre medieval old-town roofs and sparkling archipelago waterways framed outside the window',
+    luxury: 'panoramic Stockholm island skyline, royal waterfront and moored ferries visible outside floor-to-ceiling glass',
+  },
+  gothenburg: {
+    view: 'classic brick canal streets and leafy west-coast harbor avenues framed outside the window',
+    luxury: 'panoramic Gothenburg harbor ships, canal bridges and historic stone facades visible outside floor-to-ceiling glass',
+  },
+  kiruna: {
+    view: 'snow-dusted subarctic birch forest and distant Lapland mountain ridge framed outside the window',
+    luxury: 'panoramic Arctic tundra horizon and starry northern sky visible outside floor-to-ceiling glass',
+  },
+  oslo: {
+    view: 'Nordic modern waterfront roofs and wooded fjord hills framed outside the glass window',
+    luxury: 'panoramic Oslo Fjord harbor, white marble opera roofline and distant forest ridge visible outside floor-to-ceiling glass',
+  },
+  bergen: {
+    view: 'colorful timber harbor gables and misty green mountain slopes framed outside the glass window',
+    luxury: 'panoramic Bergen fjord harbor, hillside wooden houses and Mount Floyen ridge visible outside floor-to-ceiling glass',
+  },
+  tromso: {
+    view: 'steep snow-capped Arctic fjord peaks and harbor lights framed outside the glass window',
+    luxury: 'panoramic Tromso Arctic fjord sound, sweeping bridge and snowy mountain peaks visible outside floor-to-ceiling glass',
+  },
+  helsinki: {
+    view: 'pastel Art Nouveau stone facades and Baltic harbor rooftops framed outside the window',
+    luxury: 'panoramic Helsinki green cathedral dome and Baltic sea archipelago visible outside floor-to-ceiling glass',
+  },
+  rovaniemi: {
+    view: 'frosty Lapland pine forest and quiet snowy riverbanks framed outside the glass window',
+    luxury: 'panoramic snow-blanketed Arctic spruce woods and twilight northern sky visible outside floor-to-ceiling glass',
+  },
+};
+
+/** 住宿房间类地点名。刻意不单收「酒店」二字 —— 「冰酒店」是景点，不是住处。 */
+const LODGING_ROOM_RE = /房间|客房|套房|大床房|双床房|单人房|标准间|标间|阳台房|景观房|海景房|江景房|湖景房|亲子房|家庭房|青年旅舍|家庭旅馆|老楼里的单间|通铺改的单间|房车营地/;
+const LODGING_EXACT_RE = /^(?:快捷连锁|老式招待所|家庭旅店|县城宾馆|老城民宿|湖景客栈|改造的老宅|五星级酒店|高层城景房|行政套房|温泉度假酒店|车站旁的小旅馆|连锁经济酒店|老牌大酒店|设计酒店|老城景观房|湖景房|海景房|山景房|地下室改的房间)$/;
+
+/** 这个地点名是不是一处住宿房间（而不是普通景点）。 */
+export function isLodgingSpotName(spot: string | undefined): boolean {
+  const s = String(spot ?? '').trim();
+  if (!s) return false;
+  return spotProfile(s).kind === 'lodging' || LODGING_ROOM_RE.test(s) || LODGING_EXACT_RE.test(s);
+}
+
+/**
+ * 酒店窗景覆写查询：只有「住宿房间 + view/luxury 档 + 有该城覆写」才返回英文 hint。
+ * 其他档位、非住宿地点、未收录城市一律返回空串。
+ */
+export function cityWindowViewHint(
+  cityId: string | undefined,
+  tier: string | undefined,
+  spot: string | undefined,
+): string {
+  if (!cityId) return '';
+  if (tier !== 'view' && tier !== 'luxury') return '';
+  if (!isLodgingSpotName(spot)) return '';
+  return CITY_WINDOW_OVERRIDES[cityId]?.[tier] ?? '';
+}
+
+/** 当地小时 → 高纬度光照三档。 */
+export function lightingSlotOf(hour: number): HighLatitudeSlot {
+  const h = ((hour % 24) + 24) % 24;
+  if (h >= 5 && h < 12) return 'morning';
+  if (h >= 12 && h < 18) return 'afternoon';
+  return 'night';
+}
+
+/** 天气文案 → 高纬度光照天气代码（晴 → clear，其余原样）。 */
+export function weatherCodeOf(weather: string | undefined): string {
+  const w = String(weather ?? '').trim();
+  if (!w) return '';
+  if (/晴/.test(w) && !/阴|云|雨|雪|雾|霾|沙|尘/.test(w)) return 'clear';
+  return w;
+}
 
 /**
  * 照片 —— 她路上拍的那一张。
@@ -59,6 +153,8 @@ export interface PhotoScene {
   readonly subject?: PhotoSubject;
   /** 城市价格指数（1 = 一般）。街景按它分「一线老街 / 县城 / 古镇」三档。 */
   readonly cityIdx?: number;
+  /** 住宿档位（budget/view/luxury/dingy）。仅当这张拍的是酒店房间时由调用方传入。 */
+  readonly lodgingTier?: 'budget' | 'view' | 'luxury' | 'dingy';
   /** 当地月份（1-12）。节日与季节按它算。 */
   readonly month?: number;
   /** 当地几号。 */
@@ -2053,14 +2149,26 @@ function minimalPrompt(scene: PhotoScene): string {
     : scene.city;
 
   const subject: PhotoSubject = scene.subject ?? (scene.view === 'sky' ? 'sky' : 'ground');
-  const weather = (scene.weather ?? '').trim();
+  const cityNow = scene.cityId ? cityById(scene.cityId) : null;
+  const metaIndoorMin = spotIndoorOf(scene.cityId, scene.spot);
+  const indoorMin = Boolean(scene.spot) && !scene.onRoad && subject === 'ground'
+    && (metaIndoorMin !== undefined
+      ? metaIndoorMin
+      : (!spotLook(scene.cityId, scene.spot) && spotProfile(scene.spot).indoor));
+  /* 纯室内景点不写室外天气（雨雪词在展厅里不成立）。 */
+  const weather = indoorMin ? '' : (scene.weather ?? '').trim();
   const msun = sceneSun(scene);
   const part = minimalLightPart(scene.hour, msun);
   const brightDaylight = !msun.whiteNight && (msun.phase === 'noon' || msun.phase === 'day' || msun.phase === 'slant');
   const dayGuard = brightDaylight && subject === 'food'
     ? '窗外白天明亮、路灯未亮，屋里不开暖灯'
     : '';
-  const light = [weather, part, dayGuard].filter(Boolean).join('，');
+  const windowHintMin = cityWindowViewHint(scene.cityId, scene.lodgingTier, scene.spot);
+  const hlightMin = resolveHighLatitudeLighting(
+    cityNow?.lat ?? 0, scene.month ?? 1, lightingSlotOf(scene.hour), weatherCodeOf(scene.weather),
+  );
+  const hlightSettingMin = indoorMin && !windowHintMin ? '' : hlightMin.lightingSetting;
+  const light = [weather, part, dayGuard, hlightSettingMin].filter(Boolean).join('，');
 
   const describe = cleanPhotoText(scene.describe, 4, 120).replace(/。+$/, '');
   const focus = cleanPhotoText(scene.focus, 2, 40).replace(/。+$/, '');
@@ -2111,7 +2219,11 @@ function minimalPrompt(scene: PhotoScene): string {
       : `${onRoadViewPhrase(veh)}，${onRoadRoutePhrase(scene.city, scene.destCity)}，${light}。`;
   } else {
     const own = spotLook(scene.cityId, scene.spot);
-    core = own ? `${place}，${own}，${light}。` : `${place}，${light}。`;
+    if (windowHintMin) {
+      core = `${place}，室内视角，从客房窗内向外看，${windowHintMin}，${light}。`;
+    } else {
+      core = own ? `${place}，${own}，${light}。` : `${place}，${light}。`;
+    }
   }
 
   const balloonAerial = subject === 'ground' && /热气球/.test(doing) && !/俯拍|吊篮/.test(describe)
@@ -2283,6 +2395,7 @@ export function photoPrompt(scene: PhotoScene): string {
    * 实测（2026-11-14）：敦煌博物馆只剩「室内，展柜和展墙」+ 周边街景时，
    * 出图仍是一条村街 —— 矛盾的两半里，写得多的那半赢。
    */
+  const metaIndoor = spotIndoorOf(scene.cityId, scene.spot);
   const spotIndoor = Boolean(scene.spot)
     && !scene.onRoad && !sky
     /* 只认 `ground`：拍街景、拍特写、拍吃的时候，室内与否跟她站在哪儿无关。 */
@@ -2291,9 +2404,22 @@ export function photoPrompt(scene: PhotoScene): string {
      * **有专属锚点时以锚点为准。** 西安碑林博物馆名字里带「博物馆」，
      * 但它的锚点写的是「砖砌院墙里一排排石碑立在方座上」—— 那是露天的碑林，
      * 判成室内会把季节句和天空句一起退掉。**锚点是有人看过真地方写的，比名字规则可信。**
+     *
+     * 新入库城市有确切 `indoorOutdoor` 元数据（SPOT_META.indoor），以元数据为准：
+     * 冰酒店、Arktikum 这类名字里不带「博物馆/房间」的纯室内点也能判对。
      */
-    && !spotLook(scene.cityId, scene.spot)
-    && spotProfile(scene.spot).indoor;
+    && (metaIndoor !== undefined
+      ? metaIndoor
+      : (!spotLook(scene.cityId, scene.spot) && spotProfile(scene.spot).indoor));
+
+  /** 酒店 view/luxury 档窗景覆写（仅住宿房间生效；非酒店/其他档为空串）。 */
+  const windowViewHint = cityWindowViewHint(scene.cityId, scene.lodgingTier, scene.spot);
+  /** 高纬度通用光照（白夜暮光 / 极地蓝调 / 极光）。纯室内点屏蔽全部天空句。 */
+  const hlight = resolveHighLatitudeLighting(
+    latNow, scene.month ?? 1, lightingSlotOf(scene.hour), weatherCodeOf(scene.weather),
+  );
+  const pureIndoorSky = spotIndoor && !windowViewHint;
+  const hlightSetting = pureIndoorSky ? '' : hlight.lightingSetting;
 
   /**
    * 这个点是不是在城区（只看地点本身，不看题材）—— 2026-11-15。
@@ -2551,6 +2677,9 @@ export function photoPrompt(scene: PhotoScene): string {
        * 而且「清净寺」这种名字靠规则分不出宗教类型。这条先止血。
        */
       /* 景点自己的锚点：直接描述这个景点，不加「周边一带」那层退让。 */
+      : windowViewHint
+        /* 酒店 view/luxury 档：强锁室内视角，只把窗外那片景写进画面。 */
+        ? `${named}，室内视角，从客房窗内向外看，${windowViewHint}`
       : spotOwn
         ? `${named}，${spotOwn}`
       /*
@@ -2586,7 +2715,7 @@ export function photoPrompt(scene: PhotoScene): string {
              * 与「平顶房、巷子」之间选了后者，因为后者更长、更像一张旅行照片该有的景。
              * 句子之间不是平等的：**互相矛盾的描述里，写得多的那半边赢。**
              */
-            const v = p.indoor ? '' : trimVistaFor(vista, p);
+            const v = (p.indoor || metaIndoor === true) ? '' : trimVistaFor(vista, p);
             const form = describeNow ? '' : p.form;
             const head = form ? `${named}，${form}` : named;
             /* 冒号不是句号：`周边一带是${v}` 会和锚点自己的「XX是…」撞出两个「是」。 */
@@ -2613,6 +2742,13 @@ export function photoPrompt(scene: PhotoScene): string {
   const light = sky
     /* 抬头那张的画面里没有地面照明可讲，天黑没黑由 `skyOf` 说。 */
     ? ''
+    /* 酒店窗景：屋里暖灯，窗外是天光或夜色 —— 不套展厅射灯，也不写外景地面光。 */
+    : windowViewHint
+      ? (sun.whiteNight
+        ? '屋里亮着暖灯，窗外的天光还没退'
+        : sun.daylit
+          ? '室内暖光柔和，窗外自然光透进来'
+          : '屋里亮着暖灯，窗玻璃外是夜色')
     /* 展厅有自己的一句（2026-11-15）—— 室内点走到户外灯句上，等于让博物馆配路灯。 */
     : spotIndoor
       ? hallLight(sun)
@@ -2730,6 +2866,8 @@ export function photoPrompt(scene: PhotoScene): string {
     `${where}。`,
     skyTold ? `${skyTold}。` : '',
     lightFinal ? `${lightFinal}。` : '',
+    /* 高纬度通用光照短语：白夜暮光 / 极地蓝调 / 晴夜极光（纯室内景点不注入）。 */
+    hlightSetting ? `${hlightSetting}。` : '',
     /*
      * 夜不是把白天的图调暗，夜是「看不见」。
      *

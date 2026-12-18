@@ -9,15 +9,19 @@
  * - 若内核未写完整词且无后台 cognition，再退回 `photoPrompt()` 规则模板兜底。
  */
 import type { City } from './geo/cities.ts';
-import { spotLook, vistaOf } from './geo/cities.ts';
+import { spotLook, vistaOf, spotIndoorOf } from './geo/cities.ts';
 import type { Forecast } from './geo/amap.ts';
 import { spotProfile } from './geo/spot-profile.ts';
+import { resolveHighLatitudeLighting } from './geo/sky.ts';
 import { fmtHour } from './plan/dayplan.ts';
 import {
+  CITY_WINDOW_OVERRIDES,
+  cityWindowViewHint,
   cleanDoing,
   clipPromptByWeight,
   daylitAt,
   isBareSpotDoing,
+  lightingSlotOf,
   minimalLightPart,
   onRoadRoutePhrase,
   onRoadScenePhrase,
@@ -25,9 +29,12 @@ import {
   sceneSun,
   shotIsNight,
   skyOf,
+  weatherCodeOf,
   type PhotoSubject,
   type SceneSun,
 } from './photo.ts';
+
+export { CITY_WINDOW_OVERRIDES };
 
 export interface PhotoFactsInput {
   readonly city: City;
@@ -53,6 +60,8 @@ export interface PhotoFactsInput {
   readonly style?: string;
   readonly lang?: 'en' | 'zh';
   readonly companion?: string;
+  /** 住宿档位（budget/view/luxury/dingy）；仅酒店房间场景由调用方传入。 */
+  readonly lodgingTier?: 'budget' | 'view' | 'luxury' | 'dingy';
 }
 
 export interface PhotoFacts {
@@ -84,6 +93,12 @@ export interface PhotoFacts {
   readonly companion: string;
   readonly visualCue: string;
   readonly skySummary: string;
+  /** 酒店 view/luxury 档窗景覆写（英文 windowViewHint）；其他情况为空串。 */
+  readonly windowViewHint: string;
+  /** 高纬度通用光照标签（white_night_twilight / polar_blue_hour / aurora_eligible）。 */
+  readonly highLatitudeLabels: readonly string[];
+  /** 高纬度通用光照英文短语（纯室内景点已屏蔽）。 */
+  readonly lightingSetting: string;
   readonly style: string;
   readonly lang: 'en' | 'zh';
   /** 给事件正文 / `journey_now` 看的紧凑一行硬事实（不带示范句，防复读）。 */
@@ -142,12 +157,15 @@ export function buildPhotoFacts(input: PhotoFactsInput): PhotoFacts {
   });
 
   const spotOwn = sky || onRoad ? '' : spotLook(input.city.id, spot);
+  const metaIndoor = spotIndoorOf(input.city.id, spot);
   const indoor = Boolean(spot)
     && !onRoad
     && !sky
     && subject === 'ground'
-    && !spotOwn
-    && spotProfile(spot).indoor;
+    && (metaIndoor !== undefined
+      ? metaIndoor
+      : (!spotOwn && spotProfile(spot).indoor));
+  const windowViewHint = cityWindowViewHint(input.city.id, input.lodgingTier, spot);
 
   const spotSetting = spot ? spotProfile(spot).setting : '';
   const spotUrban = spot
@@ -180,7 +198,13 @@ export function buildPhotoFacts(input: PhotoFactsInput): PhotoFacts {
   const w = input.weather ?? null;
   const tempRaw = w ? (sun.daylit ? w.dayTemp : w.nightTemp) : null;
   const tempC = typeof tempRaw === 'number' && Number.isFinite(tempRaw) ? tempRaw : null;
-  const weatherText = (w ? phaseWeather(w, sun.daylit) : String(input.weatherText ?? '')).trim();
+  const weatherTextRaw = (w ? phaseWeather(w, sun.daylit) : String(input.weatherText ?? '')).trim();
+  /* 纯室内景点不把室外雨雪天气带进事实包 / 导演简报（窗景档除外）。 */
+  const weatherText = (indoor && !windowViewHint) ? '' : weatherTextRaw;
+  const hlight = resolveHighLatitudeLighting(
+    input.city.lat ?? 0, input.month, lightingSlotOf(h), weatherCodeOf(weatherTextRaw),
+  );
+  const lightingSetting = (indoor && !windowViewHint) ? '' : hlight.lightingSetting;
   const clothingHint = indoor ? '' : clothingForTemp(tempC);
   const feel = onRoad ? '' : String(input.feel ?? '').trim();
 
@@ -283,6 +307,9 @@ export function buildPhotoFacts(input: PhotoFactsInput): PhotoFacts {
     companion,
     visualCue,
     skySummary,
+    windowViewHint,
+    highLatitudeLabels: hlight.labels,
+    lightingSetting,
     style,
     lang,
     summaryLine,
@@ -302,6 +329,12 @@ export function buildCognitionPromptBrief(facts: PhotoFacts, fallbackHint = ''):
     `- 时刻与自然光：${facts.dateLabel}，太阳高度 ${Math.round(facts.sun.alt)}°，实况为「${facts.daylightGuard}」`,
   ];
   if (facts.skySummary) lines.push(`- 头顶实况天空：${facts.skySummary}`);
+  if (facts.windowViewHint) {
+    lines.push(`- 酒店窗景（强锁室内视角，从客房窗内向外看）：${facts.windowViewHint}`);
+  }
+  if (facts.lightingSetting) {
+    lines.push(`- 高纬度光照（必须保留以下光影设定）：${facts.lightingSetting}`);
+  }
   if (facts.weatherText || facts.tempC !== null) {
     lines.push(`- 实时天气与温度：${[facts.weatherText, facts.tempC !== null ? `${Math.round(facts.tempC)}℃` : ''].filter(Boolean).join('，')}`);
   }

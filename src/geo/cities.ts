@@ -90,7 +90,7 @@ export interface City {
   readonly name: string;
   /** 省 / 州 / 大区。国外就是国家名。 */
   readonly region: string;
-  readonly country: 'CN' | 'JP' | 'KR' | 'TH' | 'SG' | 'VN' | 'MY' | 'FR' | 'GB' | 'IT' | 'RU' | 'US' | 'AU' | 'NZ' | 'AE' | 'TR' | 'BR' | 'AR' | 'CA' | 'MX' | 'PL' | 'AT' | 'BE' | 'CH' | 'CZ' | 'DE' | 'HU' | 'IE' | 'NL' | 'ES' | 'PT' | 'GR' | 'IS' | 'SK' | 'HR' | 'SI' | 'RS' | 'BA' | 'ME' | 'BG' | 'RO';
+  readonly country: 'CN' | 'JP' | 'KR' | 'TH' | 'SG' | 'VN' | 'MY' | 'FR' | 'GB' | 'IT' | 'RU' | 'US' | 'AU' | 'NZ' | 'AE' | 'TR' | 'BR' | 'AR' | 'CA' | 'MX' | 'PL' | 'AT' | 'BE' | 'CH' | 'CZ' | 'DE' | 'HU' | 'IE' | 'NL' | 'ES' | 'PT' | 'GR' | 'IS' | 'SK' | 'HR' | 'SI' | 'RS' | 'BA' | 'ME' | 'BG' | 'RO' | 'DK' | 'SE' | 'NO' | 'FI';
   readonly lat: number;
   readonly lon: number;
   /** IANA 时区。当地时间一律按它算，不靠 UTC 偏移硬编码 —— 夏令时会错。 */
@@ -436,6 +436,23 @@ const SPOTS: Record<string, readonly string[]> = {
   matera: ['萨西石窟民居区（Sassi di Matera，巴里萨诺与卡韦奥索两区）', '马泰拉主教座堂', '圣玛丽亚·德·伊德里斯岩石教堂', '帕隆巴罗伦戈地下蓄水池', '特拉蒙塔诺城堡（Castello Tramontano）', '穆尔贾高原观景台（看石窟全景）'],
   thessaloniki: ['塞萨洛尼基白塔（White Tower）', '亚里士多德广场', '海滨大道与雨伞雕塑', '加莱里乌斯凯旋门与圆形大厅', '上城（Ano Poli）城墙', '拜占庭文化博物馆', '莫迪亚诺市场'],
   santorini: ['伊亚小镇（Oia，蓝顶教堂与日落）', '费拉小镇（Fira）悬崖步道', '伊莫洛维里（Imerovigli）', '红沙滩与黑沙滩', '阿克罗蒂里史前遗址', '火山口帆船出海'],
+  // ---- 2026-12-18 第九批单 31：北欧四国 10 城 ----
+  /*
+   * 数据来源：C:\Users\Administrator\Desktop\10_journey.md 第三节 v2.2 JSON。
+   * 源数据中 6 座非首都城的 baseBudgetStdRef 与部分文创单品标为 unverified_exact；
+   * 本仓只录 City Schema 字段与校准后 PRICE_IDX（Mr.Q 决策 3=A，按同库欧洲量纲
+   * 从源 2.05–2.65 等比校准至 3.8–5.0），不虚构现实票价或酒店挂牌价。
+   */
+  copenhagen: ['新港运河', '蒂沃利公园', '罗森堡宫与国王花园', '新嘉士伯雕塑馆', '克里斯蒂安港与救主堂螺旋塔', '黑钻石皇家图书馆与海滨步道'],
+  aarhus: ['ARoS 奥胡斯艺术博物馆（彩虹全景步道）', '奥胡斯老城露天博物馆（Den Gamle By）', '莫斯戈博物馆（Moesgaard）', '奥胡斯拉丁区（Latinerkvarteret）', '马瑟里斯堡海滨森林鹿园', '奥胡斯河畔步道'],
+  stockholm: ['斯德哥尔摩老城（大广场）', '瓦萨沉船博物馆', '斯德哥尔摩市政厅与梅拉伦湖岸', '诺贝尔奖博物馆', '斯德哥尔摩地铁洞穴艺术站', '南岛蒙特留斯观景步道'],
+  gothenburg: ['哈加老街（Haga）', '鱼教堂海鲜市集（Feskekôrka）', '哥德堡南部无车群岛（Styrsö）', '哥德堡艺术博物馆', '里瑟本游乐园（Liseberg）', '哥德堡运河与港湾'],
+  kiruna: ['尤卡斯耶尔维冰酒店艺术廊（ICEHOTEL）', '阿比斯库国家公园与极光山谷', '基律纳红木教堂', 'LKAB 地下铁矿文化展馆', '托尔讷河冰封河畔步道', '萨米传统帐篷营地'],
+  oslo: ['奥斯陆歌剧院（大理石斜屋顶）', '蒙克美术馆（MUNCH）', '维格兰雕塑公园', '弗拉姆极地船博物馆', '阿克尔码头与峡湾漂浮桑拿区', '阿克什胡斯城堡'],
+  bergen: ['布吕根世界遗产彩色木屋群', '弗洛伊恩山观景台（登山缆车）', '卑尔根鱼市（Fisketorget）', 'KODE 卑尔根艺术博物馆群', '特罗豪根（格里格故居与湖畔小屋）', '格里格音乐厅'],
+  tromso: ['北极大教堂（Ishavskatedralen）', '弗耶尔海森山顶缆车观景台', '特罗姆瑟极地博物馆', '埃尔斯峡湾（Ersfjordbotn）', '普雷斯特瓦内湖畔步道', '特罗姆瑟海港与海达路德码头'],
+  helsinki: ['赫尔辛基大教堂与议会广场', '芬兰堡海上要塞', '颂歌中央图书馆（Oodi）', '岩石教堂（圣殿广场教堂）', '阿黛浓 / 奇亚斯玛艺术博物馆', 'Löyly 滨海木构桑拿露台'],
+  rovaniemi: ['圣诞老人村与北极圈跨越线', '北极圈科学中心与博物馆（Arktikum）', '科伦迪文化之家（Korundi）', '奥纳斯瓦拉森林雪山步道', '皮尔凯森林科学中心（Pilke）', '圣诞老人村北极圈邮局'],
 };
 
 /**
@@ -490,6 +507,9 @@ const PRICE_IDX: Record<string, number> = {
   belgrade: 1.7, novisad: 1.5, sarajevo: 1.5, kotor: 2.2, sofia: 1.5, bucharest: 1.7,
   siena: 3.5, pisa: 3.2, palermo: 2.8, catania: 2.6, syracuse: 2.7, bari: 2.7,
   matera: 2.9, thessaloniki: 2.3, santorini: 4.4,
+  /* 2026-12-18 第九批单 31：北欧 10 城按同库欧洲量纲校准至 3.8–5.0（Mr.Q 决策 3=A）。 */
+  copenhagen: 4.8, aarhus: 4.0, stockholm: 4.2, gothenburg: 3.8, kiruna: 4.3,
+  oslo: 4.7, bergen: 4.3, tromso: 5.0, helsinki: 4.1, rovaniemi: 4.4,
 };
 
 const priceIdxOf = (id: string): number => PRICE_IDX[id] ?? 1;
@@ -727,6 +747,17 @@ const NIGHTS: Record<string, NightSpot> = {
   matera: '日落后整片山谷的石灰岩洞穴老屋同时亮起暖黄灯光，宛如悬在峡谷上的立体星海',
   thessaloniki: '拉达迪卡老港区（Ladadika）石板街满是现场布祖基琴弹唱的小酒馆，海滨大道吹风散步极惬意',
   santorini: '伊亚与费拉悬崖上的白色洞穴屋在暮色后逐一点亮，俯瞰漆黑爱琴海面上的邮轮灯火',
+  // ---- 2026-12-18 第九批单 31：北欧四国 10 城 ----
+  copenhagen: '新港与克里斯蒂安港运河夜漫步；蒂沃利公园夜灯游园；肉类加工区（Kødbyen）独立餐饮夜巷',
+  aarhus: '奥胡斯河畔露天咖啡与灯光步道；拉丁区鹅卵石小巷漫步',
+  stockholm: '老城鹅卵石街灯夜行；南岛（Södermalm）复古咖啡与黑胶酒吧；蒙特留斯山崖步道俯瞰夜景',
+  gothenburg: '哈加木屋老街灯光漫步；运河与港湾电车夜景',
+  kiruna: { text: '冰酒店冰雕艺术廊夜游；荒野雪原守候北极光', months: [9, 10, 11, 12, 1, 2, 3] },
+  oslo: '阿克尔码头峡湾夜景与桑拿热气；格吕纳洛卡独立精酿与咖啡街区；卡尔约翰大街夜行',
+  bergen: '布吕根彩色木屋码头雨夜倒影；弗洛伊恩山顶俯瞰港湾万家灯火',
+  tromso: { text: '弗耶尔海森山顶守候北极光；普雷斯特瓦内湖畔雪夜观星；世界最北精酿酒馆小坐', months: [9, 10, 11, 12, 1, 2, 3] },
+  helsinki: '设计区与卡利奥独立小酒馆；波罗的海港湾与渡轮甲板夜景；颂歌图书馆夜间阅读',
+  rovaniemi: { text: '圣诞老人村雪夜灯火漫步；奥纳斯瓦拉山坡观星守极光', months: [9, 10, 11, 12, 1, 2, 3] },
 };
 
 /** 当地在某个月才有的事。表里没有 = 这地方没什么季节性的东西，不排。 */
@@ -1019,6 +1050,17 @@ const FOODS: Record<string, readonly string[]> = {
   matera: ['马泰拉硬质小麦大面包（Pane di Matera）', '甜红椒脆片（Peperoni Cruschi）', '炖羊肉', '普利亚与巴西利卡塔红酒'],
   thessaloniki: ['奶油酥皮派（Bougatsa）', '希腊烤肉卷', '爱琴海烤海鲜', '蜂蜜油炸球（Loukoumades）', '希腊冰咖啡（Frappé）'],
   santorini: ['圣托里尼烤番茄丸子（Tomatokeftedes）', '蚕豆泥（Fava）', '炭烤章鱼', '火山土白葡萄酒（Assyrtiko）'],
+  // ---- 2026-12-18 第九批单 31：北欧四国 10 城 ----
+  copenhagen: ['丹麦开放式三明治（Smørrebrød）', '丹麦酥与肉桂蜗牛卷', '街头热狗（Pølsevogn）', '烤脆皮猪肉（Flæskesteg）', '丹麦甘草糖'],
+  aarhus: ['拉丁区手工酸种面包', '丹麦海湾青口贝', '黑麦开放三明治', '本地精酿与肉桂卷'],
+  stockholm: ['瑞典肉丸配越橘酱（Köttbullar）', '肉桂卷（Kanelbulle）', '冷腌三文鱼（Gravlax）', '鲜虾开放三明治', '藏红花面包（Lussekatter）'],
+  gothenburg: ['哈加巨型肉桂卷（Hagabullen）', '西海岸鲜虾三明治', '海鲜浓汤（Fisksoppa）', '盐水煮螯虾与牡蛎'],
+  kiruna: ['烟熏驯鹿肉配越橘（Suovas）', '北极红点鲑（Arctic Char）', '云莓果酱配暖松饼', '热越橘果汁'],
+  oslo: ['挪威熏三文鱼', '棕色羊奶酪（Brunost）配华夫饼', '挪威鱼汤（Fiskesuppe）', '北极冷水虾', '肉桂结'],
+  bergen: ['卑尔根奶油鱼汤（Bergensk Fiskesuppe）', '露天鱼市现烤三文鱼与帝王蟹腿', '肉桂卷（Skillingsbolle）', '棕色羊奶酪'],
+  tromso: ['北极鳕鱼（Skrei）', '烤驯鹿肉配根茎蔬菜', '帝王蟹腿', '热巧克力与肉桂卷'],
+  helsinki: ['奶油三文鱼汤（Lohikeitto）', '卡累利阿米派（Karjalanpiirakka）', '芬兰肉桂卷（Korvapuusti）', '驯鹿肉炖土豆泥', '蓝莓派'],
+  rovaniemi: ['拉普兰传统炖驯鹿肉（Poronkäristys）', '炭烤三文鱼（Loimulohi）', '拉普兰芝士配云莓酱（Leipäjuusto）', '热姜饼与莓果茶'],
 };
 
 const LORE: Record<string, string> = {
@@ -1278,6 +1320,17 @@ const LORE: Record<string, string> = {
   matera: '世界上最古老的持续有人居住的城镇之一，顺着石灰岩峡谷开凿的萨西洞穴民居曾获评欧洲文化之都',
   thessaloniki: '希腊第二大城与巴尔干南翼核心港城，融合古马其顿、罗马、拜占庭与奥斯曼千年遗迹，被联合国评为美食之都',
   santorini: '爱琴海基克拉泽斯群岛最负盛名的火山岛，三千六百年前的剧烈喷发塑造出标志性的新月形悬崖与蓝白村落',
+  // ---- 2026-12-18 第九批单 31：北欧四国 10 城 ----
+  copenhagen: '安徒生笔下的童话海港与世界自行车之都，彩色山形墙老屋沿运河排开，以温暖松弛的 Hygge 生活哲学与极简北欧设计闻名。',
+  aarhus: '丹麦第二大城，被誉为「微笑之城」；既有 ARoS 美术馆屋顶标志性的 360 度彩虹玻璃环形步道，也完整保存着百年木筋屋露天老城与海湾林间鹿园。',
+  stockholm: '建于十四座岛屿之上的波罗的海明珠，以中世纪赭黄老城、17世纪瓦萨沉船、诺贝尔颁奖大厅与深入岩层的百站地铁艺术廊闻名。',
+  gothenburg: '瑞典西海岸最重要的海港与工业设计之城，蓝色复古有轨电车穿行于运河之间，以比脸还大的哈加肉桂卷和免汽车的南部群岛闻名。',
+  kiruna: '位于北极圈以北 145 公里的瑞典最北端矿业与极光小镇，乘极地夜火车即可直达；以世界首座冰酒店（ICEHOTEL）和毗邻的阿比斯库无云极光带闻名。',
+  oslo: '背倚森林山丘、面朝奥斯陆峡湾的挪威首都，既有可直接走上白色大理石斜屋顶的歌剧院与蒙克美术馆，也有承载极地探险精神的弗拉姆号木船。',
+  bergen: '七山环抱的挪威「峡湾门户」与著名雨城，乘奥斯陆-卑尔根高山铁路即可抵达；码头边成排倾斜的布吕根中世纪彩色木屋已被列入世界文化遗产。',
+  tromso: '北纬 69.65 度的「北极之门」，无铁路直达、靠航班与海达路德峡湾邮轮联通外界；受北大西洋暖流庇护，是全球最舒适也最著名的北极光观测首都。',
+  helsinki: '素有「波罗的海女儿」之称的芬兰首都，将新古典主义白色大教堂、挖凿于整块花岗岩中的岩石教堂与温暖克制的北欧极简设计融为一体。',
+  rovaniemi: '坐落于北极圈上的芬兰拉普兰首府，乘赫尔辛基「圣诞老人特快」双层夜火车即可直达；以跨过北极圈白线的圣诞老人村、极地玻璃穹顶与拉普兰森林木屋闻名。',
 };
 
 /**
@@ -1869,6 +1922,20 @@ const FESTIVALS: Record<string, readonly Festival[]> = {
   matera: [{ name: '布鲁纳圣母节（Festa della Bruna）', months: [7], what: '7月2日盛大纸糊花车巡游，最后由市民按传统拆抢花车祈福' }],
   thessaloniki: [{ name: '塞萨洛尼基国际电影节', months: [11], what: '巴尔干半岛历史最悠久、最具影响力的国际影展' }],
   santorini: [{ name: '伊菲斯托斯火山节（Ifestia）', months: [8, 9], what: '在火山口海面以盛大烟火重现古代火山喷发奇观' }],
+  // ---- 2026-12-18 第九批单 31：北欧四国 10 城 ----
+  copenhagen: [{ name: '哥本哈根圣诞木屋市集', months: [11, 12], what: '11 月中旬至 12 月下旬，蒂沃利与新港点亮冬日木屋市集' }],
+  aarhus: [{ name: '奥胡斯艺术节（Aarhus Festuge）', months: [8, 9], what: '8 月底至 9 月初连续十天全城街头艺术、音乐与光影展演' }],
+  stockholm: [
+    { name: '圣露西亚烛光节（Lucia）', months: [12], what: '每年 12 月 13 日，白袍烛光合唱点亮漫长冬夜' },
+    { name: '瑞典仲夏节（Midsommar）', months: [6], what: '6 月 19–25 日间的周五/周六，全年白昼最长的盛夏庆典' },
+  ],
+  gothenburg: [{ name: '哥德堡文化节（Kulturkalaset）', months: [8], what: '8 月底全城运河广场免费音乐、街头表演与美食市集' }],
+  kiruna: [{ name: '基律纳冰雪节（Snöfestivalen）', months: [1], what: '每年 1 月下旬，国际雪雕赛、驯鹿雪橇与极夜冬日市集' }],
+  oslo: [{ name: '挪威宪法日（Syttende Mai）', months: [5], what: '每年 5 月 17 日，全城身着传统民族服饰 Bunad 欢庆游行' }],
+  bergen: [{ name: '卑尔根国际艺术节（Festspillene）', months: [5, 6], what: '每年 5 月下旬至 6 月初，北欧规模最大的古典音乐与表演艺术盛会' }],
+  tromso: [{ name: '特罗姆瑟北极光音乐节（Nordlysfestivalen）', months: [1, 2], what: '每年 1 月底至 2 月初，极夜苏醒之际的全城古典、爵士与萨米音乐盛会' }],
+  helsinki: [{ name: '芬兰五一狂欢节（Vappu）', months: [4, 5], what: '4 月 30 日傍晚雕像戴帽仪式至 5 月 1 日全城公园野餐' }],
+  rovaniemi: [{ name: '拉普兰圣诞季开幕与极地冬节', months: [11, 12], what: '11 月下旬圣诞季开幕至年末，整座森林雪村沉浸在童话灯火中' }],
 };
 
 /**
@@ -2096,6 +2163,17 @@ const SHOWS: Record<string, readonly Show[]> = {
   syracuse: [{ name: '锡拉库萨古希腊剧场戏剧节：每年5—7月在两千五百年古剧场露天上演古希腊悲剧', months: [5, 6, 7] }],
   bari: ['佩特鲁泽利剧院（Teatro Petruzzelli）：意大利第四大歌剧院，红色天鹅绒大厅常年上演歌剧与芭蕾'],
   thessaloniki: ['塞萨洛尼基音乐厅（Megaron）：海滨现代音乐殿堂，交响乐与戏剧常年排演'],
+  // ---- 2026-12-18 第九批单 31：北欧四国 10 城 ----
+  copenhagen: ['丹麦皇家剧院歌剧与芭蕾', '蒂沃利公园露天音乐会', '新港运河爵士小酒馆演出'],
+  aarhus: ['奥胡斯音乐厅交响乐', 'ARoS 艺术馆当代特展'],
+  stockholm: ['斯德哥尔摩音乐厅交响乐', '瑞典皇家歌剧院演出'],
+  gothenburg: ['哥德堡歌剧院演出', '里瑟本游乐园夏季音乐会'],
+  kiruna: ['阿比斯库极光观测夜行', '萨米传统帐篷篝火故事会'],
+  oslo: ['奥斯陆歌剧院演出', '阿克尔码头峡湾漂浮桑拿体验'],
+  bergen: ['格里格音乐厅交响乐', '特罗豪根格里格故居室内乐'],
+  tromso: ['北极大教堂午夜音乐会', '峡湾追极光夜行'],
+  helsinki: ['芬兰国家歌剧院演出', 'Löyly 滨海设计木屋桑拿体验'],
+  rovaniemi: ['圣诞老人村北极圈邮局寄信', '拉普兰森林雪夜极光漫步'],
 };
 
 
@@ -2356,6 +2434,17 @@ const CITY_TERRAIN: Record<string, { readonly sea: boolean; readonly mountain: b
   matera: { sea: false, mountain: true, lake: false },
   thessaloniki: { sea: true, mountain: false, lake: false },
   santorini: { sea: true, mountain: true, lake: false },
+  // ---- 2026-12-18 第九批单 31：北欧四国 10 城 ----
+  copenhagen: { sea: true, mountain: false, lake: false },
+  aarhus: { sea: true, mountain: false, lake: false },
+  stockholm: { sea: true, mountain: false, lake: false },
+  gothenburg: { sea: true, mountain: false, lake: false },
+  kiruna: { sea: false, mountain: true, lake: false },
+  oslo: { sea: true, mountain: false, lake: false },
+  bergen: { sea: true, mountain: true, lake: false },
+  tromso: { sea: true, mountain: true, lake: false },
+  helsinki: { sea: true, mountain: false, lake: false },
+  rovaniemi: { sea: false, mountain: true, lake: false },
 };
 
 const CITY_ARCHETYPE: Record<string, CityArchetype> = {
@@ -2615,6 +2704,17 @@ const CITY_ARCHETYPE: Record<string, CityArchetype> = {
   matera: 'historic',
   thessaloniki: 'coastal',
   santorini: 'coastal',
+  // ---- 2026-12-18 第九批单 31：北欧四国 10 城 ----
+  copenhagen: 'historic',
+  aarhus: 'coastal',
+  stockholm: 'coastal',
+  gothenburg: 'coastal',
+  kiruna: 'mountain',
+  oslo: 'coastal',
+  bergen: 'coastal',
+  tromso: 'coastal',
+  helsinki: 'coastal',
+  rovaniemi: 'mountain',
 };
 
 const CITY_CLIMATE: Record<string, Climate> = {
@@ -2874,6 +2974,17 @@ const CITY_CLIMATE: Record<string, Climate> = {
   matera: 'dry-mild',
   thessaloniki: 'temperate',
   santorini: 'dry-mild',
+  // ---- 2026-12-18 第九批单 31：北欧四国 10 城 ----
+  copenhagen: 'temperate',
+  aarhus: 'temperate',
+  stockholm: 'cold',
+  gothenburg: 'temperate',
+  kiruna: 'cold',
+  oslo: 'cold',
+  bergen: 'temperate',
+  tromso: 'cold',
+  helsinki: 'cold',
+  rovaniemi: 'cold',
 };
 
 const C = (
@@ -3238,6 +3349,17 @@ export const VISTA: Record<string, string> = {
   matera: '石灰岩深谷一侧岩壁开凿出层层灰白洞穴石屋，错落平顶接连小道，日落整片岩面泛金',
   thessaloniki: '爱琴海湾平阔海堤旁立着圆柱形海防白塔，坡上红瓦白墙老区叠着古老砖砌拱门，暮色橙紫',
   santorini: '漆黑火山断崖高出海面数百米，白灰粉刷圆顶洞穴屋与天蓝门窗沿着崖脊层层向下挂',
+  // ---- 2026-12-18 第九批单 31：北欧四国 10 城 ----
+  copenhagen: '彩色山形墙老屋沿运河与港湾排开，铜绿教堂尖顶与红砖屋顶错落，风大天低',
+  aarhus: '红砖老城与海港起重机并存，彩虹玻璃环形廊道悬在屋顶，海湾坡地树林环绕',
+  stockholm: '赭黄中世纪老城与红砖塔楼立在群岛水岸边，深色水面映着山墙与渡轮',
+  gothenburg: '运河穿过红砖街区，蓝色复古电车沿石岸驶过，港湾起重机与木船桅杆成排',
+  kiruna: '低矮彩色木屋散在亚北极白桦与针叶林间，远处是覆雪矿山与开阔苔原',
+  oslo: '白色大理石歌剧院斜入峡湾，港湾木栈道与森林山丘环抱，城市天际线低缓',
+  bergen: '彩色木屋山墙挤在峡湾码头边，陡峭绿色山坡从屋后升起，云雾缠在山腰',
+  tromso: '海岛城沿峡湾铺开，跨海大桥连接两岸，背后是尖锐覆雪山峰与深色海面',
+  helsinki: '浅色新古典立面与绿色穹顶沿海港展开，花岗岩码头与群岛海面环抱城市',
+  rovaniemi: '低矮木屋与云杉林沿河分布，冬季被厚雪覆盖，北极圈标线穿过郊外雪原',
 };
 
 /** 查一个城市的视觉锚点。没有就返回空串 —— 调用方按"只有地名"处理，不编。 */
@@ -3725,6 +3847,87 @@ const SPOT_LOOK: Record<string, Record<string, string>> = {
     '关陵': '红墙黄瓦的帝陵规制殿宇，石坊与古柏立在神道两侧，正殿后是八角石栏围起的土冢',
     '玉泉寺': '山门外一座深褐色北宋生铁十三层八角铁塔，寺内青瓦重檐大殿旁立着合抱古银杏',
   },
+  // ---- 2026-12-18 第九批单 31：北欧四国 10 城 ----
+  copenhagen: {
+    '新港运河': '彩漆山形墙老屋沿运河排开，木船泊在石岸码头，岸边咖啡馆支着遮阳棚',
+    '蒂沃利公园': '老式木构亭台和彩灯串绕着一池静水，湖面倒映着暖黄灯影',
+    '罗森堡宫与国王花园': '红砖文艺复兴城堡立在修剪整齐的王家花园林荫道尽头，尖塔与铜绿屋顶',
+    '新嘉士伯雕塑馆': '阳光透过玻璃穹顶照进室内棕榈庭院，白色大理石雕塑立在拱廊之间',
+    '克里斯蒂安港与救主堂螺旋塔': '砖砌仓库改成的运河街区，黑色描金螺旋尖塔立在石桥尽头',
+    '黑钻石皇家图书馆与海滨步道': '黑色花岗岩斜切面图书馆贴着海港水面，玻璃幕墙映着波纹',
+  },
+  aarhus: {
+    'ARoS 奥胡斯艺术博物馆（彩虹全景步道）': '屋顶环形玻璃廊道染成七彩光谱，俯瞰整片城市屋顶',
+    '奥胡斯老城露天博物馆（Den Gamle By）': '鹅卵石巷道两旁是半木构老屋，小木桥跨过窄水渠',
+    '莫斯戈博物馆（Moesgaard）': '草坡屋顶的现代博物馆顺着绿色山坡缓缓抬起，面向海边树林',
+    '奥胡斯拉丁区（Latinerkvarteret）': '鹅卵石窄巷两侧是淡彩立面与花箱，咖啡馆橱窗透着暖光',
+    '马瑟里斯堡海滨森林鹿园': '山毛榉林间小径通往海边草坡，鹿群在林缘低头吃草',
+    '奥胡斯河畔步道': '窄河从红砖老城穿过，两岸木栈道与露天咖啡座连成一排',
+  },
+  stockholm: {
+    '斯德哥尔摩老城（大广场）': '鹅卵石中世纪窄巷两侧是赭黄与赤陶色商人老屋，广场被山形墙围合',
+    '瓦萨沉船博物馆': '昏暗高大的展厅中央立着雕花十七世纪木战船，船身泛着深褐油光',
+    '斯德哥尔摩市政厅与梅拉伦湖岸': '红砖市政厅拱廊临着平静湖面，塔楼尖顶倒映在水里',
+    '诺贝尔奖博物馆': '拱顶展厅里陈列着科学展品与移动天花板展项，展柜灯光柔和',
+    '斯德哥尔摩地铁洞穴艺术站': '粗糙开凿的岩洞站台刷成蓝白枝叶壁画，轨道向洞窟深处延伸',
+    '南岛蒙特留斯观景步道': '崖边木栈道俯瞰红砖老城天际线与湖水，对岸市政厅塔楼亮起灯',
+  },
+  gothenburg: {
+    '哈加老街（Haga）': '石板步行街两侧是底层砖石上层木构的十九世纪老屋，咖啡馆窗边摆着长椅',
+    '鱼教堂海鲜市集（Feskekôrka）': '木桁架拱顶下的室内海鲜市场，摊位摆着鲜海产，窗外是运河',
+    '哥德堡南部无车群岛（Styrsö）': '花岗岩礁石海岸边排着红色木船屋，小码头伸进平静海面',
+    '哥德堡艺术博物馆': '新古典展厅里挂着北欧黄金时代海景油画，木地板与拱顶安静',
+    '里瑟本游乐园（Liseberg）': '山坡上的老式游乐园，木过山车与摩天轮在暮色里亮起彩灯',
+    '哥德堡运河与港湾': '石砌运河穿过红砖街区，港区起重机与木船桅杆排在岸边',
+  },
+  kiruna: {
+    '尤卡斯耶尔维冰酒店艺术廊（ICEHOTEL）': '冰雕拱廊与半透明冰墙透出淡蓝微光，冰柱与冰雕在灯下泛着冷光',
+    '阿比斯库国家公园与极光山谷': 'U 形山口夹着开阔的极地山谷与冰封湖面，两侧是低矮白桦林',
+    '基律纳红木教堂': '萨米帐篷造型的深红木瓦教堂立在松林间，屋脊陡峭',
+    'LKAB 地下铁矿文化展馆': '地下岩洞展厅打着暖色射灯，矿道与工业展品沿石壁排开',
+    '托尔讷河冰封河畔步道': '宽阔冰封的极地河面两岸是挂满霜的白桦，远处地平线泛着淡粉',
+    '萨米传统帐篷营地': '锥形木杆撑起的萨米帐篷围着篝火，驯鹿皮与木雕挂在门帘旁',
+  },
+  oslo: {
+    '奥斯陆歌剧院（大理石斜屋顶）': '白色大理石斜屋顶一路滑进峡湾水面，几何折面反着天光',
+    '蒙克美术馆（MUNCH）': '现代极简展厅开着高窗，窗外是峡湾，展厅里挂着蒙克画作',
+    '维格兰雕塑公园': '绿荫大道两侧排着花岗岩与青铜雕塑，尽头立着高大石柱',
+    '弗拉姆极地船博物馆': '尖顶木构展厅中央立着巨大的极地探险木船船首',
+    '阿克尔码头与峡湾漂浮桑拿区': '木质栈道边漂着暖灯木屋桑拿，游艇泊在深色峡湾水面',
+    '阿克什胡斯城堡': '中世纪石砌要塞城墙俯瞰峡湾船只与林木山坡',
+  },
+  bergen: {
+    '布吕根世界遗产彩色木屋群': '码头边一排微微倾斜的赭黄与暗红木屋，山墙倒映在港湾水面',
+    '弗洛伊恩山观景台（登山缆车）': '山顶木平台俯瞰峡湾港湾与层叠木屋，暮色里灯火沿山坡亮起',
+    '卑尔根鱼市（Fisketorget）': '港湾边海鲜摊位摆着鲜鱼与蟹腿，旁边是玻璃市场大厅',
+    'KODE 卑尔根艺术博物馆群': '湖畔林荫旁的美术馆展厅，柔和日光落在表现主义画作上',
+    '特罗豪根（格里格故居与湖畔小屋）': '白桦林间的木构作曲家别墅与湖边小红屋，面向平静峡湾',
+    '格里格音乐厅': '湖畔现代音乐厅的玻璃门厅透着暖光，演出夜门前聚着听众',
+  },
+  tromso: {
+    '北极大教堂（Ishavskatedralen）': '三角形白色混凝土教堂立面嵌着彩色玻璃，背后是覆雪山峰',
+    '弗耶尔海森山顶缆车观景台': '雪山脊观景台俯瞰灯火岛屿城、跨海大桥与深色峡湾',
+    '特罗姆瑟极地博物馆': '红木码头仓库改成的展厅里摆着极地探险器具与老照片',
+    '埃尔斯峡湾（Ersfjordbotn）': '陡峭锯齿状雪峰直插镜面般深蓝峡湾，红色木栈桥伸向水面',
+    '普雷斯特瓦内湖畔步道': '雪盖山顶冰湖被深色云杉剪影环绕，头顶是开阔夜空',
+    '特罗姆瑟海港与海达路德码头': '深色峡湾码头停着白色邮轮，木栈道旁是红木仓库与灯塔',
+  },
+  helsinki: {
+    '赫尔辛基大教堂与议会广场': '白色新古典大教堂顶着绿色穹顶，立在宽阔花岗岩石阶之上',
+    '芬兰堡海上要塞': '长满草的古老海防石墙与木营房俯瞰波罗的海群岛',
+    '颂歌中央图书馆（Oodi）': '弧形云杉木与玻璃构成的公共图书馆大厅，日光洒满阅读区',
+    '岩石教堂（圣殿广场教堂）': '整块花岗岩中凿出的圆形教堂，铜线穹顶天窗落下自然光',
+    '阿黛浓 / 奇亚斯玛艺术博物馆': '白色弧形坡道与天窗构成的当代美术馆中庭，光线柔和',
+    'Löyly 滨海木构桑拿露台': '条木阶梯状滨海桑拿露台伸向波罗的海礁石海岸',
+  },
+  rovaniemi: {
+    '圣诞老人村与北极圈跨越线': '覆着厚木屋顶的童话木屋村挂满暖黄灯串，雪松环绕广场',
+    '北极圈科学中心与博物馆（Arktikum）': '长弧形玻璃穹顶长廊笔直指向拉普兰河面，自然光沿廊道铺开',
+    '科伦迪文化之家（Korundi）': '红砖旧车库改成的当代艺术展厅，浅色木地板与天窗',
+    '奥纳斯瓦拉森林雪山步道': '积雪压弯的拉普兰云杉夹着白色山坡小径，俯瞰冰封河谷',
+    '皮尔凯森林科学中心（Pilke）': '浅色云杉木结构的生态科学展厅，天窗落下柔和自然光',
+    '圣诞老人村北极圈邮局': '木梁邮局柜台摆着邮戳与明信片，墙上挂着北极圈纪念牌',
+  },
 };
 
 /**
@@ -3733,6 +3936,172 @@ const SPOT_LOOK: Record<string, Record<string, string>> = {
 export function spotLook(cityId: string | undefined, spot: string | undefined): string {
   if (!cityId || !spot) return '';
   return SPOT_LOOK[cityId]?.[spot] ?? '';
+}
+
+/**
+ * 景点固定周闭馆日与纯室内标记（2026-12-18 第九批单 31）。
+ *
+ * `closedWeekdays` 用 ISO 星期：1 = 周一 … 7 = 周日。数据来自
+ * `10_journey.md` 第三节的 `openConstraint.closedWeekdays` /
+ * `indoorSlotsConstraint.closedWeekdays`；`indoor` 来自 `indoorOutdoor === 'indoor'`。
+ *
+ * 为什么单开一张表而不是把 City.spots 从字符串改成对象：现有几十处调用点
+ * 都按字符串取景点名（排程、拍照、巡礼、面板），改形状等于全仓返工。
+ * 元数据按 `cityId → 景点名` 挂在这里，查不到就退回旧启发式（spotProfile），
+ * 既不改老城行为，也能让新城的室内/闭馆判断有确切事实可依。
+ */
+export interface SpotMeta {
+  readonly indoor?: boolean;
+  readonly closedWeekdays?: readonly number[];
+}
+
+export const SPOT_META: Record<string, Record<string, SpotMeta>> = {
+  // ---- 2026-12-18 第九批单 31：北欧四国 10 城 ----
+  copenhagen: {
+    '新港运河': { indoor: false },
+    '蒂沃利公园': { indoor: false },
+    '罗森堡宫与国王花园': { indoor: false, closedWeekdays: [1] },
+    '新嘉士伯雕塑馆': { indoor: true, closedWeekdays: [1] },
+    '克里斯蒂安港与救主堂螺旋塔': { indoor: false },
+    '黑钻石皇家图书馆与海滨步道': { indoor: false, closedWeekdays: [7] },
+  },
+  aarhus: {
+    'ARoS 奥胡斯艺术博物馆（彩虹全景步道）': { indoor: true, closedWeekdays: [1] },
+    '奥胡斯老城露天博物馆（Den Gamle By）': { indoor: false },
+    '莫斯戈博物馆（Moesgaard）': { indoor: false, closedWeekdays: [1] },
+    '奥胡斯拉丁区（Latinerkvarteret）': { indoor: false },
+    '马瑟里斯堡海滨森林鹿园': { indoor: false },
+    '奥胡斯河畔步道': { indoor: false },
+  },
+  stockholm: {
+    '斯德哥尔摩老城（大广场）': { indoor: false },
+    '瓦萨沉船博物馆': { indoor: true },
+    '斯德哥尔摩市政厅与梅拉伦湖岸': { indoor: false },
+    '诺贝尔奖博物馆': { indoor: true, closedWeekdays: [1] },
+    '斯德哥尔摩地铁洞穴艺术站': { indoor: true },
+    '南岛蒙特留斯观景步道': { indoor: false },
+  },
+  gothenburg: {
+    '哈加老街（Haga）': { indoor: false },
+    '鱼教堂海鲜市集（Feskekôrka）': { indoor: true, closedWeekdays: [1] },
+    '哥德堡南部无车群岛（Styrsö）': { indoor: false },
+    '哥德堡艺术博物馆': { indoor: true, closedWeekdays: [1] },
+    '里瑟本游乐园（Liseberg）': { indoor: false },
+    '哥德堡运河与港湾': { indoor: false },
+  },
+  kiruna: {
+    '尤卡斯耶尔维冰酒店艺术廊（ICEHOTEL）': { indoor: true },
+    '阿比斯库国家公园与极光山谷': { indoor: false },
+    '基律纳红木教堂': { indoor: false },
+    'LKAB 地下铁矿文化展馆': { indoor: true },
+    '托尔讷河冰封河畔步道': { indoor: false },
+    '萨米传统帐篷营地': { indoor: false },
+  },
+  oslo: {
+    '奥斯陆歌剧院（大理石斜屋顶）': { indoor: false },
+    '蒙克美术馆（MUNCH）': { indoor: true },
+    '维格兰雕塑公园': { indoor: false },
+    '弗拉姆极地船博物馆': { indoor: true },
+    '阿克尔码头与峡湾漂浮桑拿区': { indoor: false },
+    '阿克什胡斯城堡': { indoor: false },
+  },
+  bergen: {
+    '布吕根世界遗产彩色木屋群': { indoor: false },
+    '弗洛伊恩山观景台（登山缆车）': { indoor: false },
+    '卑尔根鱼市（Fisketorget）': { indoor: false },
+    'KODE 卑尔根艺术博物馆群': { indoor: true, closedWeekdays: [1] },
+    '特罗豪根（格里格故居与湖畔小屋）': { indoor: false },
+    '格里格音乐厅': { indoor: true },
+  },
+  tromso: {
+    '北极大教堂（Ishavskatedralen）': { indoor: false },
+    '弗耶尔海森山顶缆车观景台': { indoor: false },
+    '特罗姆瑟极地博物馆': { indoor: true },
+    '埃尔斯峡湾（Ersfjordbotn）': { indoor: false },
+    '普雷斯特瓦内湖畔步道': { indoor: false },
+    '特罗姆瑟海港与海达路德码头': { indoor: false },
+  },
+  helsinki: {
+    '赫尔辛基大教堂与议会广场': { indoor: false },
+    '芬兰堡海上要塞': { indoor: false },
+    '颂歌中央图书馆（Oodi）': { indoor: true },
+    '岩石教堂（圣殿广场教堂）': { indoor: true },
+    '阿黛浓 / 奇亚斯玛艺术博物馆': { indoor: true, closedWeekdays: [1] },
+    'Löyly 滨海木构桑拿露台': { indoor: false },
+  },
+  rovaniemi: {
+    '圣诞老人村与北极圈跨越线': { indoor: false },
+    '北极圈科学中心与博物馆（Arktikum）': { indoor: true, closedWeekdays: [1] },
+    '科伦迪文化之家（Korundi）': { indoor: true, closedWeekdays: [1] },
+    '奥纳斯瓦拉森林雪山步道': { indoor: false },
+    '皮尔凯森林科学中心（Pilke）': { indoor: true, closedWeekdays: [1] },
+    '圣诞老人村北极圈邮局': { indoor: true },
+  },
+};
+
+/** 景点元数据。找不到返回 null（调用方退回旧启发式）。 */
+export function spotMetaOf(cityId: string | undefined, spot: string | undefined): SpotMeta | null {
+  if (!cityId || !spot) return null;
+  return SPOT_META[cityId]?.[spot] ?? null;
+}
+
+/**
+ * 这个景点是不是纯室内。有确切元数据就以元数据为准；没有返回 undefined，
+ * 调用方继续用旧的 `spotProfile` 规则判断（保持老城行为不变）。
+ */
+export function spotIndoorOf(cityId: string | undefined, spot: string | undefined): boolean | undefined {
+  const meta = spotMetaOf(cityId, spot);
+  return meta && typeof meta.indoor === 'boolean' ? meta.indoor : undefined;
+}
+
+/** 景点固定周闭馆日（ISO 1=周一..7=周日）。没有返回空数组。 */
+export function spotClosedWeekdaysOf(cityId: string | undefined, spot: string | undefined): readonly number[] {
+  return spotMetaOf(cityId, spot)?.closedWeekdays ?? [];
+}
+
+/** 景点 → 闭馆周几的全局索引（供 `resolveSpotAvailability(字符串, 星期)` 使用）。 */
+const CLOSED_BY_SPOT: Map<string, readonly number[]> = (() => {
+  const map = new Map<string, readonly number[]>();
+  for (const spots of Object.values(SPOT_META)) {
+    for (const [name, meta] of Object.entries(spots)) {
+      if (meta.closedWeekdays?.length) map.set(name, meta.closedWeekdays);
+    }
+  }
+  return map;
+})();
+
+const WEEKDAY_NAMES = ['', '周一', '周二', '周三', '周四', '周五', '周六', '周日'] as const;
+
+export type SpotAvailability =
+  | { readonly status: 'open' }
+  | { readonly status: 'closed'; readonly reason: string };
+
+/**
+ * 这个景点在某个 ISO 星期几（1=周一..7=周日）开不开。
+ *
+ * 纯函数，零单城 if：命中 `closedWeekdays` 返回 `{ status: 'closed', reason }`，
+ * 否则 `{ status: 'open' }`。`spot` 可以是景点名，也可以直接带 `closedWeekdays` 的对象。
+ */
+export function resolveSpotAvailability(
+  spot: string | (SpotMeta & { readonly name?: string }) | null | undefined,
+  isoWeekday: number,
+): SpotAvailability {
+  const day = Math.trunc(Number(isoWeekday));
+  if (!Number.isInteger(day) || day < 1 || day > 7) return { status: 'open' };
+  let name = '';
+  let closed: readonly number[] | undefined;
+  if (typeof spot === 'string') {
+    name = spot;
+    closed = CLOSED_BY_SPOT.get(spot);
+  } else if (spot && typeof spot === 'object') {
+    name = String(spot.name ?? '');
+    closed = spot.closedWeekdays ?? (name ? CLOSED_BY_SPOT.get(name) : undefined);
+  }
+  if (!closed || !closed.includes(day)) return { status: 'open' };
+  return {
+    status: 'closed',
+    reason: `${name ? `「${name}」` : '这个景点'}${WEEKDAY_NAMES[day]}闭馆`,
+  };
 }
 
 export const CITIES: readonly City[] = [
@@ -3992,6 +4361,17 @@ export const CITIES: readonly City[] = [
   F('matera', '马泰拉', 'IT', 40.6663, 16.6043, 'Europe/Rome', ['洞穴古城', '萨西石窟', '世界遗产', '南意山城'], { air: false, port: false }),
   F('thessaloniki', '塞萨洛尼基', 'GR', 40.6401, 22.9444, 'Europe/Athens', ['希腊第二大城', '拜占庭', '爱琴海北岸', '美食之都']),
   F('santorini', '圣托里尼', 'GR', 36.3932, 25.4615, 'Europe/Athens', ['蓝顶教堂', '爱琴海', '火山岛', '日落'], { rail: false }),
+  // ---- 2026-12-18 第九批单 31：北欧四国 10 城（PRICE_IDX 按欧洲量纲校准至 3.8–5.0） ----
+  F('copenhagen', '哥本哈根', 'DK', 55.68, 12.57, 'Europe/Copenhagen', ['童话运河', '骑行之都', '北欧设计', 'Hygge生活', '海港古城']),
+  F('aarhus', '奥胡斯', 'DK', 56.16, 10.2, 'Europe/Copenhagen', ['微笑之城', '彩虹全景美术馆', '拉丁区古巷', '海湾大学城']),
+  F('stockholm', '斯德哥尔摩', 'SE', 59.33, 18.07, 'Europe/Stockholm', ['北方威尼斯', '十四座岛屿', 'Fika咖啡', '诺贝尔之城', '地下艺术地铁']),
+  F('gothenburg', '哥德堡', 'SE', 57.71, 11.97, 'Europe/Stockholm', ['西海岸海鲜', '蓝色复古电车', '哈加巨型肉桂卷', '群岛渡轮']),
+  F('kiruna', '基律纳', 'SE', 67.86, 20.23, 'Europe/Stockholm', ['北极圈极光', '冰酒店发源地', '极地夜火车', '萨米文化'], { port: false }),
+  F('oslo', '奥斯陆', 'NO', 59.91, 10.75, 'Europe/Oslo', ['峡湾首都', '大理石歌剧院', '蒙克艺术', '峡湾漂浮桑拿', '维京极地史']),
+  F('bergen', '卑尔根', 'NO', 60.39, 5.32, 'Europe/Oslo', ['峡湾门户', '世界遗产木屋', '雨城烟雾', '高山缆车', '挪威鱼市']),
+  F('tromso', '特罗姆瑟', 'NO', 69.65, 18.96, 'Europe/Oslo', ['北极之门', '世界极光之都', '无铁路海岛城', '海达路德邮轮', '峡湾缆车'], { rail: false }),
+  F('helsinki', '赫尔辛基', 'FI', 60.17, 24.94, 'Europe/Helsinki', ['波罗的海女儿', '设计之都', '滨海木屋桑拿', '岩石教堂', '姆明故乡']),
+  F('rovaniemi', '罗瓦涅米', 'FI', 66.5, 25.73, 'Europe/Helsinki', ['圣诞老人故乡', '北极圈跨越线', '森林雪屋', '极地夜火车', '拉普兰秘境'], { port: false }),
 ];
 
 const BY_ID = new Map(CITIES.map((c) => [c.id, c]));

@@ -10,7 +10,8 @@
  *   2. 晚 8 点后，**没有「只有夜里才能做的事」就回酒店**。
  *   3. 日出只能排在日出前 1-1.5 小时起（黄山夜爬就是这么来的），而且天亮得太晚的地方不排。
  */
-import { featureOf, nightIn, showsIn, type City, ferryTo } from '../geo/cities.ts';
+import { featureOf, nightIn, showsIn, type City, ferryTo, resolveSpotAvailability } from '../geo/cities.ts';
+export { resolveSpotAvailability } from '../geo/cities.ts';
 import { pilgrimAt, type Pilgrim } from '../geo/pilgrim.ts';
 import { localHour } from '../clock.ts';
 import { sunTimes, sunriseWorthIt } from '../geo/sky.ts';
@@ -1073,12 +1074,40 @@ export function planDay(args: {
 
   const dayUtc = new Date(`${dateKey}T12:00:00Z`);
   const dayNum = Math.floor(Date.parse(`${dateKey}T00:00:00Z`) / 86_400_000);
+  /** 当天 ISO 星期（1=周一..7=周日），用于通用闭馆日过滤。 */
+  const isoWeekday = (() => {
+    const dow = new Date(`${dateKey}T12:00:00Z`).getUTCDay();
+    return dow === 0 ? 7 : dow;
+  })();
+  const pickedSpotsToday = new Set<string>();
   const pickSpot = (slotOffset: number): string => {
     if (args.casualSpotsOnly) {
       const pool = genericSpots(city);
       return pool[(Math.abs(dayNum) * 2 + slotOffset) % pool.length] as string;
     }
-    return spotText(city, slotOffset, dayIdx);
+    const base = spotText(city, slotOffset, dayIdx);
+    const prevBase = slotOffset > 0 ? spotText(city, slotOffset - 1, dayIdx) : '';
+    const baseClosed = resolveSpotAvailability(base, isoWeekday).status === 'closed';
+    if (!baseClosed && (!pickedSpotsToday.has(base) || base === prevBase)) {
+      pickedSpotsToday.add(base);
+      return base;
+    }
+    /*
+     * 闭馆日过滤（零单城 if）：命中 closedWeekdays 就按同城景点顺序往后找下一个
+     * 当天开放、且今天还没排过的点位；找不到再退回通用随逛池。
+     */
+    const baseSeq = dayIdx * 2 + slotOffset;
+    const pool = [...new Set([...city.slots, ...city.spots])].filter(Boolean);
+    for (let step = 1; step <= pool.length; step += 1) {
+      const cand = pool[(baseSeq + step) % pool.length] as string;
+      if (!cand) continue;
+      if (resolveSpotAvailability(cand, isoWeekday).status === 'closed') continue;
+      if (pickedSpotsToday.has(cand)) continue;
+      pickedSpotsToday.add(cand);
+      return cand;
+    }
+    const generic = genericSpots(city).find((x) => resolveSpotAvailability(x, isoWeekday).status !== 'closed');
+    return generic ?? base;
   };
   const sun = sunTimes(city.lat, city.lon, dayUtc);
   const sunriseHour = sun ? round15(localHour(sun.sunriseUtc, city.tz)) : null;

@@ -101,6 +101,8 @@ const COUNTRY_CLIMATE: Record<string, Climate> = {
   ES: 'temperate', PT: 'temperate', GR: 'temperate', IS: 'cold',
   SK: 'temperate', HR: 'temperate', SI: 'temperate', RS: 'temperate',
   BA: 'temperate', ME: 'temperate', BG: 'temperate', RO: 'temperate',
+  /* 2026-12-18 第九批单 31：北欧四国（具体冷暖仍以各城显式 climate 为准）。 */
+  DK: 'temperate', SE: 'cold', NO: 'cold', FI: 'cold',
 };
 
 /**

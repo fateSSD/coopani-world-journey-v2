@@ -161,6 +161,11 @@ const BY_COUNTRY: Record<string, SeasonRegion> = {
   ME: 'mediterranean',
   BG: 'centralEurope',
   RO: 'eastEurope',
+  /* 2026-12-18 第九批单 31：北欧四国。 */
+  DK: 'northEurope',
+  SE: 'northEurope',
+  NO: 'northEurope',
+  FI: 'northEurope',
 };
 
 /**
@@ -368,6 +373,19 @@ const CLIMATE: Record<string, SeasonRegion> = {
   bled: 'alpine',
   /* 北欧与北大西洋 */
   reykjavik: 'northEurope',
+  /* 2026-12-18 第九批单 31：北欧四国 10 城。丹麦/瑞典南部偏海洋性，
+     挪威峡湾与芬兰/瑞典北部冬季多雪；画面统一走 northEurope 那一套
+     （白桦与松、厚雪、冬季灰蓝短昼、夏夜不黑）。 */
+  copenhagen: 'northEurope',
+  aarhus: 'northEurope',
+  stockholm: 'northEurope',
+  gothenburg: 'northEurope',
+  kiruna: 'northEurope',
+  oslo: 'northEurope',
+  bergen: 'northEurope',
+  tromso: 'northEurope',
+  helsinki: 'northEurope',
+  rovaniemi: 'northEurope',
   /* 亚洲与南半球 */
   chiangmai: 'tropical',
   busan: 'eastAsia',

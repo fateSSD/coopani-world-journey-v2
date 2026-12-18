@@ -81,3 +81,101 @@ export function sunTimes(lat: number, lon: number, dayUtc: Date): SunTimes | nul
 export function sunriseWorthIt(localSunriseHour: number): boolean {
   return localSunriseHour >= 3 && localSunriseHour <= 7;
 }
+
+/* ------------------------------------------------------------------
+ * 高纬度通用昼夜 / 白夜 / 极光规则（2026-12-18 第九批单 31）
+ *
+ * 只按**纬度 + 月份 + 时段 + 天气**判，零单城 if。北欧、冰岛、阿拉斯加、
+ * 摩尔曼斯克、漠河这些高纬城市共用同一套规则。
+ *
+ * 判据（执行规格书 10_journey.md 第二节第 2 项）：
+ *  - lat >= 55 && month ∈ [6,7] && slot === 'night' → white_night_twilight
+ *  - lat >= 66 && month ∈ [11,12,1] && slot ∈ ['morning','afternoon'] → polar_blue_hour
+ *  - lat >= 65 && month ∈ [10,11,12,1,2,3] && slot === 'night' && clear → aurora_eligible
+ *
+ * 纯室内景点（indoor === true，如冰酒店 / Arktikum）由调用方负责屏蔽
+ * aurora 与所有室外雨雪词 —— 本函数只回答「这座城市此刻的纬度/月份条件成不成立」。
+ * ------------------------------------------------------------------ */
+
+export type HighLatitudeSlot = 'morning' | 'afternoon' | 'night';
+
+export type HighLatitudeLabel = 'white_night_twilight' | 'polar_blue_hour' | 'aurora_eligible';
+
+export interface HighLatitudeLighting {
+  /** 命中的通用标签（可能同时命中多条）。 */
+  readonly labels: readonly HighLatitudeLabel[];
+  /** 可直接注入生图提示词的英文光影短语（含极光；室内由调用方取 `baseSetting`）。 */
+  readonly lightingSetting: string;
+  /** 不含极光的英文光影短语（纯室内也可安全使用，但仍建议室内整体不注入天空句）。 */
+  readonly baseSetting: string;
+  /** 极光短语（未命中时为空串），供调用方决定是否注入。 */
+  readonly auroraSetting: string;
+  readonly whiteNightTwilight: boolean;
+  readonly polarBlueHour: boolean;
+  readonly auroraEligible: boolean;
+}
+
+export const HIGH_LATITUDE_LIGHTING_HINTS = {
+  whiteNightTwilight: 'luminous Nordic summer midnight twilight sky',
+  polarBlueHour: 'low-angle Arctic winter blue-hour horizon glow',
+  aurora: 'faint shimmering green northern lights ribbon across dark starry Arctic sky',
+} as const;
+
+/** 天气文案 / 天气代码 → 是否晴朗。`clear` 与「晴」「晴朗」都认。 */
+function isClearWeather(weatherCode: string | undefined): boolean {
+  const raw = String(weatherCode ?? '').trim();
+  if (!raw) return false;
+  if (/^(clear|sunny|fair)$/i.test(raw)) return true;
+  return /晴/.test(raw) && !/阴|云|雨|雪|雾|霾|沙|尘/.test(raw);
+}
+
+/**
+ * 高纬度通用光照规则。纯函数，不读城市表、不写单城特例。
+ *
+ * @param lat 纬度（北纬正、南纬负；规则按北纬写，南纬不会误触发）
+ * @param month 公历月份 1–12
+ * @param slot 早/午/夜三档
+ * @param weatherCode 天气代码或文案；极光只在晴夜（clear/晴）触发
+ */
+export function resolveHighLatitudeLighting(
+  lat: number,
+  month: number,
+  slot: HighLatitudeSlot,
+  weatherCode?: string,
+): HighLatitudeLighting {
+  const labels: HighLatitudeLabel[] = [];
+  const basePhrases: string[] = [];
+  let auroraSetting = '';
+
+  const whiteNightTwilight = lat >= 55 && (month === 6 || month === 7) && slot === 'night';
+  if (whiteNightTwilight) {
+    labels.push('white_night_twilight');
+    basePhrases.push(HIGH_LATITUDE_LIGHTING_HINTS.whiteNightTwilight);
+  }
+
+  const polarBlueHour = lat >= 66 && (month === 11 || month === 12 || month === 1)
+    && (slot === 'morning' || slot === 'afternoon');
+  if (polarBlueHour) {
+    labels.push('polar_blue_hour');
+    basePhrases.push(HIGH_LATITUDE_LIGHTING_HINTS.polarBlueHour);
+  }
+
+  const auroraEligible = lat >= 65 && [10, 11, 12, 1, 2, 3].includes(month)
+    && slot === 'night' && isClearWeather(weatherCode);
+  if (auroraEligible) {
+    labels.push('aurora_eligible');
+    auroraSetting = HIGH_LATITUDE_LIGHTING_HINTS.aurora;
+  }
+
+  const baseSetting = basePhrases.join(', ');
+  const lightingSetting = [baseSetting, auroraSetting].filter(Boolean).join(', ');
+  return {
+    labels,
+    lightingSetting,
+    baseSetting,
+    auroraSetting,
+    whiteNightTwilight,
+    polarBlueHour,
+    auroraEligible,
+  };
+}
