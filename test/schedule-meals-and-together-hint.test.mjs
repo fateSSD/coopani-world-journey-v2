@@ -365,3 +365,109 @@ test('判据4 我们在一块儿开关正反态：true 全部主动消息/说说
   }
   assert.ok(off.events.length >= 10, `关闭态场景事件数过少：${off.events.length}`);
 });
+
+/** 单 30 R1-R2：任何 activity 都不覆盖饭点、不与饭点同刻；午饭/晚饭前必须留出 0.5h 余量。 */
+function assertNoMealOverlap(plan, label) {
+  const meals = plan.beats.filter((b) => b.kind === 'breakfast' || b.kind === 'lunch' || b.kind === 'dinner');
+  const acts = plan.beats.filter((b) => b.kind === 'activity');
+  for (const a of acts) {
+    for (const m of meals) {
+      assert.notEqual(a.at, m.at, `${label}: activity 与 ${m.kind} 同刻 at=${a.at}`);
+      if (a.until !== undefined) {
+        assert.ok(!(m.at >= a.at && m.at < a.until), `${label}: ${m.kind}@${m.at} 落在 activity ${a.at}..${a.until} 内`);
+        if (a.at < m.at && m.kind !== 'breakfast') {
+          assert.ok(a.until <= m.at - 0.5 + 1e-9, `${label}: activity ${a.at}..${a.until} 未在 ${m.kind}@${m.at} 前留 0.5h`);
+        }
+      }
+    }
+  }
+}
+
+test('复验返修 R1：wake=11 / wake=10 / 午饭晚饭相邻配置下景点不跨饭点或与饭点同刻', () => {
+  const cases = [
+    { label: 'wake=11', schedule: { wakeHour: 11 } },
+    { label: 'wake=10', schedule: { wakeHour: 10 } },
+    { label: 'lunch15.5-dinner17.5-sleep26', schedule: { lunchHour: 15.5, dinnerHour: 17.5, sleepHour: 26 } },
+  ];
+  for (const { label, schedule } of cases) {
+    for (const dateKey of ['2026-11-10', '2026-11-11']) {
+      const plan = buildDayPlan({ city: XIAN, dateKey, shape: 'full', lodging: LODGING, schedule });
+      assertNoMealOverlap(plan, `${label}/${dateKey}`);
+      for (let i = 1; i < plan.beats.length; i += 1) {
+        assert.ok(plan.beats[i].at > plan.beats[i - 1].at,
+          `${label}/${dateKey}: beats 应严格递增，${plan.beats[i - 1].at}(${plan.beats[i - 1].kind}) → ${plan.beats[i].at}(${plan.beats[i].kind})`);
+      }
+    }
+  }
+
+  // 审查复现原始失败点：wake=11 不再出现 activity@13..13.75 与 lunch@13 同刻；应跳过上午景点只排下午。
+  const p11 = buildDayPlan({ city: XIAN, dateKey: '2026-11-10', shape: 'full', lodging: LODGING, schedule: { wakeHour: 11 } });
+  assert.equal(byKind(p11, 'lunch')[0].at, 13);
+  assert.equal(byKind(p11, 'activity').some((a) => a.at < 13 && a.until !== undefined), false, 'wake=11 上午无窗口应跳过上午景点');
+  assert.ok(byKind(p11, 'activity').some((a) => a.at >= 13), 'wake=11 仍应排下午景点');
+
+  // wake=10 不再出现 activity@12..12.75 压 lunch@12.5。
+  const p10 = buildDayPlan({ city: XIAN, dateKey: '2026-11-10', shape: 'full', lodging: LODGING, schedule: { wakeHour: 10 } });
+  assert.equal(byKind(p10, 'lunch')[0].at, 12.5);
+  assert.equal(byKind(p10, 'activity').some((a) => a.until !== undefined && a.at < 12.5 && a.until > 12), false, 'wake=10 上午窗不足应跳过，不得硬塞到午饭后');
+
+  // lunch15.5 / dinner17.5：下午无窗口应跳过，绝不出现 activity@17.5..18.25 压 dinner@17.5。
+  const pLate = buildDayPlan({ city: XIAN, dateKey: '2026-11-10', shape: 'full', lodging: LODGING, schedule: { lunchHour: 15.5, dinnerHour: 17.5, sleepHour: 26 } });
+  assert.equal(byKind(pLate, 'dinner')[0].at, 17.5);
+  assert.equal(byKind(pLate, 'activity').some((a) => a.at >= 15.5 && a.at < 17.5), false, '晚饭前窗口不足应跳过下午景点');
+  assert.ok(byKind(pLate, 'activity').some((a) => a.until !== undefined && a.at < 15.5), '上午长窗口仍应排上午景点');
+});
+
+test('复验返修 R2：默认作息到达日 16.25/16.5/16.75 晚间景点按窗口截断且不跨晚饭', () => {
+  for (const startHour of [16.25, 16.5, 16.75]) {
+    const plan = buildDayPlan({ city: XIAN, dateKey: '2026-11-10', shape: 'arrival', startHour, lodging: LODGING });
+    assertNoMealOverlap(plan, `arrival start=${startHour}`);
+    const dinner = byKind(plan, 'dinner')[0];
+    assert.equal(dinner.at, 18.5);
+    for (const a of byKind(plan, 'activity')) {
+      assert.ok(a.at < dinner.at, `arrival ${startHour}: 景点不得晚于晚饭开始`);
+      if (a.until !== undefined) {
+        assert.ok(a.until <= dinner.at - 0.5 + 1e-9, `arrival ${startHour}: 景点 ${a.at}..${a.until} 必须在晚饭前 0.5h 收尾`);
+      }
+    }
+  }
+  // 16.25 仍有 0.5h 窗口可截断安排；16.5/16.75 窗口不足最短时长应跳过直接晚饭。
+  const p1625 = buildDayPlan({ city: XIAN, dateKey: '2026-11-10', shape: 'arrival', startHour: 16.25, lodging: LODGING });
+  const lateActs = byKind(p1625, 'activity').filter((a) => a.until !== undefined);
+  assert.ok(lateActs.length >= 1);
+  assert.ok(lateActs.every((a) => a.until <= 18.0 + 1e-9));
+  for (const startHour of [16.5, 16.75]) {
+    const p = buildDayPlan({ city: XIAN, dateKey: '2026-11-10', shape: 'arrival', startHour, lodging: LODGING });
+    assert.equal(byKind(p, 'activity').some((a) => a.until !== undefined), false, `arrival ${startHour} 剩余不足 0.5h 应跳过景点`);
+  }
+});
+
+test('复验返修 R1 扫描：wake 4–11 / sleep 20–26 合法配置无 activity 跨饭点或与饭点同刻，倒挂归一化仍单调', () => {
+  const schedules = [];
+  for (const wakeHour of [4, 6, 8, 10, 11]) {
+    for (const sleepHour of [20, 23, 26]) schedules.push({ wakeHour, sleepHour });
+  }
+  for (const wakeHour of [4, 7, 11]) {
+    for (const sleepHour of [20, 26]) {
+      schedules.push({ wakeHour, sleepHour, breakfastHour: wakeHour, lunchHour: 10.5, dinnerHour: 16.5 });
+      schedules.push({ wakeHour, sleepHour, lunchHour: 15.5, dinnerHour: 17.5 });
+      schedules.push({ wakeHour, sleepHour, breakfastHour: wakeHour + 0.25, lunchHour: 15.5, dinnerHour: 17.5 });
+    }
+  }
+  for (const s of schedules) {
+    const d = resolveDaySchedule(s);
+    assert.ok(d.wakeHour < d.breakfastHour && d.breakfastHour < d.lunchHour
+      && d.lunchHour < d.dinnerHour && d.dinnerHour < d.sleepHour,
+      `${JSON.stringify(s)} 归一化后必须严格单调：${JSON.stringify(d)}`);
+    for (const dateKey of ['2026-11-10', '2026-11-11']) {
+      for (const shape of ['full', 'last']) {
+        const plan = buildDayPlan({ city: XIAN, dateKey, shape, lodging: LODGING, schedule: s });
+        assertNoMealOverlap(plan, `${JSON.stringify(s)}/${dateKey}/${shape}`);
+      }
+    }
+    for (const startHour of [0.5, 5, 8, 10, 12, 13.5, 14, 16.25, 16.5, 16.75, 17.5, 19, 20.5]) {
+      const plan = buildDayPlan({ city: XIAN, dateKey: '2026-11-10', shape: 'arrival', startHour, lodging: LODGING, schedule: s });
+      assertNoMealOverlap(plan, `${JSON.stringify(s)}/arrival@${startHour}`);
+    }
+  }
+});

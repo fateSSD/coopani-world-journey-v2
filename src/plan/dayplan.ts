@@ -1149,9 +1149,13 @@ export function planDay(args: {
    */
   const SPAN_AM = 2.25;
   const SPAN_PM = 3.25;
-  /** 上午结束不晚于午饭前 0.5 小时，下午结束不晚于晚饭前 0.5 小时。 */
-  const amSpan = Math.min(SPAN_AM, Math.max(0.75, sched.lunchHour - 0.5 - morningStart));
-  const pmSpan = Math.max(0.75, Math.min(SPAN_PM, sched.dinnerHour - 0.5 - afternoonStart));
+  /** 景点最短可排时长：剩余窗口不足就不再硬塞，绝不把活动区间顶过饭点/撞同刻（单 30 R1-R2）。 */
+  const MIN_ACT_SPAN = 0.5;
+  /** 上午结束不晚于午饭前 0.5 小时，下午结束不晚于晚饭前 0.5 小时；窗口不足即跳过该时段景点。 */
+  const amSpan = Math.min(SPAN_AM, sched.lunchHour - 0.5 - morningStart);
+  const pmSpan = Math.min(SPAN_PM, sched.dinnerHour - 0.5 - afternoonStart);
+  const canAmSlot = amSpan >= MIN_ACT_SPAN;
+  const canPmSlot = pmSpan >= MIN_ACT_SPAN;
   const wholeDayEnd = Math.min(sched.dinnerHour - 0.5, 17.5);
 
   /**
@@ -1687,8 +1691,10 @@ export function planDay(args: {
     }
     if (start >= 13.5) {
       const actStart = Math.max(start + 1, afternoonStart);
-      if (!args.skipDaySpots) {
-        act(actStart, `下午，${a0}`, a0, Math.max(1.5, Math.min(17.75, sched.dinnerHour - 0.5) - actStart));
+      // R2：到达日晚间景点按剩余窗口截断（最晚到晚饭前 0.5h/17.75），不足最短时长则跳过直接晚饭/回酒店。
+      const room = Math.min(17.75, sched.dinnerHour - 0.5) - actStart;
+      if (!args.skipDaySpots && room >= MIN_ACT_SPAN) {
+        act(actStart, `下午，${a0}`, a0, room);
       }
       push(sched.dinnerHour, 'dinner', `晚饭，${foodOf(2)}`);
       if (nightOption) push(nightHour, 'night', nightLine(nightOption));
@@ -1698,7 +1704,7 @@ export function planDay(args: {
     }
     if (start >= 11) {
       push(sched.lunchHour, 'lunch', `午饭，${foodOf(1)}`);
-      if (!args.skipDaySpots) act(afternoonStart, `下午，${a1}`, a1, pmSpan);
+      if (!args.skipDaySpots && canPmSlot) act(afternoonStart, `下午，${a1}`, a1, pmSpan);
       push(sched.dinnerHour, 'dinner', `晚饭，${foodOf(2)}`);
       if (nightOption) push(nightHour, 'night', nightLine(nightOption));
       stayIn(nightOption ? hotelNight : hotelNoNight, `住进${lodgingLabel(lodging)}。${lodging.feel}`);
@@ -1707,9 +1713,10 @@ export function planDay(args: {
     }
     // 上午到：这一天还很长
     if (start < 9) push(Math.max(start + 0.5, sched.breakfastHour, 9), 'breakfast', `早饭，${foodOf(0)}`);
-    if (!args.skipDaySpots) act(Math.max(start + 1, sched.breakfastHour + 1, 10), a0, a0);
+    const arrivalAmAt = Math.max(start + 1, sched.breakfastHour + 1, 10);
+    if (!args.skipDaySpots && arrivalAmAt <= sched.lunchHour - 0.5) act(arrivalAmAt, a0, a0);
     push(sched.lunchHour, 'lunch', `午饭，${foodOf(1)}`);
-    if (!args.skipDaySpots) act(afternoonStart, `下午，${a1}`, a1);
+    if (!args.skipDaySpots && canPmSlot) act(afternoonStart, `下午，${a1}`, a1);
     push(sched.dinnerHour, 'dinner', `晚饭，${foodOf(2)}`);
     if (nightOption) push(nightHour, 'night', nightLine(nightOption));
     stayIn(nightOption ? hotelNight : hotelNoNight, `住进${lodgingLabel(lodging)}。${lodging.feel}`);
@@ -1763,25 +1770,31 @@ export function planDay(args: {
     push(sunriseBreakfast, 'breakfast', `看完回来吃早饭，${foodOf(0)}`);
     const sunriseActStart = Math.max(sunriseHour + 3.5, morningStart);
     if (!args.skipDaySpots) {
-      act(
-        sunriseActStart, wholeDay ? dayLine : `上午，${spotA}`, spotA,
-        // 「一整天都在山上」要撑到下午，不能只给上午那两个小时
-        wholeDay ? Math.max(SPAN_PM, wholeDayEnd - sunriseActStart) : amSpan,
-      );
+      if (wholeDay) {
+        const sunriseWholeSpan = wholeDayEnd - sunriseActStart;
+        if (sunriseWholeSpan >= MIN_ACT_SPAN) act(sunriseActStart, dayLine, spotA, sunriseWholeSpan);
+      } else {
+        const sunriseAmRoom = sched.lunchHour - 0.5 - sunriseActStart;
+        if (sunriseAmRoom >= MIN_ACT_SPAN) {
+          act(sunriseActStart, `上午，${spotA}`, spotA, Math.min(SPAN_AM, sunriseAmRoom));
+        }
+      }
     }
     push(sched.lunchHour, 'lunch', `午饭，${foodOf(1)}`);
-    if (!wholeDay && !args.skipDaySpots) act(afternoonStart, `下午，${spotB}`, spotB, pmSpan);
+    if (!wholeDay && !args.skipDaySpots && canPmSlot) act(afternoonStart, `下午，${spotB}`, spotB, pmSpan);
   } else {
     push(sched.wakeHour, 'wake', '起床');
     push(sched.breakfastHour, 'breakfast', `早饭，${foodOf(0)}`);
     if (!args.skipDaySpots) {
-      act(
-        morningStart, dayLine, spotA,
-        wholeDay ? Math.max(SPAN_PM, wholeDayEnd - morningStart) : amSpan,
-      );
+      if (wholeDay) {
+        const wholeSpan = wholeDayEnd - morningStart;
+        if (wholeSpan >= MIN_ACT_SPAN) act(morningStart, dayLine, spotA, wholeSpan);
+      } else if (canAmSlot) {
+        act(morningStart, dayLine, spotA, amSpan);
+      }
     }
     push(sched.lunchHour, 'lunch', `午饭，${foodOf(1)}`);
-    if (!wholeDay && !args.skipDaySpots) act(afternoonStart, `下午，${spotB}`, spotB, pmSpan);
+    if (!wholeDay && !args.skipDaySpots && canPmSlot) act(afternoonStart, `下午，${spotB}`, spotB, pmSpan);
   }
   /*
    * 赶上当地的时节就单独说一句。
