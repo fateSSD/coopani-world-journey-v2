@@ -30,7 +30,7 @@ const NOON = new Date('2026-11-09T03:00:00Z');
 
 function world(t = NOON) {
   return new JourneyWorld({
-    cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '兰州' },
+    cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '兰州', spotSchedulingMode: 'auto' },
     dataDir: mkdtempSync(join(tmpdir(), 'jr-planchange-')),
     botName: '大肥鱼',
     now: () => t,

@@ -57,6 +57,7 @@ async function bootWorld({
       homeCity: '兰州',
       speed: 1,
       memoryDir: diaryDir,
+      spotSchedulingMode: 'auto',
       ...cfgOverrides,
     },
     dataDir: dir,
