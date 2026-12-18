@@ -2511,7 +2511,34 @@ export const planMethods: Record<string, any> = {
     for (const half of ['morning', 'afternoon'] as const) {
       const hp = effective.filter((x) => (x.kind ?? 'activity') === 'activity' && inHalf(x.at, half));
       if (!hp.length) continue;
-      const oldActs = beats.filter((b) => b.kind === 'activity' && inHalf(b.at, half));
+      const halfActs = beats.filter((b) => b.kind === 'activity' && inHalf(b.at, half));
+      if (!halfActs.length) continue;
+      /*
+       * 单 33 返修 R2：只清理被替换旧景点簇（同 spot 主活动/中段 + 其通勤/提示），
+       * 保留 spot 为空（节日 activity 等）或无关 spot 的 activity；否则 auto 下午
+       * 替换后 rebuild 会把同半天无关节日 activity 一并删掉。
+       * 旧景点来源：补丁的 fromSpot；auto 下同刻已有自动活动取其 spot，同景点
+       * 改点（补丁不再带 fromSpot）则取该回贴 spot 的自动簇。
+       */
+      const replacedSpots = new Set<string>();
+      for (const x of hp) {
+        const from = (x.fromSpot ?? '').trim();
+        if (from) replacedSpots.add(from);
+      }
+      if (autoMode) {
+        for (const x of hp) {
+          if ((x.fromSpot ?? '').trim()) continue;
+          const sameAt = halfActs.find((b) => Math.abs(b.at - x.at) < 1e-9 && (b.spot ?? '').trim());
+          const atSpot = sameAt ? (sameAt.spot ?? '').trim() : '';
+          const newSpot = (x.spot ?? '').trim();
+          if (atSpot) replacedSpots.add(atSpot);
+          else if (newSpot && halfActs.some((b) => (b.spot ?? '').trim() === newSpot)) replacedSpots.add(newSpot);
+        }
+      }
+      const oldActs = halfActs.filter((b) => {
+        const spot = (b.spot ?? '').trim();
+        return Boolean(spot && replacedSpots.has(spot));
+      });
       if (!oldActs.length) continue;
       const remove = new Set<Beat>(oldActs);
       /* 每个旧活动的通勤：同 spot 且不晚于该活动的最近一条（整日同景点不误删另一半天）。 */
