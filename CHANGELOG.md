@@ -1,5 +1,10 @@
 # 更新日志
 
+## 2.20.0 — 2026-12-18（作息三餐可配置与同行提示、北欧10城与高纬通用机制）
+
+- **新增：作息三餐可配置与同行提示**（单 30，`src/config.ts`、`src/plan/dayplan.ts`、`src/world-plan.ts`、`src/world-webui.ts`、`src/world-purse.ts`、`dist/webui.js`）：`JourneyConfig.schedule` + `resolveDaySchedule` 防倒挂，`dayplan` 全路径（bare / 常规 / 到达日 / 日出日 / wholeDay 拆段与 mid / festival 避让，景点窗不撞饭点）；WebUI 新增作息设置面板；`withUser` 开启时主动消息 / 说说 / `ENV_PROMPT` 注入「我们在一块儿」。
+- **新增：北欧 10 城入库与高纬通用机制**（单 31，`src/geo/cities.ts`、`src/geo/sky.ts`、`src/geo/season.ts`、`src/photo.ts`、`src/photo-facts.ts`、`src/plan/dayplan.ts`、`src/world-photo.ts`）：总城市数 256 → 266，`PRICE_IDX` 3.8–5.0，`tromso` 无铁路 / `kiruna`、`rovaniemi` 非机场，补齐 `SPOT_LOOK` / 餐饮 / `city-play` / `foreign-enrich` 与 266 城 pets 页面；`resolveHighLatitudeLighting`（白夜 / 极地蓝调 / 极光，且纯室内禁止极光雨雪）、`CITY_WINDOW_OVERRIDES`、`resolveSpotAvailability` 周一闭馆过滤。
+
 ## 2.19.0 — 2026-12-17（纪念品桥接、意愿分档、服务区小憩、酒店洗澡回精、读条期节拍避让与当地钟）
 
 - **新增：纪念品双仓桥接信号**（单 22，`src/bridge.ts`、`src/state.ts`、`src/world.ts`）：补齐 `tripId` / `lastTripId` / `lastTripCities` / `homeAt` 与城市 `country` / `tags` 广播。
