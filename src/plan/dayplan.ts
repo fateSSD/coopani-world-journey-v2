@@ -2034,6 +2034,49 @@ export function planDay(args: {
 export const buildDayPlan = planDay;
 
 /**
+ * 单 33 返修 R1：给用户指定的景点活动生成与自动排表同格式的通勤/中段伴随节拍。
+ *
+ * 只供 `scheduleSpot` / `applyPlanPatches` 在替换 auto 自动景点簇后重新接上
+ * 「怎么去 + 还在那儿」链路；不参与 `planDay` 自动排表，也不改既有自动快照。
+ * 通勤沿用本文件 `inCityMode` + 同一 km 种子规则，中段沿用 `MID_LINES`。
+ */
+export function buildSpotCompanionBeats(args: {
+  city: City;
+  dateKey: string;
+  spot: string;
+  at: number;
+  until?: number;
+  rnd: () => number;
+  allowTaxi?: boolean;
+  busy: readonly { at: number }[];
+}): Beat[] {
+  const { city, dateKey, spot, at, until, rnd, allowTaxi = true, busy } = args;
+  const out: Beat[] = [];
+  const kmSeed = hashOf(`${city.id}${dateKey}${spot}`);
+  const km = 1.2 + (kmSeed % 108) / 10;
+  const actAt = round15(at);
+  const ride = inCityMode(km, city.priceIdx >= 1.05, rnd, allowTaxi);
+  const safeMin = Math.max(6, Math.round(ride.min));
+  const startAt = Math.max(0, roundMin(actAt - safeMin / 60));
+  const finalAt = startAt < actAt ? startAt : Math.max(0, roundMin(actAt - 5 / 60));
+  out.push({ at: finalAt, kind: 'commute', what: `${ride.verb}${spot}` });
+  const hours = (until ?? (at + 2)) - at;
+  if (hours < 1.5) return out;
+  let mid = at + hours * 0.55;
+  for (let i = 0; i < 4 && busy.some((b) => Math.abs(b.at - mid) < 0.6); i++) {
+    mid -= 0.5;
+    if (mid <= at + 0.5) return out;
+  }
+  if (mid <= at + 0.5) return out;
+  const midAt = round15(mid);
+  if (busy.some((b) => Math.abs(b.at - midAt) < 0.02)) return out;
+  const seed = Math.abs([...`${city.id}${dateKey}${spot}`].reduce((n, c) => n + c.charCodeAt(0), 0));
+  const midText = MID_LINES[seed % MID_LINES.length].replace('{spot}', spot);
+  out.push({ at: midAt, kind: 'activity', what: midText, spot });
+  return out;
+}
+
+/**
  * 城内怎么走。
  *
  * 价格是查来的（2026-11-06）：公交 2 元、地铁 3–6、共享单车 1.5 元/15 分钟、

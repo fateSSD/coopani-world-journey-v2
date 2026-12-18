@@ -424,6 +424,104 @@ test('判据3：auto 模式下分支 B 也可调用；describe/schema 新契约�
   assert.deepEqual(change.parameters.required, ['spot'], 'journey_plan_change schema 不得改动');
 });
 
+test('判据3（R1）：auto 分支 B 替换上午景点同时清理旧通勤/中段/提示，rebuild 不复活，下午不受影响', async () => {
+  const { w, cleanup } = plainWorld(AT_0800, { spotSchedulingMode: 'auto' });
+  try {
+    await w.rebuildPlan(AT_0800, 'full', 0);
+    const morningOf = () => w.plan.beats.filter((b) => b.at < 12.5);
+    const afternoonOf = () => JSON.parse(JSON.stringify(w.plan.beats.filter((b) => b.at >= 12.5)));
+    const morningText = () => morningOf().map((b) => `${b.kind}|${b.at}|${b.what}|${b.spot ?? ''}`).join('\n');
+
+    // 审查复现前提：成都上午初始为青城山整簇（通勤 + 主活动 + 索道提示 + 中段 activity）
+    assert.ok(morningOf().some((b) => b.kind === 'activity' && b.spot === '青城山' && b.at === 9.5));
+    assert.ok(morningOf().some((b) => b.kind === 'commute' && b.what.includes('去青城山')));
+    assert.ok(morningOf().some((b) => b.kind === 'beat' && /索道|滑竿|滑道/.test(b.what)));
+    assert.ok(morningOf().some((b) => b.kind === 'activity' && b.at === 10.75 && b.spot === '青城山'));
+    const afternoonBefore = afternoonOf();
+
+    const setSlot = tool(w, 'journey_set_slot').handler;
+    const r = await setSlot({ spot: '锦里', period: 'morning' });
+    assert.equal(r.isError, undefined, `auto 下分支 B 失败：${r.text}`);
+    assert.match(r.text, /已排入/);
+
+    const assertMorningOnlyJinli = () => {
+      const ms = morningOf();
+      const acts = ms.filter((b) => b.kind === 'activity');
+      const main = acts.find((b) => b.at === 9.5);
+      assert.ok(main, `缺少 09:30 主活动：\n${morningText()}`);
+      assert.equal(main.spot, '锦里');
+      assert.equal(main.until, 11.5);
+      assert.ok(acts.every((b) => b.spot === '锦里'), `上午残留旧景点 activity：${morningText()}`);
+      assert.equal(ms.some((b) => /青城山/.test(`${b.what}${b.spot ?? ''}`)), false, `旧景点残留：${morningText()}`);
+      assert.equal(ms.some((b) => b.kind === 'commute' && b.what.includes('去青城山')), false);
+      assert.equal(ms.some((b) => b.kind === 'beat' && /索道|滑竿|滑道/.test(b.what)), false, `旧提示残留：${morningText()}`);
+      assert.equal(ms.some((b) => b.kind === 'activity' && b.at === 10.75 && b.spot === '青城山'), false);
+      assert.ok(ms.some((b) => b.kind === 'commute' && b.what.includes('锦里')), '新景点应有通勤格');
+      assert.ok(acts.some((b) => b.at > 9.5), '新景点应有中段 activity');
+    };
+
+    assertMorningOnlyJinli();
+    assert.deepEqual(afternoonOf(), afternoonBefore, '替换上午不得动下午 auto 景点');
+    assert.equal(w.st.planPatches.some((x) => (x.kind ?? 'activity') === 'activity' && x.spot === '青城山'), false);
+    assert.ok(w.st.planPatches.some((x) => (x.kind ?? 'activity') === 'activity' && x.spot === '锦里'));
+
+    await w.rebuildPlan(AT_0800, 'full', 0);
+    assertMorningOnlyJinli();
+    assert.deepEqual(afternoonOf(), afternoonBefore, 'rebuild 后下午 auto 景点仍不受影响');
+
+    // 重复调用幂等：不重复叠 activity，rebuild 后仍只有锦里簇
+    const beforeRepeat = morningText();
+    const r2 = await setSlot({ spot: '锦里', period: 'morning' });
+    assert.equal(r2.isError, undefined, `重复排入失败：${r2.text}`);
+    assert.equal(morningText(), beforeRepeat, '重复调用不得叠出多余节拍');
+    await w.rebuildPlan(AT_0800, 'full', 0);
+    assertMorningOnlyJinli();
+    assert.deepEqual(afternoonOf(), afternoonBefore);
+  } finally {
+    cleanup();
+  }
+});
+
+test('判据3（R1）：free 分支 B 替换 fallback 后清旧 Patch/fallback 标记，rebuild 不回魂', async () => {
+  const boot = await bootStay({
+    now: new Date('2026-11-10T02:00:00Z'), // 成都 10:00 兜底点
+    stateOverrides: { lastBeatKey: `${DATE}|breakfast|7.5` },
+  });
+  try {
+    await boot.w.rebuildPlan(boot.clock.v, 'full', 0);
+    await boot.w.tick();
+    const fb = boot.w.plan.beats.find((b) => b.kind === 'activity' && b.fallback === true);
+    assert.ok(fb, '先要有 fallback 节拍');
+
+    const setSlot = tool(boot.w, 'journey_set_slot').handler;
+    const r = await setSlot({ spot: '锦里', period: 'morning' });
+    assert.equal(r.isError, undefined, `free 替换 fallback 失败：${r.text}`);
+    assert.match(r.text, /已替换原「随性逛逛」安排/);
+    const acts = () => boot.w.plan.beats.filter((b) => b.kind === 'activity');
+    assert.equal(acts().length, 1, 'free 替换后只留一条主 activity');
+    assert.equal(acts()[0].spot, '锦里');
+    assert.notEqual(acts()[0].fallback, true);
+    const marker = boot.w.st.spotPlanMarkers[`${DATE}|morning`];
+    assert.ok(marker?.userPlannedAt);
+    assert.ok(marker?.fallbackReplacedAt);
+    assert.equal(marker.fallbackSpot, undefined, '旧 fallback 景点标记应清理');
+    assert.equal(marker.fallbackBeatAt, undefined, '旧 fallback 时刻标记应清理');
+    assert.equal(marker.fallbackPlannedAt, undefined, '旧 fallback 已补标记应清理');
+    assert.equal(boot.w.st.planPatches.some((x) => (x.kind ?? 'activity') === 'activity' && x.fallback === true), false);
+    assert.equal(boot.w.plan.beats.some((b) => /武侯祠/.test(`${b.what}${b.spot ?? ''}`)), false);
+
+    await boot.w.rebuildPlan(boot.clock.v, 'full', 0);
+    assert.equal(acts().length, 1, 'rebuild 后不得复活旧 fallback 或中段');
+    assert.equal(acts()[0].spot, '锦里');
+    assert.notEqual(acts()[0].fallback, true);
+    assert.equal(boot.w.plan.beats.some((b) => /武侯祠/.test(`${b.what}${b.spot ?? ''}`)), false, 'rebuild 后旧 fallback 景点不得回魂');
+    await boot.w.tick();
+    assert.equal(acts().some((b) => b.fallback === true), false, '替换后后续 tick 不再兜底');
+  } finally {
+    rmSync(boot.dir, { recursive: true, force: true });
+  }
+});
+
 /* ---------------------------------------------------------------------------
  * 判据 4：提醒 / 兜底幂等与替换
  * ------------------------------------------------------------------------- */

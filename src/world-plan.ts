@@ -23,7 +23,7 @@ import { readNowPlaying, songLine, cityMentioned, type NowPlaying } from './musi
 import { rollTrouble } from './easter.ts';
 import { makeSchedule, scheduleText } from './plan/timetable.ts';
 import { join, dirname, resolve } from 'node:path';
-import { planDay, buildOpenSpotPool, fmtHour, pickFood, CAR_TIERS, type Beat, type DayPlan, type BeatKind, type OpenSpotCandidate } from './plan/dayplan.ts';
+import { planDay, buildOpenSpotPool, buildSpotCompanionBeats, fmtHour, pickFood, CAR_TIERS, type Beat, type DayPlan, type BeatKind, type OpenSpotCandidate } from './plan/dayplan.ts';
 import { banterWith, bondWith, partWith, stayWith, travelWith } from './mate-talk.ts';
 import type { Pilgrim } from './geo/pilgrim.ts';
 import { actionsPrompt } from './pet-vocab.ts';
@@ -2472,11 +2472,76 @@ export const planMethods: Record<string, any> = {
   applyPlanPatches(plan: DayPlan, cityId: string, dateKey: string): DayPlan {
     const mine = this.st.planPatches.filter((x) => x.dateKey === dateKey && x.cityId === cityId);
     if (!mine.length) return plan;
-    const beats: DayPlan['beats'][number][] = plan.beats.map((b) => {
-      const act = mine.find((x) => x.at === b.at && (x.kind ?? 'activity') === b.kind);
+
+    /*
+     * 单 33 返修 R1：auto 下换景点后 re-plan 仍会按原种子重建旧景点整簇
+     * （主活动 + 自动中段 + 通勤 + 提示 beat），只按 `at+kind` 覆盖主格会
+     * 把旧中段/旧通勤/旧提示留成幽灵。这里先对「该半天有 activity 补丁」的
+     * 半天摘掉旧活动簇，再按补丁回贴新活动，最后给 auto 新景点接回同格式通勤/中段。
+     */
+    const sched = resolveDaySchedule(this.cfg);
+    type Half = 'morning' | 'afternoon';
+    const boundsOf = (half: Half): { start: number; end: number } =>
+      half === 'morning'
+        ? { start: sched.wakeHour, end: sched.lunchHour }
+        : { start: sched.lunchHour, end: sched.dinnerHour - 0.5 };
+    const inHalf = (at: number, half: Half): boolean => {
+      const b = boundsOf(half);
+      return at >= b.start - 1e-9 && at <= b.end + 1e-9;
+    };
+    const halfOf = (at: number): Half => (at < sched.lunchHour ? 'morning' : 'afternoon');
+
+    /* 旧景点残留的 activity 补丁（同一半天、spot 等于新补丁的 fromSpot）不再回贴。 */
+    const actPatches = mine.filter((x) => (x.kind ?? 'activity') === 'activity');
+    const stale = new Set<PlanPatch>();
+    for (const x of actPatches) {
+      if (!x.fromSpot || x.fromSpot === x.spot) continue;
+      for (const y of actPatches) {
+        if (y === x) continue;
+        if (Math.abs(y.at - x.at) < 1e-9) continue;
+        if (halfOf(y.at) !== halfOf(x.at)) continue;
+        if (y.spot === x.fromSpot) stale.add(y);
+      }
+    }
+    const effective = stale.size ? mine.filter((x) => !stale.has(x)) : mine;
+
+    const autoMode = this.cfg.spotSchedulingMode === 'auto';
+    let beats: Beat[] = [...plan.beats];
+
+    for (const half of ['morning', 'afternoon'] as const) {
+      const hp = effective.filter((x) => (x.kind ?? 'activity') === 'activity' && inHalf(x.at, half));
+      if (!hp.length) continue;
+      const oldActs = beats.filter((b) => b.kind === 'activity' && inHalf(b.at, half));
+      if (!oldActs.length) continue;
+      const remove = new Set<Beat>(oldActs);
+      /* 每个旧活动的通勤：同 spot 且不晚于该活动的最近一条（整日同景点不误删另一半天）。 */
+      for (const a of oldActs) {
+        const spot = (a.spot ?? '').trim();
+        if (!spot) continue;
+        const comm = beats
+          .filter((b) => b.kind === 'commute' && !remove.has(b) && inHalf(b.at, half)
+            && b.at <= a.at + 1e-9 && b.what.includes(spot))
+          .sort((p, q) => q.at - p.at)[0];
+        if (comm) remove.add(comm);
+      }
+      /* 旧活动簇产生的提示 beat：落在该活动时段内（无 until 时留 45 分钟窗口）。 */
+      for (const a of oldActs) {
+        const end = a.until !== undefined ? a.until : a.at + 0.75;
+        for (const b of beats) {
+          if (b.kind !== 'beat') continue;
+          if (!inHalf(b.at, half)) continue;
+          if (b.at < a.at - 1e-9 || b.at > end + 1e-9) continue;
+          remove.add(b);
+        }
+      }
+      beats = beats.filter((b) => !remove.has(b));
+    }
+
+    beats = beats.map((b) => {
+      const act = effective.find((x) => x.at === b.at && (x.kind ?? 'activity') === b.kind);
       if (act) {
         if (b.kind === 'commute') {
-          const ride = mine.find(
+          const ride = effective.find(
             (x) => x.fromSpot && x.at >= b.at && act.what.includes(x.fromSpot),
           );
           const nextWhat = ride?.fromSpot ? act.what.replace(ride.fromSpot, ride.spot) : act.what;
@@ -2498,26 +2563,18 @@ export const planMethods: Record<string, any> = {
           ...(act.lifeEffectSent ? { lifeEffectSent: true } : {}),
         };
       }
-      const ride = mine.find(
+      const ride = effective.find(
         (x) => x.fromSpot && b.kind === 'commute' && b.at <= x.at && b.what.includes(x.fromSpot),
       );
       if (ride?.fromSpot) return { ...b, what: b.what.replace(ride.fromSpot, ride.spot) };
       return b;
     });
+
     /*
      * 补上「新增的格」（2026-11-13）。
-     *
-     * 上面那个 map 只能改已有的一格 —— 凌晨那几小时日程表里本来就没有，
-     * 补丁点名了一个表上没有的时刻，map 转一圈也碰不到它，于是
-     * `journey_set_slot` 回了「记上了」、面板上却什么都没有。
-     *
-     * **只认 `kind === 'beat'`**：景点那格必须由 `changePlan` 带通勤格一起换，
-     * 酒店那格要按这家店真有的设施给选项 —— 让它们凭空长出一格就是另一类错。
-     *
-     * 去重按「同一时刻已经有同类型的格」：`setSlot` 落盘后会立刻再调一次本函数，
-     * 而那时传进来的 `plan` 已经含上一次插入的格，不去重就会一小时里长出两格。
+     * ...
      */
-    for (const x of mine) {
+    for (const x of effective) {
       const kind = x.kind ?? 'activity';
       if (kind === 'beat') {
         if (beats.some((b) => b.at === x.at && b.kind === 'beat')) continue;
@@ -2549,6 +2606,36 @@ export const planMethods: Record<string, any> = {
         });
       }
     }
+
+    /* auto 下给回贴的景点接回同格式的通勤/中段；free 保持最小主 activity。 */
+    if (autoMode) {
+      const city = cityById(cityId);
+      if (city) {
+        for (const x of effective) {
+          if ((x.kind ?? 'activity') !== 'activity') continue;
+          const spot = (x.spot ?? '').trim();
+          if (!spot) continue;
+          const main = beats.find((b) =>
+            b.kind === 'activity' && Math.abs(b.at - x.at) < 1e-9 && (b.spot ?? '').trim() === spot);
+          if (!main) continue;
+          const companions = buildSpotCompanionBeats({
+            city,
+            dateKey,
+            spot,
+            at: main.at,
+            ...(main.until !== undefined ? { until: main.until } : {}),
+            rnd: seededRandom(`${cityId}|${dateKey}|${spot}|${main.at}|r1`),
+            allowTaxi: !this.taxiYields(),
+            busy: beats,
+          });
+          for (const c of companions) {
+            if (beats.some((b) => b.kind === c.kind && Math.abs(b.at - c.at) < 1e-9 && b.what === c.what)) continue;
+            beats.push(c);
+          }
+        }
+      }
+    }
+
     beats.sort((a, b) => a.at - b.at);
     return { ...plan, beats };
   },
@@ -3402,6 +3489,26 @@ export const planMethods: Record<string, any> = {
       || (b.kind === 'activity' && existing.spot && b.spot === existing.spot
         && b.at >= existing.at && (existing.until === undefined || b.at <= existing.until))
     ));
+    /*
+     * 单 33 返修 R1：旧景点整簇（主活动 + 同景点自动中段 + 去旧景点的通勤 +
+     * 该景点时段内的提示 beat）。只精准落在目标半天/旧时段，不碰另一半天与餐点/作息。
+     */
+    const oldSpot = existing?.spot?.trim() ?? '';
+    const oldEnd = existing
+      ? Math.min(existing.until !== undefined ? existing.until : existing.at + 0.75, halfSchedEnd + 1e-9)
+      : 0;
+    const oldCommute = existing && oldSpot
+      ? this.plan.beats
+        .filter((b: Beat) => b.kind === 'commute' && b.at <= existing.at + 1e-9 && b.what.includes(oldSpot))
+        .sort((a: Beat, b: Beat) => b.at - a.at)[0]
+      : undefined;
+    const oldCluster = (b: Beat): boolean => Boolean(existing && (
+      b === existing
+      || (b.kind === 'activity' && Boolean(oldSpot) && b.spot === oldSpot
+        && b.at >= existing.at - 1e-9 && b.at <= oldEnd + 1e-9)
+      || b === oldCommute
+      || (b.kind === 'beat' && b.at >= existing.at - 1e-9 && b.at <= oldEnd + 1e-9)
+    ));
 
     type Occupied = { start: number; end: number; label: string };
     const occupied: Occupied[] = [];
@@ -3488,34 +3595,55 @@ export const planMethods: Record<string, any> = {
           && this.st.spotPlanMarkers[`${dateKey}|${half}`]!.fallbackSpot === existing.spot)),
     );
     const newBeat: Beat = { at, kind: 'activity', what, spot: matched, until };
-    let beats: Beat[];
-    if (existing) {
-      beats = this.plan.beats
-        .filter((b: Beat) => b === existing || !partOfExisting(b))
-        .map((b: Beat) => (b === existing ? newBeat : b));
-    } else {
-      beats = [...this.plan.beats, newBeat];
+    let beats: Beat[] = existing
+      ? this.plan.beats.filter((b: Beat) => !oldCluster(b))
+      : [...this.plan.beats];
+    beats.push(newBeat);
+    /* 单 33 返修 R1：auto 下按既有排表规则给新景点接回同格式通勤/中段。 */
+    if (this.cfg.spotSchedulingMode === 'auto') {
+      beats.push(...buildSpotCompanionBeats({
+        city: here,
+        dateKey,
+        spot: matched,
+        at,
+        until,
+        rnd: seededRandom(`${here.id}|${dateKey}|${matched}|${at}|r1`),
+        allowTaxi: !this.taxiYields(),
+        busy: beats,
+      }));
     }
     beats.sort((a, b) => a.at - b.at);
     this.plan = { ...this.plan, beats };
 
     const halfPatchStart = isMorning ? sched.wakeHour : sched.lunchHour;
+    const halfPatchEnd = isMorning ? sched.lunchHour : halfSchedEnd + 1e-9;
+    const inPatchHalf = (x: number): boolean =>
+      x >= halfPatchStart - 1e-9 && x <= halfPatchEnd + 1e-9;
     let patches = (this.st.planPatches ?? []).filter((x: PlanPatch) => {
       if (x.dateKey !== dateKey || x.cityId !== here.id || (x.kind ?? 'activity') !== 'activity') return true;
       if (x.at === at || (existing && x.at === existing.at)) return false;
-      if (replacedFallback && x.fallback === true && x.at >= halfPatchStart && x.at <= halfSchedEnd + 1e-9) return false;
+      if (existing && inPatchHalf(x.at) && x.at >= existing.at - 1e-9 && x.at <= oldEnd + 1e-9) return false;
+      if (oldSpot && inPatchHalf(x.at) && x.spot === oldSpot) return false;
+      if (replacedFallback && x.fallback === true && inPatchHalf(x.at)) return false;
       return true;
     });
     const newPatch: PlanPatch = {
       dateKey, cityId: here.id, at, what, spot: matched, until, kind: 'activity', fallback: false,
+      ...(existing && oldSpot && oldSpot !== matched ? { fromSpot: oldSpot } : {}),
     };
     patches = [...patches, newPatch];
 
     const markerKey = `${dateKey}|${half}`;
     const prevMarker = this.st.spotPlanMarkers?.[markerKey];
     const nowIso = this.realNow().toISOString();
+    const baseMarker = { ...(prevMarker ?? {}) };
+    if (replacedFallback) {
+      delete baseMarker.fallbackPlannedAt;
+      delete baseMarker.fallbackSpot;
+      delete baseMarker.fallbackBeatAt;
+    }
     const nextMarker = {
-      ...(prevMarker ?? {}),
+      ...baseMarker,
       cityId: here.id,
       userPlannedAt: nowIso,
       ...(replacedFallback ? { fallbackReplacedAt: nowIso } : {}),
