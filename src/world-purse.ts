@@ -1589,6 +1589,79 @@ export const purseMethods: Record<string, any> = {
         seasonTag: seasonTagOf(cityMonth, c.lat),
         weatherCode: weatherCodeOf(activeWeather),
         upcomingTripDays,
+        ...(() => {
+          const clip = (v: unknown, max: number): string => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, max) : '');
+          const wishlist: string[] = [];
+          const pushWish = (raw: string): void => {
+            if (wishlist.length >= 20) return;
+            const t = clip(raw, 40);
+            if (!t || wishlist.includes(t)) return;
+            const cand = [...wishlist, t];
+            if (JSON.stringify(cand).length > 300) return;
+            wishlist.push(t);
+          };
+          for (const id of this.st.wishes) pushWish(this.cityName(id));
+          for (const kind of ['place', 'food', 'scenery'] as const) {
+            for (const item of this.st.taste?.[kind] ?? []) {
+              if (item && item.like && typeof item.name === 'string') pushWish(item.name);
+            }
+          }
+          const modeWord = (id?: string | null): string => {
+            if (!id) return '';
+            const name = modeById(id as ModeId)?.name ?? '';
+            if (id === 'train') return '高铁';
+            if (id === 'plane') return '飞机';
+            if (id === 'car') return '自驾';
+            if (id === 'bus') return '巴士';
+            if (id === 'ship') return '游轮';
+            return clip(name, 20);
+          };
+          const destId = pl?.cityId
+            ? pl.cityId
+            : (this.st.phase === 'traveling' && this.st.leg
+              ? this.st.leg.toId
+              : (this.st.phase === 'staying' && this.st.announceCityId ? this.st.announceCityId : ''));
+          let plannedRoute: { toCity?: string; toCityId?: string; days?: number; transportMode?: string; userSpots?: string[] } | null = null;
+          if (destId) {
+            const destCity = cityById(destId);
+            const rawDays = pl?.days;
+            const days = Number.isFinite(Number(rawDays)) ? Math.min(14, Math.max(1, Math.floor(Number(rawDays)))) : undefined;
+            const modeId = pl?.modeId
+              ?? (this.st.phase === 'traveling' && this.st.leg
+                ? this.st.leg.modeId
+                : (this.st.phase === 'staying' ? this.st.announceModeId : null));
+            const transportMode = modeWord(modeId);
+            const userSpots: string[] = [];
+            const pushSpot = (raw: unknown): void => {
+              if (userSpots.length >= 12) return;
+              const t = clip(raw, 40);
+              if (!t || userSpots.includes(t)) return;
+              const cand = [...userSpots, t];
+              if (JSON.stringify(cand).length > 400) return;
+              userSpots.push(t);
+            };
+            for (const seg of this.st.ownerPlans ?? []) {
+              if (seg && seg.cityId === destId) pushSpot(seg.spot);
+            }
+            for (const patch of this.st.planPatches ?? []) {
+              if (patch && patch.cityId === destId) pushSpot(patch.spot);
+            }
+            plannedRoute = {
+              ...(destCity?.name ? { toCity: clip(destCity.name, 40) } : {}),
+              toCityId: clip(destId, 64),
+              ...(days !== undefined ? { days } : {}),
+              ...(transportMode ? { transportMode } : {}),
+              ...(userSpots.length ? { userSpots } : {}),
+            };
+            if (JSON.stringify(plannedRoute).length > 400) {
+              plannedRoute = { toCity: plannedRoute.toCity, toCityId: plannedRoute.toCityId, ...(days !== undefined ? { days } : {}) };
+            }
+          }
+          return {
+            wishlist,
+            plannedRoute,
+          };
+        })(),
         outfit: (this.st.currentOutfit && this.st.currentOutfit.dateKey === cityMoment.dateKey && this.st.currentOutfit.hint.trim())
           ? {
               hint: this.st.currentOutfit.hint.trim(),

@@ -162,6 +162,7 @@ import { socialMethods } from './world-social.ts';
 import { photoMethods } from './world-photo.ts';
 import { planMethods, queueLifeEffectOnce } from './world-plan.ts';
 import { purseMethods } from './world-purse.ts';
+import { duoBridgeMethods } from './duo-trip-bridge.ts';
 import { webUiMethods } from './world-webui.ts';
 
 export class JourneyWorld implements World {
@@ -1553,6 +1554,8 @@ export class JourneyWorld implements World {
       const now = this.worldNow();
       /* 单 33：free 模式超时轻提醒/轻量兜底（在 ensureClock 与对账之后、节拍推送前，ticking 闸内）。 */
       await this.tickFreeSpotScheduling(now);
+      /* 单 34：消费双宠约定指令票（ensureClock 与待处理票对账之后、plan/beat 推送前，ticking 闸内；失败只 log）。 */
+      await this.consumeDuoAgreements(now);
       if (this.pendingReviewDateKey) {
         const curCity = this.cityOrNull(this.st.hereId);
         const curKey = curCity ? localMoment(now, curCity.tz).dateKey : '';
@@ -5828,5 +5831,6 @@ Object.assign(
   photoMethods,
   planMethods,
   purseMethods,
+  duoBridgeMethods,
   webUiMethods,
 );

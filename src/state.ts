@@ -389,6 +389,55 @@ export interface StayLodging {
   };
 }
 
+/** 单 34：双宠协商桥接持久化状态。 */
+export interface DuoBridgePendingStop {
+  stopIndex: number;
+  cityId: string;
+  city: string;
+  days: number;
+  preferredSpots: string[];
+}
+
+export interface DuoBridgePendingRoute {
+  agreementId: string;
+  tripId?: string;
+  meta: {
+    withPetId: string;
+    withPetName: string;
+    withPetIds: string[];
+    withPetNames: string[];
+    transportMode: string;
+    budgetSplit: string;
+  };
+  stops: DuoBridgePendingStop[];
+  nextIndex: number;
+  acceptedAtIso: string;
+}
+
+export interface DuoBridgePreferredSpotEntry {
+  agreementId: string;
+  spots: string[];
+  recordedAtIso: string;
+}
+
+export interface DuoBridgeReceipt {
+  agreementId: string;
+  stopIndex: number;
+  status: 'applied' | 'rejected' | 'ignored';
+  code?: string;
+  reason?: string;
+  cityId?: string;
+  appliedAtMs: number;
+  worldAtMs: number;
+}
+
+export interface DuoBridgeState {
+  appliedAgreementIds: string[];
+  pendingRoutes: DuoBridgePendingRoute[];
+  preferredSpots: Record<string, DuoBridgePreferredSpotEntry>;
+  receipts: DuoBridgeReceipt[];
+}
+
 export interface TripState {
   readonly version: 1;
   /** 世界时钟基准。`null` = 还没建立，第一次巡检时建立。 */
@@ -811,8 +860,8 @@ export interface TripState {
   spotVisits?: readonly SpotVisit[];
   /** 单 33：景点排布提醒/兜底幂等标记，键 `${dateKey}|${half}`（保留最近 60 个）。 */
   spotPlanMarkers?: Readonly<Record<string, SpotPlanMarker>>;
-  /** 单 34 预留：同行约定偏好景点（按城 id）。 */
-  duoBridge?: { readonly preferredSpots?: Readonly<Record<string, readonly string[]>> } | null;
+  /** 单 34：同行约定偏好景点与桥接状态（含单 33 preferredSpots 置顶）。 */
+  duoBridge?: DuoBridgeState | null;
   /**
    * 已经**提醒过她**的邀约 id（每条只提醒一次，最多留 50 条）。
    *
@@ -1546,17 +1595,126 @@ export class StateStore {
       duoBridge: (() => {
         const d = r.duoBridge;
         if (!d || typeof d !== 'object' || Array.isArray(d)) return null;
-        const rawPref = (d as Record<string, unknown>).preferredSpots;
-        if (!rawPref || typeof rawPref !== 'object' || Array.isArray(rawPref)) return null;
-        const preferredSpots: Record<string, string[]> = {};
-        for (const [cityId, list] of Object.entries(rawPref as Record<string, unknown>)) {
-          if (!cityId || !Array.isArray(list)) continue;
-          const clean = [...new Set(list
+        const o = d as Record<string, unknown>;
+        const clip = (v: unknown, max: number): string => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+        const appliedAgreementIds = [...new Set(
+          (Array.isArray(o.appliedAgreementIds) ? o.appliedAgreementIds : [])
             .filter((x): x is string => typeof x === 'string' && !!x.trim())
-            .map((x) => x.trim().slice(0, 60)))].slice(0, 16);
-          if (clean.length) preferredSpots[cityId] = clean;
+            .map((x) => x.trim().slice(0, 120)),
+        )].slice(-200);
+
+        const pendingRoutes: DuoBridgePendingRoute[] = [];
+        if (Array.isArray(o.pendingRoutes)) {
+          for (const raw of o.pendingRoutes) {
+            if (pendingRoutes.length >= 2) break;
+            if (!raw || typeof raw !== 'object') continue;
+            const pr = raw as Record<string, unknown>;
+            const agreementId = clip(pr.agreementId, 120);
+            if (!agreementId) continue;
+            const metaRaw = pr.meta && typeof pr.meta === 'object' ? (pr.meta as Record<string, unknown>) : {};
+            const ids = Array.isArray(metaRaw.withPetIds)
+              ? metaRaw.withPetIds.filter((x): x is string => typeof x === 'string' && !!x.trim()).map((x) => x.trim().slice(0, 64)).slice(0, 8)
+              : [];
+            const names = Array.isArray(metaRaw.withPetNames)
+              ? metaRaw.withPetNames.filter((x): x is string => typeof x === 'string' && !!x.trim()).map((x) => x.trim().slice(0, 40)).slice(0, 8)
+              : [];
+            const meta = {
+              withPetId: clip(metaRaw.withPetId, 64) || ids[0] || '',
+              withPetName: clip(metaRaw.withPetName, 40) || names[0] || '',
+              withPetIds: ids,
+              withPetNames: names,
+              transportMode: clip(metaRaw.transportMode, 20) || '高铁',
+              budgetSplit: clip(metaRaw.budgetSplit, 20) || 'AA',
+            };
+            const stops: DuoBridgePendingStop[] = [];
+            for (const sr of Array.isArray(pr.stops) ? pr.stops : []) {
+              if (stops.length >= 3) break;
+              if (!sr || typeof sr !== 'object') continue;
+              const so = sr as Record<string, unknown>;
+              const cityId = clip(so.cityId, 64);
+              const city = clip(so.city, 40);
+              if (!cityId || !city) continue;
+              const rawDays = Number(so.days);
+              if (!Number.isFinite(rawDays)) continue;
+              const days = Math.min(14, Math.max(1, Math.floor(rawDays)));
+              const spots = [...new Set((Array.isArray(so.preferredSpots) ? so.preferredSpots : [])
+                .filter((x): x is string => typeof x === 'string' && !!x.trim())
+                .map((x) => x.trim().slice(0, 40)))].slice(0, 12);
+              const idx = Number.isInteger(Number(so.stopIndex)) ? Math.max(0, Number(so.stopIndex)) : stops.length;
+              stops.push({ stopIndex: idx, cityId, city, days, preferredSpots: spots });
+            }
+            if (!stops.length) continue;
+            const nextIndex = Math.max(0, Math.min(stops.length, Number.isFinite(Number(pr.nextIndex)) ? Math.floor(Number(pr.nextIndex)) : 0));
+            pendingRoutes.push({
+              agreementId,
+              ...(clip(pr.tripId, 120) ? { tripId: clip(pr.tripId, 120) } : {}),
+              meta,
+              stops,
+              nextIndex,
+              acceptedAtIso: clip(pr.acceptedAtIso, 64) || new Date(0).toISOString(),
+            });
+          }
         }
-        return Object.keys(preferredSpots).length ? { preferredSpots } : null;
+
+        const preferredSpots: Record<string, DuoBridgePreferredSpotEntry> = {};
+        const rawPref = o.preferredSpots;
+        if (rawPref && typeof rawPref === 'object' && !Array.isArray(rawPref)) {
+          let count = 0;
+          for (const [cityId, entry] of Object.entries(rawPref as Record<string, unknown>)) {
+            if (count >= 40) break;
+            const key = clip(cityId, 64);
+            if (!key) continue;
+            let list: unknown = entry;
+            let agreementId = '';
+            let recordedAtIso = '';
+            if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+              const eo = entry as Record<string, unknown>;
+              list = eo.spots;
+              agreementId = clip(eo.agreementId, 120);
+              recordedAtIso = clip(eo.recordedAtIso, 64);
+            }
+            if (!Array.isArray(list)) continue;
+            const spots = [...new Set(list
+              .filter((x): x is string => typeof x === 'string' && !!x.trim())
+              .map((x) => x.trim().slice(0, 40)))].slice(0, 40);
+            if (!spots.length) continue;
+            preferredSpots[key] = { agreementId, spots, recordedAtIso };
+            count += 1;
+          }
+        }
+
+        const receipts: DuoBridgeReceipt[] = [];
+        if (Array.isArray(o.receipts)) {
+          for (const raw of o.receipts) {
+            if (!raw || typeof raw !== 'object') continue;
+            const ro = raw as Record<string, unknown>;
+            const agreementId = clip(ro.agreementId, 120);
+            if (!agreementId) continue;
+            const stopIndex = Number(ro.stopIndex);
+            if (!Number.isInteger(stopIndex) || stopIndex < 0) continue;
+            const status = ro.status === 'applied' || ro.status === 'rejected' || ro.status === 'ignored' ? ro.status : null;
+            if (!status) continue;
+            const appliedAtMs = Number.isFinite(Number(ro.appliedAtMs)) ? Math.floor(Number(ro.appliedAtMs)) : 0;
+            const worldAtMs = Number.isFinite(Number(ro.worldAtMs)) ? Math.floor(Number(ro.worldAtMs)) : 0;
+            receipts.push({
+              agreementId,
+              stopIndex,
+              status,
+              ...(clip(ro.code, 60) ? { code: clip(ro.code, 60) } : {}),
+              ...(clip(ro.reason, 300) ? { reason: clip(ro.reason, 300) } : {}),
+              ...(clip(ro.cityId, 64) ? { cityId: clip(ro.cityId, 64) } : {}),
+              appliedAtMs,
+              worldAtMs,
+            });
+          }
+        }
+        const keptReceipts = receipts.slice(-100);
+        const hasAny = appliedAgreementIds.length > 0
+          || pendingRoutes.length > 0
+          || Object.keys(preferredSpots).length > 0
+          || keptReceipts.length > 0;
+        if (!hasAny) return null;
+        return { appliedAgreementIds, pendingRoutes, preferredSpots, receipts: keptReceipts };
       })(),
       // 老状态里没有这一格：当她手上没车。
       car: (() => {

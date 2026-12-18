@@ -132,7 +132,9 @@ export interface OpenSpotPoolOptions {
   readonly planPatches?: readonly { readonly dateKey?: string; readonly cityId?: string; readonly spot?: string; readonly kind?: string }[];
   /** 同行约定偏好景点（或由 duoBridge.preferredSpots[city.id] 取）。 */
   readonly duoPreferred?: readonly string[];
-  readonly duoBridge?: { readonly preferredSpots?: Readonly<Record<string, readonly string[]>> } | null;
+  readonly duoBridge?: {
+    readonly preferredSpots?: Readonly<Record<string, readonly string[] | { readonly spots?: readonly string[] }>>;
+  } | null;
   /** 最多返回数（默认 8）。 */
   readonly limit?: number;
 }
@@ -181,9 +183,9 @@ export function buildOpenSpotPool(
   const isOpen = (s: string): boolean => resolveSpotAvailability(s, weekday).status === 'open';
   const available = (s: string): boolean => isOpen(s) && !visited.has(s) && !planned.has(s);
 
+  const prefEntry = opts.duoBridge?.preferredSpots?.[city.id];
   const preferredRaw = opts.duoPreferred
-    ?? opts.duoBridge?.preferredSpots?.[city.id]
-    ?? [];
+    ?? (Array.isArray(prefEntry) ? prefEntry : (prefEntry?.spots ?? []));
   const limit = Math.max(1, Math.min(8, Math.floor(opts.limit ?? 8)));
   const out: OpenSpotCandidate[] = [];
   const seen = new Set<string>();

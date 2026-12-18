@@ -493,6 +493,16 @@ export interface PublicInput {
   readonly weatherCode?: 'clear' | 'rain' | 'snow' | 'wind' | 'hot' | 'cold';
   readonly upcomingTripDays?: number | null;
   readonly outfit?: { readonly hint: string; readonly text: string; readonly dateKey: string; readonly updatedAt: string } | null;
+  /** 单 34：只读公开投影——想去清单（城名/偏好标签，≤20 条×40 字、总长≤300）。 */
+  readonly wishlist?: readonly string[];
+  /** 单 34：只读公开投影——当前计划路线（无计划 null）。 */
+  readonly plannedRoute?: {
+    readonly toCity?: string;
+    readonly toCityId?: string;
+    readonly days?: number;
+    readonly transportMode?: string;
+    readonly userSpots?: readonly string[];
+  } | null;
 }
 
 /**
@@ -578,6 +588,8 @@ export function publicSnapshot(input: PublicInput): Record<string, unknown> {
     ...(input.weatherCode ? { weatherCode: input.weatherCode } : {}),
     ...(input.upcomingTripDays !== undefined ? { upcomingTripDays: input.upcomingTripDays } : {}),
     ...(input.outfit ? { outfit: { ...input.outfit } } : {}),
+    ...(input.wishlist ? { wishlist: [...input.wishlist] } : {}),
+    ...(input.plannedRoute !== undefined ? { plannedRoute: input.plannedRoute ? { ...input.plannedRoute } : null } : {}),
     rides: {
       supported: true,
       spendEnabled: money.enabled,

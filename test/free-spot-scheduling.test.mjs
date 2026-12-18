@@ -1155,7 +1155,7 @@ test('判据5：state normalize 校验新字段（spotVisits 去重 200、marker
     assert.ok(loaded.state.spotVisits.some((x) => x.spot === 'spot-229'));
     assert.equal(Object.keys(loaded.state.spotPlanMarkers).length, 60, 'markers 保留最近 60 个 key');
     assert.ok(!('bad-key' in loaded.state.spotPlanMarkers));
-    assert.deepEqual(loaded.state.duoBridge.preferredSpots.chengdu, ['锦里']);
+    assert.deepEqual(loaded.state.duoBridge.preferredSpots.chengdu.spots, ['锦里']);
     assert.equal(loaded.state.planPatches.length, 2, '非法 until / autoOriginSpot 的 Patch 应被丢弃');
     assert.equal(loaded.state.planPatches[0].until, 11.5);
     assert.equal(loaded.state.planPatches[0].fallback, false);
