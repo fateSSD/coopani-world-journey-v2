@@ -21,6 +21,8 @@ import { vistaOf } from '../geo/cities.ts';
 import { playLine } from '../geo/city-play.ts';
 import { pickSpotExtra, beachPlay, hotelEvening, idleSpots, spotRideOptions, type Leisure } from './leisure.ts';
 import { dineWith, midWith, nightWith, warmthStep } from '../mate-talk.ts';
+import { resolveDaySchedule, type ResolvedDaySchedule, type DayScheduleConfig } from '../config.ts';
+export { resolveDaySchedule, type ResolvedDaySchedule, type DayScheduleConfig } from '../config.ts';
 
 export type BeatKind =
   | 'arrive' | 'wake' | 'sunrise' | 'breakfast' | 'activity'
@@ -1046,10 +1048,28 @@ export function planDay(args: {
    * 不传 = 0（刚认识），跟老版本的行为一致。
    */
   readonly warmth?: number;
+  /**
+   * 作息与三餐时间（单 30）。不传 = 默认 7 / 7.5 / 12.5 / 18.5 / 23。
+   * 传部分字段或已归一化的结果都行，内部统一过 `resolveDaySchedule` 保证不倒挂。
+   */
+  schedule?: ResolvedDaySchedule | DayScheduleConfig;
 }): DayPlan {
   const { city, dateKey, shape, lodging } = args;
   const rnd = args.rnd ?? Math.random;
   const dayIdx = args.dayIndex ?? 0;
+  /** 全路径统一用的作息表（单 30）：起床/三餐/睡觉与回酒店基线。 */
+  const sched = resolveDaySchedule(args.schedule);
+  /** 回酒店基线：无夜游 min(sleep-1, max(dinner+1.5, 20))，有夜游 min(sleep-0.5, max(dinner+2.5, 21.5))。 */
+  const hotelNoNight = Math.min(sched.sleepHour - 1, Math.max(sched.dinnerHour + 1.5, 20));
+  const hotelNight = Math.min(sched.sleepHour - 0.5, Math.max(sched.dinnerHour + 2.5, 21.5));
+  /** 夜游起点：默认保持 20.25，随晚饭/睡觉时间自适应且不晚于回酒店。 */
+  const nightHour = Math.min(hotelNight - 0.25, Math.max(sched.dinnerHour + 1.75, sched.dinnerHour + 0.25));
+  /**
+   * 景点起止窗（单 30）：上午起点按 `max(breakfastHour + 1, 9)`、下午起点按
+   * `max(lunchHour + 1.5, 14)`；+0.5 是原排表 9.5 / 14.5 的基线偏移，保证默认零回归。
+   */
+  const morningStart = Math.max(sched.breakfastHour + 1, 9) + 0.5;
+  const afternoonStart = Math.max(sched.lunchHour + 1.5, 14) + 0.5;
 
   const dayUtc = new Date(`${dateKey}T12:00:00Z`);
   const dayNum = Math.floor(Date.parse(`${dateKey}T00:00:00Z`) / 86_400_000);
@@ -1100,6 +1120,10 @@ export function planDay(args: {
    */
   const SPAN_AM = 2.25;
   const SPAN_PM = 3.25;
+  /** 上午结束不晚于午饭前 0.5 小时，下午结束不晚于晚饭前 0.5 小时。 */
+  const amSpan = Math.min(SPAN_AM, Math.max(0.75, sched.lunchHour - 0.5 - morningStart));
+  const pmSpan = Math.max(0.75, Math.min(SPAN_PM, sched.dinnerHour - 0.5 - afternoonStart));
+  const wholeDayEnd = Math.min(sched.dinnerHour - 0.5, 17.5);
 
   /**
    * 排一个「去哪儿」的节点，并给它一段持续时间。
@@ -1357,7 +1381,7 @@ export function planDay(args: {
      *
      * 判据：**到得晚，夜晚本来就是一件事。** 边界收到 21。
      */
-    if (at >= 21) return;
+    if (at >= sched.sleepHour - 2) return;
     /*
      * 2026-11-09：把**这家店真有的设施**传进去。
      * 原来只传档位，五星档一律给泳池 —— 挂着真店名就容易说错。
@@ -1388,7 +1412,7 @@ export function planDay(args: {
     extraCost += eve.price;
     /* 22:00 之前收摊：22:30 还去健身房，比不写更假。 */
     beats.push({
-      at: round15(Math.min(at + 0.75, 22)),
+      at: round15(Math.min(at + 0.75, sched.sleepHour - 1)),
       kind: 'hotel',
       what: withMate(eve.text),
       ...(eve.what ? { hotelAction: eve.what, hotelLabel: eve.item } : {}),
@@ -1609,53 +1633,58 @@ export function planDay(args: {
       push(start + 0.5, 'hotel', `凌晨到，先去办入住。住进${lodgingLabel(lodging)}。${lodging.feel}`);
       push(Math.min(6.5, start + 1), 'sleep', '倒头补觉');
       push(15, 'wake', '睡醒，缓过劲来');
-      push(18.5, 'dinner', `晚饭，${foodOf(2)}`);
-      if (nightOption) push(20.25, 'night', nightLine(nightOption));
-      stayIn(nightOption ? 21.5 : 20, `回${lodgingLabel(lodging)}。`);
-      push(23, 'sleep', '睡');
+      push(sched.dinnerHour, 'dinner', `晚饭，${foodOf(2)}`);
+      if (nightOption) push(nightHour, 'night', nightLine(nightOption));
+      stayIn(nightOption ? hotelNight : hotelNoNight, `回${lodgingLabel(lodging)}。`);
+      push(sched.sleepHour, 'sleep', '睡');
       return finish();
     }
 
     if (start >= 20) {
       // 八点以后到，只够进房间。这一晚没有别的。
       stayIn(start + 0.5, `住进${lodgingLabel(lodging)}。${lodging.feel}`);
-      push(Math.min(23.5, start + 2), 'sleep', '睡');
+      push(Math.min(sched.sleepHour + 0.5, start + 2), 'sleep', '睡');
       return finish();
     }
     if (start >= 17) {
-      if (nightOption) push(19.5, 'dinner', `晚饭，${foodOf(2)}`);
-      else push(18.5, 'dinner', `晚饭，${foodOf(2)}`);
-      if (nightOption) push(20.25, 'night', nightLine(nightOption));
-      stayIn(nightOption ? 21.5 : 20, `住进${lodgingLabel(lodging)}。${lodging.feel}`);
-      push(23, 'sleep', '睡');
+      const dinnerAt = nightOption
+        ? Math.max(sched.dinnerHour, Math.min(19.5, sched.sleepHour - 1))
+        : sched.dinnerHour;
+      push(dinnerAt, 'dinner', `晚饭，${foodOf(2)}`);
+      if (nightOption) push(nightHour, 'night', nightLine(nightOption));
+      stayIn(nightOption ? hotelNight : hotelNoNight, `住进${lodgingLabel(lodging)}。${lodging.feel}`);
+      push(sched.sleepHour, 'sleep', '睡');
       return finish();
     }
     if (start >= 13.5) {
-      if (!args.skipDaySpots) act(start + 1, `下午，${a0}`, a0, Math.max(1.5, 17.75 - start));
-      push(18.5, 'dinner', `晚饭，${foodOf(2)}`);
-      if (nightOption) push(20.25, 'night', nightLine(nightOption));
-      stayIn(nightOption ? 21.5 : 20, `住进${lodgingLabel(lodging)}。${lodging.feel}`);
-      push(23, 'sleep', '睡');
+      const actStart = Math.max(start + 1, afternoonStart);
+      if (!args.skipDaySpots) {
+        act(actStart, `下午，${a0}`, a0, Math.max(1.5, Math.min(17.75, sched.dinnerHour - 0.5) - actStart));
+      }
+      push(sched.dinnerHour, 'dinner', `晚饭，${foodOf(2)}`);
+      if (nightOption) push(nightHour, 'night', nightLine(nightOption));
+      stayIn(nightOption ? hotelNight : hotelNoNight, `住进${lodgingLabel(lodging)}。${lodging.feel}`);
+      push(sched.sleepHour, 'sleep', '睡');
       return finish();
     }
     if (start >= 11) {
-      push(12.5, 'lunch', `午饭，${foodOf(1)}`);
-      if (!args.skipDaySpots) act(14.5, `下午，${a1}`, a1, SPAN_PM);
-      push(18.5, 'dinner', `晚饭，${foodOf(2)}`);
-      if (nightOption) push(20.25, 'night', nightLine(nightOption));
-      stayIn(nightOption ? 21.5 : 20, `住进${lodgingLabel(lodging)}。${lodging.feel}`);
-      push(23, 'sleep', '睡');
+      push(sched.lunchHour, 'lunch', `午饭，${foodOf(1)}`);
+      if (!args.skipDaySpots) act(afternoonStart, `下午，${a1}`, a1, pmSpan);
+      push(sched.dinnerHour, 'dinner', `晚饭，${foodOf(2)}`);
+      if (nightOption) push(nightHour, 'night', nightLine(nightOption));
+      stayIn(nightOption ? hotelNight : hotelNoNight, `住进${lodgingLabel(lodging)}。${lodging.feel}`);
+      push(sched.sleepHour, 'sleep', '睡');
       return finish();
     }
     // 上午到：这一天还很长
-    if (start < 9) push(9, 'breakfast', `早饭，${foodOf(0)}`);
-    if (!args.skipDaySpots) act(10, a0, a0);
-    push(12.5, 'lunch', `午饭，${foodOf(1)}`);
-    if (!args.skipDaySpots) act(14.5, `下午，${a1}`, a1);
-    push(18.5, 'dinner', `晚饭，${foodOf(2)}`);
-    if (nightOption) push(20.25, 'night', nightLine(nightOption));
-    stayIn(nightOption ? 21.5 : 20, `住进${lodgingLabel(lodging)}。${lodging.feel}`);
-    push(23, 'sleep', '睡');
+    if (start < 9) push(Math.max(start + 0.5, sched.breakfastHour, 9), 'breakfast', `早饭，${foodOf(0)}`);
+    if (!args.skipDaySpots) act(Math.max(start + 1, sched.breakfastHour + 1, 10), a0, a0);
+    push(sched.lunchHour, 'lunch', `午饭，${foodOf(1)}`);
+    if (!args.skipDaySpots) act(afternoonStart, `下午，${a1}`, a1);
+    push(sched.dinnerHour, 'dinner', `晚饭，${foodOf(2)}`);
+    if (nightOption) push(nightHour, 'night', nightLine(nightOption));
+    stayIn(nightOption ? hotelNight : hotelNoNight, `住进${lodgingLabel(lodging)}。${lodging.feel}`);
+    push(sched.sleepHour, 'sleep', '睡');
     return finish();
   }
 
@@ -1668,13 +1697,14 @@ export function planDay(args: {
    * 而主人其实只说了一句「走吧」。
    */
   if (args.bare) {
-    push(7, 'wake', '起床');
-    push(7.5, 'breakfast', `早饭，${foodOf(0)}`);
-    push(12.5, 'lunch', `午饭，${foodOf(1)}`);
-    push(18.5, 'dinner', `晚饭，${foodOf(2)}`);
+    push(sched.wakeHour, 'wake', '起床');
+    push(sched.breakfastHour, 'breakfast', `早饭，${foodOf(0)}`);
+    push(sched.lunchHour, 'lunch', `午饭，${foodOf(1)}`);
+    push(sched.dinnerHour, 'dinner', `晚饭，${foodOf(2)}`);
     /* 不走 `stayIn()` —— 那套会按酒店设施生成「泳池/健身房」，自己家没有这些。 */
-    push(21, 'hotel', lodging.kind === '自己家' ? '回自己家，拖鞋一换就松下来' : `回${lodgingLabel(lodging)}`);
-    push(23, 'sleep', '睡');
+    push(Math.min(sched.sleepHour - 0.5, Math.max(21, hotelNoNight)),
+      'hotel', lodging.kind === '自己家' ? '回自己家，拖鞋一换就松下来' : `回${lodgingLabel(lodging)}`);
+    push(sched.sleepHour, 'sleep', '睡');
     return finish();
   }
   // 雨、雪、雾霾沙尘及 meals_only 模式都不排日出 —— 仅三餐模式不安排白天外出景点。
@@ -1700,22 +1730,29 @@ export function planDay(args: {
   if (canSunrise && sunriseHour !== null) {
     push(sunriseHour - 1.5, 'wake', `天没亮就起，为了赶日出（当地日出 ${fmtHour(sunriseHour)}）`);
     push(sunriseHour - 0.25, 'sunrise', `日出。${shape === 'last' ? '最后一天，专门为这个起的' : ''}`.trim());
-    push(sunriseHour + 1.5, 'breakfast', `看完回来吃早饭，${foodOf(0)}`);
+    const sunriseBreakfast = Math.max(sched.breakfastHour, sunriseHour + 1.5);
+    push(sunriseBreakfast, 'breakfast', `看完回来吃早饭，${foodOf(0)}`);
+    const sunriseActStart = Math.max(sunriseHour + 3.5, morningStart);
     if (!args.skipDaySpots) {
       act(
-        sunriseHour + 3.5, wholeDay ? dayLine : `上午，${spotA}`, spotA,
+        sunriseActStart, wholeDay ? dayLine : `上午，${spotA}`, spotA,
         // 「一整天都在山上」要撑到下午，不能只给上午那两个小时
-        wholeDay ? Math.max(SPAN_PM, 17.5 - (sunriseHour + 3.5)) : SPAN_AM,
+        wholeDay ? Math.max(SPAN_PM, wholeDayEnd - sunriseActStart) : amSpan,
       );
     }
-    push(12.5, 'lunch', `午饭，${foodOf(1)}`);
-    if (!wholeDay && !args.skipDaySpots) act(14.5, `下午，${spotB}`, spotB, SPAN_PM);
+    push(sched.lunchHour, 'lunch', `午饭，${foodOf(1)}`);
+    if (!wholeDay && !args.skipDaySpots) act(afternoonStart, `下午，${spotB}`, spotB, pmSpan);
   } else {
-    push(7, 'wake', '起床');
-    push(7.5, 'breakfast', `早饭，${foodOf(0)}`);
-    if (!args.skipDaySpots) act(9.5, dayLine, spotA, wholeDay ? Math.max(SPAN_PM, 17.5 - 9.5) : SPAN_AM);
-    push(12.5, 'lunch', `午饭，${foodOf(1)}`);
-    if (!wholeDay && !args.skipDaySpots) act(14.5, `下午，${spotB}`, spotB, SPAN_PM);
+    push(sched.wakeHour, 'wake', '起床');
+    push(sched.breakfastHour, 'breakfast', `早饭，${foodOf(0)}`);
+    if (!args.skipDaySpots) {
+      act(
+        morningStart, dayLine, spotA,
+        wholeDay ? Math.max(SPAN_PM, wholeDayEnd - morningStart) : amSpan,
+      );
+    }
+    push(sched.lunchHour, 'lunch', `午饭，${foodOf(1)}`);
+    if (!wholeDay && !args.skipDaySpots) act(afternoonStart, `下午，${spotB}`, spotB, pmSpan);
   }
   /*
    * 赶上当地的时节就单独说一句。
@@ -1724,18 +1761,18 @@ export function planDay(args: {
    * 位置放在下午活动之后、晚饭之前：那时候天还亮着，节日多半正在街面上。
    */
   const fest = args.skipDaySpots ? null : festivalOn(city, dateKey);
-  if (fest) push(16.75, 'activity', `赶上${fest.name}。${fest.what}`);
-  push(18.5, 'dinner', `晚饭，${foodOf(2)}`);
+  if (fest) push(Math.max(15, Math.min(16.75, sched.dinnerHour - 0.75)), 'activity', `赶上${fest.name}。${fest.what}`);
+  push(sched.dinnerHour, 'dinner', `晚饭，${foodOf(2)}`);
   if (nightOption) {
-    push(20.25, 'night', nightLine(nightOption));
-    stayIn(21.5, `回${lodgingLabel(lodging)}。${lodging.feel}`);
+    push(nightHour, 'night', nightLine(nightOption));
+    stayIn(hotelNight, `回${lodgingLabel(lodging)}。${lodging.feel}`);
   } else {
     // 这条就是需求里那句「八点以后没夜里的活动就回酒店」。
     // 但「为什么没活动」要说对：下雨和这城本来没夜生活，是两回事。
     const why = nightWet ? '外面在下雨，没什么可去的' : '这边晚上没什么非做不可的';
-    stayIn(20, `回${lodgingLabel(lodging)}。${why}，早点回。${lodging.feel}`);
+    stayIn(hotelNoNight, `回${lodgingLabel(lodging)}。${why}，早点回。${lodging.feel}`);
   }
-  push(23, 'sleep', '睡');
+  push(sched.sleepHour, 'sleep', '睡');
   return finish();
 
   function finish(): DayPlan {
@@ -1758,7 +1795,7 @@ export function planDay(args: {
     const daysInMonth = new Date(Date.UTC(Number(dateKey.slice(0, 4)), m, 0)).getUTCDate();
     // 到达日不提：那一天她在换地方，本来就不会坐下来写月报。
     if (shape !== 'arrival' && Number.isFinite(daysInMonth) && d === daysInMonth) {
-      push(8, 'beat', '这个月最后一天了');
+      push(Math.max(8, sched.breakfastHour + 0.25), 'beat', '这个月最后一天了');
     }
     /*
      * 一年的最后一天再补一句。
@@ -1767,7 +1804,7 @@ export function planDay(args: {
      * 放在 8.5：跟月报那句挤在同一个早上，但排在它后面，先写月报再写年报。
      */
     if (shape !== 'arrival' && m === 12 && Number.isFinite(daysInMonth) && d === daysInMonth) {
-      push(8.5, 'beat', '今年最后一天了');
+      push(Math.max(8.5, sched.breakfastHour + 0.5), 'beat', '今年最后一天了');
     }
     beats.sort((a, b) => a.at - b.at);
 
@@ -1796,6 +1833,12 @@ export function planDay(args: {
     };
   }
 }
+
+/**
+ * 策划单里的名字（`buildDayPlan`）指向本仓既有入口 `planDay`；
+ * 两者同一实现，提供别名方便调用方按单号文档查找。
+ */
+export const buildDayPlan = planDay;
 
 /**
  * 城内怎么走。

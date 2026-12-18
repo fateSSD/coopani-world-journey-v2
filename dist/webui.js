@@ -298,6 +298,17 @@ const TEXT = {
     inviteFrom: '从 {n} 出发',
     inviteNear: '就在她这儿',
     inviteGoSee: '去聊天里让她接',
+    scheduleTitle: '作息与三餐时间',
+    scheduleHint: '每天几点起床、睡觉，三顿饭什么时候吃。支持 8.5 或 08:30 写法；保存后立即生效，顺序倒挂会自动顺延。',
+    scheduleWake: '起床',
+    scheduleSleep: '睡觉',
+    scheduleBreakfast: '早饭',
+    scheduleLunch: '午饭',
+    scheduleDinner: '晚饭',
+    scheduleSave: '保存作息',
+    scheduleSaving: '保存中…',
+    scheduleSaved: '已保存并生效',
+    scheduleFail: '没保存上：',
   },
   en: {
     eyebrow: 'Right now',
@@ -567,6 +578,17 @@ const TEXT = {
     inviteFrom: 'from {n}',
     inviteNear: 'right here',
     inviteGoSee: 'Ask her in chat to take it',
+    scheduleTitle: 'Daily schedule & meals',
+    scheduleHint: 'When she wakes, sleeps and eats. Accepts 8.5 or 08:30; saved changes apply immediately and inversions are auto-ordered.',
+    scheduleWake: 'Wake',
+    scheduleSleep: 'Sleep',
+    scheduleBreakfast: 'Breakfast',
+    scheduleLunch: 'Lunch',
+    scheduleDinner: 'Dinner',
+    scheduleSave: 'Save schedule',
+    scheduleSaving: 'Saving…',
+    scheduleSaved: 'Saved and applied',
+    scheduleFail: 'Could not save: ',
   },
 };
 
@@ -1527,6 +1549,76 @@ const panels = {
         planForm.append(planCity, planDays, planSpot, planAdd);
         planBox.append(el('h3', 'jr-plan-title', T.planTitle), planList, planForm, planMsg);
 
+        /* ---- 作息与三餐时间（单 30）：五项时间，保存即生效并显示校验提示 ---- */
+        const schedBox = el('section', 'jr-schedule');
+        const schedFields = [
+          ['wakeHour', T.scheduleWake],
+          ['sleepHour', T.scheduleSleep],
+          ['breakfastHour', T.scheduleBreakfast],
+          ['lunchHour', T.scheduleLunch],
+          ['dinnerHour', T.scheduleDinner],
+        ];
+        const schedInputs = {};
+        const schedGrid = el('div', 'jr-schedule-grid');
+        for (const [key, label] of schedFields) {
+          const item = el('label', 'jr-schedule-item');
+          const inp = el('input', 'jr-schedule-in');
+          inp.type = 'text';
+          inp.inputMode = 'decimal';
+          inp.name = key;
+          inp.placeholder = '07:30';
+          item.append(el('span', 'jr-schedule-label', label), inp);
+          schedGrid.append(item);
+          schedInputs[key] = inp;
+        }
+        const schedSave = el('button', 'jr-btn jr-btn-primary', T.scheduleSave);
+        schedSave.type = 'button';
+        const schedMsg = el('p', 'jr-schedule-msg', '');
+        schedBox.append(
+          el('h3', 'jr-plan-title', T.scheduleTitle),
+          el('p', 'jr-meet-lead', T.scheduleHint),
+          schedGrid,
+          schedSave,
+          schedMsg,
+        );
+        const schedClock = (h) => {
+          const norm = ((Number(h) % 24) + 24) % 24;
+          const whole = Math.floor(norm);
+          const mins = Math.round((norm - whole) * 60);
+          const hh = mins === 60 ? (whole + 1) % 24 : whole;
+          const mm = mins === 60 ? 0 : mins;
+          return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+        };
+        schedSave.addEventListener('click', () => {
+          const patch = {};
+          for (const [key] of schedFields) {
+            const raw = String(schedInputs[key].value || '').trim();
+            if (!raw) continue;
+            const hm = /^(\d{1,2}):(\d{2})$/.exec(raw);
+            if (hm) {
+              const h = Number(hm[1]);
+              const m = Number(hm[2]);
+              if (!(h >= 0 && h <= 26 && m >= 0 && m < 60)) {
+                schedMsg.textContent = `${T.scheduleFail}${raw}`;
+                return;
+              }
+            } else if (!Number.isFinite(Number(raw))) {
+              schedMsg.textContent = `${T.scheduleFail}${raw}`;
+              return;
+            }
+            patch[key] = raw;
+          }
+          schedSave.disabled = true;
+          schedSave.textContent = T.scheduleSaving;
+          ctx.invoke('saveSchedule', [patch])
+            .then((res) => {
+              schedMsg.textContent = (res && res.message) || T.scheduleSaved;
+              return load();
+            })
+            .catch((e) => { schedMsg.textContent = `${T.scheduleFail}${why(T, e)}`; })
+            .finally(() => { schedSave.disabled = false; schedSave.textContent = T.scheduleSave; });
+        }, { signal: ctx.signal });
+
         planAdd.addEventListener('click', () => {
           const city = planCity.value.trim();
           if (!city) {
@@ -1546,12 +1638,18 @@ const panels = {
             .finally(() => { planAdd.disabled = false; });
         });
 
-        app.append(head, errBanner, alertBox, askBox, announceBox, homeBox, rideBox, commuteBox, guide, legBox, facts, planBox, meetBox, nextBox, helpBox, foot, fbSlot);
+        app.append(head, errBanner, alertBox, askBox, announceBox, homeBox, rideBox, commuteBox, guide, legBox, facts, planBox, schedBox, meetBox, nextBox, helpBox, foot, fbSlot);
 
         const render = (s) => {
           errBanner.hidden = true;
           errBanner.replaceChildren();
           app.dataset.mode = s.mode;
+          if (s.schedule) {
+            for (const [key] of schedFields) {
+              const inp = schedInputs[key];
+              if (document.activeElement !== inp) inp.value = schedClock(s.schedule[key]);
+            }
+          }
           /*
            * 版本徽章。`dataset.new` 同时是样式开关和可测标记 ——
            * CSS 里 `[data-new="1"]` 换成实心胶囊。

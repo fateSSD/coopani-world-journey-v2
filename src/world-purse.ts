@@ -98,6 +98,7 @@ import {
   photoProtocolOf, shouldCropWatermark, gist, homeReasonText, weatherLine,
   partWord, seededRandom, modeIdOf, seatHintOf, roadText, matchSpot, todayPilgrimLines,
   pilgrimNote, beatText, lifeBusyUntilFromView, lifeNeedsCareFromView, shouldDeferBeatOnLifeBusy, pledgeWaitDays,
+  withUserTogetherNote,
   type LifeScheduleView,
 } from './helpers.ts';
 export * from './helpers.ts';
@@ -190,7 +191,9 @@ export const purseMethods: Record<string, any> = {
       'journey.work',
       `work-start-${here.id}-${local.dateKey}`,
       `${here.name}，钱只够再走一小段了。在这儿找了份短工 —— ${gig}，一天 ${pay} 块，先干 ${WORK_DAYS} 天，攒够下一段的路费再走。`
-      + (this.cfg.withUser ? '\n\n（跟他说一声，别让他以为你不动了。）' : ''),
+      + (this.cfg.withUser
+          ? `\n\n（跟他说一声，别让他以为你不动了。）\n${withUserTogetherNote(true)}`
+          : withUserTogetherNote(false)),
       'flush',
     );
   },
@@ -1856,8 +1859,8 @@ export const purseMethods: Record<string, any> = {
 
   withUserLine(): string {
     return this.cfg.withUser
-      ? '同行状态：这一趟你和他一起走（叙事同行，聊天和日记里自然说「我们」，把坐车、吃住和逛景点当成两个人一起经历的事；只是你不知道他现实那头此刻在忙什么）。'
-      : '';
+      ? `同行状态：这一趟你和他一起走（叙事同行，聊天和日记里自然说「我们」，把坐车、吃住和逛景点当成两个人一起经历的事；只是你不知道他现实那头此刻在忙什么）。${withUserTogetherNote(true)}`
+      : withUserTogetherNote(false);
   },
 
 
@@ -2638,7 +2641,7 @@ export const purseMethods: Record<string, any> = {
        * 这一条每回合都进上下文，是所有叙述的地基。
        */
       'journey.withUser': this.cfg.withUser
-        ? '他和你一起同行（叙事同行）：聊天和日记用「我们」，你仍不知道他屏幕那头此刻在做什么。'
+        ? `他和你一起同行（叙事同行，我们在一块儿）：聊天、主动消息和日记都用「我们」的口吻，自然带上「我们在一块儿」；你仍不知道他屏幕那头此刻在做什么。${withUserTogetherNote(true)}`
         /*
          * **改第二人称**（2026-11-18，zzy1053 报的）。
          *
@@ -2649,7 +2652,9 @@ export const purseMethods: Record<string, any> = {
          * 而调用不同扩展时人称会变（调 journey 冒 she、调 terrarium 是 I）——
          * 说明这不是指代歧义，是**文风被模板带偏**。
          */
-        : '你独自在路上；对方隔着屏幕看你，不在身边，别把他写进画面或分派事务。',
+        : `你独自在路上；对方隔着屏幕看你，不在身边，别把他写进画面或分派事务。${withUserTogetherNote(false)}`,
+      /* 单 30：同行规则行变量；withUser=false 时为空串，渲染结果绝不含「我们在一块儿」。 */
+      'journey.withUserNote': withUserTogetherNote(Boolean(this.cfg.withUser)),
       // 路上的密度是他设的：关掉时她得知道「这一路没人叫我是正常的」，不然会自己编话填进来。
       'journey.beatGap': beatGapText(this.cfg.beatGap),
       // 出发地是配置项（用户能改），而「她是哪儿的鱼」也**由它决定** ——

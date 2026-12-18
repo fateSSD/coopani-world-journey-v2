@@ -686,6 +686,18 @@ export function pilgrimNote(p: Pilgrim): string {
   return `这地方也出现在：${p.works.map((w) => `《${w.title}》——${w.scene}`).join('；')}`;
 }
 
+/**
+ * 同行提示（单 30 · 问题 #6）。
+ *
+ * `withUser === true` 时返回明确包含「我们在一块儿」的同行提示，供所有主动消息与说说提示出口
+ * 统一拼入；`withUser === false` 时严格返回空串，确保单人旅行提示里绝不出现「我们在一块儿」。
+ */
+export function withUserTogetherNote(withUser: boolean): string {
+  return withUser
+    ? '（我们在一块儿：发说说和主动消息时自然带上「我们在一块儿」或「我们」，按两人同行的口吻叙述）'
+    : '';
+}
+
 export function beatText(
   city: City, plan: DayPlan, kind: string, at: number, what: string, pilgrim?: Pilgrim,
 ): string {

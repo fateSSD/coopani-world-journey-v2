@@ -10,7 +10,7 @@ import { hostname } from 'node:os';
 import type {
   Logger, ToolDef, World, WorldHost, WorldWebUiDecl, TriggerMode, BlobInput, EventEnvelope, WorldLamp,
 } from 'cortico/core/types.ts';
-import { JOURNEY_ID, journeyConfigGroups, type JourneyConfigSection } from './config.ts';
+import { JOURNEY_ID, journeyConfigGroups, resolveDaySchedule, type JourneyConfigSection } from './config.ts';
 import { cityByName, cityById, CITIES, terrainOf, type City } from './geo/cities.ts';
 import { spotKindLine } from './geo/spot-profile.ts';
 import { distanceKm } from './geo/distance.ts';
@@ -101,7 +101,7 @@ import {
   photoProtocolOf, shouldCropWatermark, gist, homeReasonText, weatherLine,
   partWord, seededRandom, modeIdOf, roadText, matchSpot, todayPilgrimLines, clockInText,
   pilgrimNote, beatText, stripClashClock, lifeBusyUntilFromView, lifeNeedsCareFromView, dailyErrandHint,
-  MEAL_LIKE_TEXT, REST_LIKE_TEXT, shouldDeferBeatOnLifeBusy,
+  MEAL_LIKE_TEXT, REST_LIKE_TEXT, shouldDeferBeatOnLifeBusy, withUserTogetherNote,
   type LifeScheduleView,
 } from './helpers.ts';
 export * from './helpers.ts';
@@ -118,6 +118,12 @@ export * from './helpers.ts';
  * 判据：**容差是给口误留的，不是给「差不多那个意思」留的。**
  */
 export const SLOT_NEAR_HOURS = 0.25;
+
+/** 单 30：给主动消息/节拍文本接上 withUser 的「我们在一块儿」提示（false 时原样返回）。 */
+function planTogetherText(text: string, withUser: boolean): string {
+  const note = withUserTogetherNote(withUser);
+  return note && !text.includes('我们在一块儿') ? `${text}\n${note}` : text;
+}
 
 /** `feedMealToLife()` 只需要宿主这几样东西 —— 抽成自由函数，手搭桩不必再补方法。 */
 export interface MealFeedCtx {
@@ -777,6 +783,8 @@ export const planMethods: Record<string, any> = {
       dayIndex: 0,
       noTaxi: true,
       comfortable: this.purseRich(),
+      /* 单 30：在家骨架也吃用户配置的作息与三餐时间。 */
+      schedule: resolveDaySchedule(this.cfg),
     });
   },
 
@@ -1043,6 +1051,8 @@ export const planMethods: Record<string, any> = {
         : undefined,
       /* 她的口味（2026-11-08）：不想再吃的不会再被排到。 */
       taste: this.tasteForPlan(),
+      /* 单 30：全路径接入可配置作息与三餐时间（缺省 100% 保持默认时点）。 */
+      schedule: resolveDaySchedule(this.cfg),
       rnd: seededRandom(planSeed),
       /* 包车还在服务时间内就全程用它（2026-11-11）。判据见 `charterNow()`。 */
       charter: this.charterNow() !== null,
@@ -1245,7 +1255,7 @@ export const planMethods: Record<string, any> = {
       await this.push(
         'journey.plan',
         `plan-drop-${moment.dateKey}-${spots}`,
-        `因为${reason}，原本安排的「${spots}」时间赶不上了，这一段先不去。`,
+        planTogetherText(`因为${reason}，原本安排的「${spots}」时间赶不上了，这一段先不去。`, Boolean(this.cfg.withUser)),
         'debounce',
       );
     }
@@ -1607,7 +1617,7 @@ export const planMethods: Record<string, any> = {
         ? { cityId: city.id, dateKey, hour: backfillHour, spot: backfillSpot }
         : null;
 
-      const reviewText = `${city.name}，当地 ${fmtHour(localNow)}。你离开的这 ${awayLabel}里，${summaryParts}。${tail}${reviewOfferTail}`;
+      const reviewText = planTogetherText(`${city.name}，当地 ${fmtHour(localNow)}。你离开的这 ${awayLabel}里，${summaryParts}。${tail}${reviewOfferTail}`, Boolean(this.cfg.withUser));
       await this.push('journey.beat', reviewKey, reviewText, 'flush', undefined, { tags: ['snapshot'] });
 
       if (canBackfillPhoto) {
@@ -1630,7 +1640,7 @@ export const planMethods: Record<string, any> = {
       ? `（中间跨过了 ${skipped} 个点，不用一条条补。）`
       : '';
 
-    const text = beatText(city, plan, last.kind, last.at, last.what, last.pilgrim) + skippedNote;
+    const text = planTogetherText(beatText(city, plan, last.kind, last.at, last.what, last.pilgrim) + skippedNote, Boolean(this.cfg.withUser));
     // 两类节点不单独叫醒她：
     //   `sleep` —— 每天都会发生的沉默时刻，说了也没意思；
     //   `arrive` —— 由 `journey.arrive` 事件负责，再推一遍就是同一件事说两遍。
@@ -1677,7 +1687,7 @@ export const planMethods: Record<string, any> = {
           clearPending();
           return null;
         }
-        const baseText = beatText(liveCity, this.plan, liveBeat.kind, liveBeat.at, liveBeat.what, liveBeat.pilgrim) + skippedNote;
+        const baseText = planTogetherText(beatText(liveCity, this.plan, liveBeat.kind, liveBeat.at, liveBeat.what, liveBeat.pilgrim) + skippedNote, Boolean(this.cfg.withUser));
         if (liveBeat.kind !== 'activity' || typeof this.autoPhotoOfferLine !== 'function') return baseText;
         const liveSpot = liveBeat.spot ?? spotFromBeat(liveBeat.what);
         const liveMoment = localMoment(this.worldNow(), liveCity.tz);
@@ -1690,7 +1700,7 @@ export const planMethods: Record<string, any> = {
           false,
           '',
         );
-        return baseText + liveOffer;
+        return planTogetherText(baseText + liveOffer, Boolean(this.cfg.withUser));
       },
     });
 
@@ -2174,8 +2184,8 @@ export const planMethods: Record<string, any> = {
         await this.push(
           'journey.car',
           `car-rent-${this.st.hereId}-${this.worldNow().getTime().toString(36)}`,
-          `在${here.name}通过鱼鱼出行租了辆房车${plateText}，${d.days} 天，租金 ${d.total} 块（一天 ${d.dailyRate}，由鱼鱼出行统一记账）。`
-          + '明天起城里开车去景点，晚上也能驻营地过夜。',
+          planTogetherText(`在${here.name}通过鱼鱼出行租了辆房车${plateText}，${d.days} 天，租金 ${d.total} 块（一天 ${d.dailyRate}，由鱼鱼出行统一记账）。`
+            + '明天起城里开车去景点，晚上也能驻营地过夜。', Boolean(this.cfg.withUser)),
           'flush',
         );
         return {
@@ -2225,8 +2235,8 @@ export const planMethods: Record<string, any> = {
     await this.push(
       'journey.car',
       `car-rent-${this.st.hereId}-${this.worldNow().getTime().toString(36)}`,
-      `在${here.name}租了辆车（${what}），${n} 天，${fee} 块。`
-      + '明天起城里那几个点开车去，油钱按公里算。',
+      planTogetherText(`在${here.name}租了辆车（${what}），${n} 天，${fee} 块。`
+        + '明天起城里那几个点开车去，油钱按公里算。', Boolean(this.cfg.withUser)),
       'flush',
     );
     return {

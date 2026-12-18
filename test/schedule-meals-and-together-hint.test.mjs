@@ -1,0 +1,367 @@
+/**
+ * 单 30：作息与三餐时间可配置 + 开启「一起走」时主动消息/说说提示带「我们在一块儿」。
+ *
+ * 判据 1–4：
+ * 1. 默认零回归：resolveDaySchedule() 精确 7 / 7.5 / 12.5 / 18.5 / 23，默认排表时点不变；
+ * 2. 自定义作息与三餐在 bare / 常规全日 / 到达日生效，且上午/下午景点不与饭点重叠；
+ * 3. 倒挂防呆：早饭早于起床时自动顺延，排表事件按 at 严格单调递增；
+ * 4. withUser 正反态：开启时全部主动消息与说说提示含「我们在一块儿」，关闭时一律不含。
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const { JourneyWorld, withUserTogetherNote } = await import('../src/world.ts');
+const { JOURNEY_DEFAULTS, resolveDaySchedule } = await import('../src/config.ts');
+const { planDay, buildDayPlan } = await import('../src/plan/dayplan.ts');
+const { cityById } = await import('../src/geo/cities.ts');
+
+const LODGING = { tier: 'budget', kind: '快捷酒店', name: '测试客栈', price: 120, feel: '干净利落。' };
+const XIAN = cityById('xian');
+const CUSTOM = { wakeHour: 8.5, breakfastHour: 9, lunchHour: 13, dinnerHour: 19.5, sleepHour: 23.5 };
+
+const byKind = (plan, kind) => plan.beats.filter((b) => b.kind === kind);
+
+function makeHost() {
+  const events = [];
+  return {
+    events,
+    host: {
+      log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} },
+      pushEvent: async (e) => {
+        const env = { ...e, cursor: events.length + 1, blobs: [] };
+        events.push(env);
+        return env;
+      },
+      store: {},
+      drainPendingEvents: async () => [],
+      modelFacts: { accepts: () => true },
+    },
+  };
+}
+
+test('判据1 默认零回归：resolveDaySchedule() 精确默认值，默认排表时点不变', () => {
+  const d = resolveDaySchedule();
+  assert.deepEqual(d, { wakeHour: 7, sleepHour: 23, breakfastHour: 7.5, lunchHour: 12.5, dinnerHour: 18.5 });
+  assert.equal(resolveDaySchedule(undefined).wakeHour, 7);
+  assert.equal(resolveDaySchedule({}).breakfastHour, 7.5);
+  // 非有限/非法值回退默认
+  assert.deepEqual(resolveDaySchedule({ wakeHour: Number.NaN, sleepHour: 'bad' }), d);
+
+  const plan = buildDayPlan({ city: XIAN, dateKey: '2026-11-10', shape: 'full', lodging: LODGING });
+  assert.equal(byKind(plan, 'wake')[0].at, 7);
+  assert.equal(byKind(plan, 'breakfast')[0].at, 7.5);
+  assert.equal(byKind(plan, 'lunch')[0].at, 12.5);
+  assert.equal(byKind(plan, 'dinner')[0].at, 18.5);
+  assert.equal(byKind(plan, 'sleep')[0].at, 23);
+  // 默认景点窗口保持 9.5 / 14.5，下午 17.75 收尾
+  const acts = byKind(plan, 'activity').filter((b) => b.until !== undefined);
+  assert.equal(acts[0].at, 9.5);
+  assert.equal(acts[0].until, 11.75);
+  assert.equal(acts[1].at, 14.5);
+  assert.equal(acts[1].until, 17.75);
+  // 默认零回归下 buildDayPlan 与 planDay 同一实现
+  assert.equal(buildDayPlan, planDay);
+});
+
+test('判据2 自定义作息与三餐生效：bare / 常规全日 / 到达日精确落点且景点不撞饭点', async () => {
+  // 嵌套 schedule 与扁平字段都认，HH:MM 也能解析
+  assert.deepEqual(resolveDaySchedule({ schedule: CUSTOM }), {
+    wakeHour: 8.5, sleepHour: 23.5, breakfastHour: 9, lunchHour: 13, dinnerHour: 19.5,
+  });
+  assert.deepEqual(resolveDaySchedule({ schedule: { wakeHour: '08:30', breakfastHour: '09:00', lunchHour: '13:00', dinnerHour: '19:30', sleepHour: '23:30' } }), {
+    wakeHour: 8.5, sleepHour: 23.5, breakfastHour: 9, lunchHour: 13, dinnerHour: 19.5,
+  });
+  // 睡觉输入 0..2 自动折算次日
+  assert.equal(resolveDaySchedule({ sleepHour: 0.5 }).sleepHour, 24.5);
+
+  // bare 骨架
+  const bare = buildDayPlan({ city: XIAN, dateKey: '2026-11-10', shape: 'full', lodging: LODGING, bare: true, schedule: CUSTOM });
+  assert.equal(byKind(bare, 'wake')[0].at, 8.5);
+  assert.equal(byKind(bare, 'breakfast')[0].at, 9);
+  assert.equal(byKind(bare, 'lunch')[0].at, 13);
+  assert.equal(byKind(bare, 'dinner')[0].at, 19.5);
+  assert.equal(byKind(bare, 'sleep')[0].at, 23.5);
+  assert.equal(byKind(bare, 'activity').length, 0, 'bare 不该排景点');
+
+  // 常规全日
+  const full = buildDayPlan({ city: XIAN, dateKey: '2026-11-10', shape: 'full', lodging: LODGING, schedule: CUSTOM });
+  assert.equal(byKind(full, 'wake')[0].at, 8.5);
+  assert.equal(byKind(full, 'breakfast')[0].at, 9);
+  assert.equal(byKind(full, 'lunch')[0].at, 13);
+  assert.equal(byKind(full, 'dinner')[0].at, 19.5);
+  assert.equal(byKind(full, 'sleep')[0].at, 23.5);
+  const am = byKind(full, 'activity').find((b) => b.until !== undefined && b.at < 13);
+  const pm = byKind(full, 'activity').find((b) => b.until !== undefined && b.at > 13);
+  assert.ok(am && pm, '常规全日应有上午/下午两段景点');
+  assert.ok(am.at >= 9 + 1, `上午景点应晚于早饭后 1 小时，实际 ${am.at}`);
+  assert.ok((am.until ?? 0) <= 13, `上午景点不应压到午饭：until=${am.until}`);
+  assert.ok(pm.at >= 13 + 1.5, `下午景点应晚于午饭后 1.5 小时，实际 ${pm.at}`);
+  assert.ok((pm.until ?? 0) <= 19.5 - 0.5, `下午景点不应压到晚饭：until=${pm.until}`);
+  for (const meal of ['breakfast', 'lunch', 'dinner']) {
+    const mAt = byKind(full, meal)[0].at;
+    for (const a of [am, pm]) {
+      assert.ok(!(mAt > a.at && mAt < (a.until ?? a.at)), `${meal}@${mAt} 与景点 ${a.at}..${a.until} 重叠`);
+    }
+  }
+  assert.equal(full.beats.every((b, i) => i === 0 || b.at >= full.beats[i - 1].at), true, '常规全日应时间递增');
+
+  // 到达日（上午 8 点到站）
+  const arrival = buildDayPlan({ city: XIAN, dateKey: '2026-11-10', shape: 'arrival', startHour: 8, lodging: LODGING, schedule: CUSTOM });
+  assert.equal(byKind(arrival, 'breakfast')[0].at, 9);
+  assert.equal(byKind(arrival, 'lunch')[0].at, 13);
+  assert.equal(byKind(arrival, 'dinner')[0].at, 19.5);
+  assert.equal(byKind(arrival, 'sleep')[0].at, 23.5);
+  const arrActs = byKind(arrival, 'activity');
+  assert.ok(arrActs.every((a) => a.at >= 9 + 1), '到达日上午景点应在早饭后');
+  assert.ok(arrActs.some((a) => a.at >= 13 + 1.5), '到达日下午景点应在午饭后');
+  for (const meal of ['breakfast', 'lunch', 'dinner']) {
+    const mAt = byKind(arrival, meal)[0].at;
+    for (const a of arrActs) {
+      if (a.until !== undefined) assert.ok(!(mAt > a.at && mAt < a.until), `${meal}@${mAt} 与到达日景点重叠`);
+    }
+  }
+  assert.equal(arrival.beats.every((b, i) => i === 0 || b.at >= arrival.beats[i - 1].at), true, '到达日应时间递增');
+
+  // WebUI 配置面板：存在「作息与三餐时间」设置项，保存即生效并给出校验/顺延提示
+  const webuiSrc = readFileSync(new URL('../dist/webui.js', import.meta.url), 'utf8');
+  assert.match(webuiSrc, /作息与三餐时间/, 'dist/webui.js 缺少「作息与三餐时间」设置项');
+  assert.match(webuiSrc, /saveSchedule/, 'dist/webui.js 未接到作息保存入口');
+  const dir = mkdtempSync(join(tmpdir(), 'jr-sched-save-'));
+  try {
+    const w = new JourneyWorld({
+      cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '兰州' },
+      dataDir: dir,
+      botName: '大肥鱼',
+      now: () => new Date('2026-11-24T04:00:00Z'),
+    });
+    const { host } = makeHost();
+    await w.start(host);
+    const ui = w.webUi();
+    assert.ok(ui && typeof ui.invoke === 'function', 'webUi 应可 invoke');
+    const before = await ui.invoke('now', 'snapshot', []);
+    assert.equal(before.schedule.wakeHour, 7);
+    const res = await ui.invoke('now', 'saveSchedule', [{
+      wakeHour: '08:30', breakfastHour: '07:30', lunchHour: 13, dinnerHour: 19.5, sleepHour: '23:30',
+    }]);
+    assert.equal(res.ok, true);
+    assert.equal(res.schedule.wakeHour, 8.5);
+    assert.equal(res.schedule.breakfastHour, 8.75, '倒挂早饭经保存应自动顺延');
+    assert.equal(res.schedule.lunchHour, 13);
+    assert.equal(res.schedule.dinnerHour, 19.5);
+    assert.equal(res.schedule.sleepHour, 23.5);
+    assert.match(res.message, /已保存并生效/);
+    assert.match(res.message, /自动调整为/);
+    assert.equal(w.cfg.wakeHour, 8.5, '保存即生效到活配置');
+    const after = await ui.invoke('now', 'snapshot', []);
+    assert.equal(after.schedule.wakeHour, 8.5);
+    assert.equal(after.schedule.breakfastHour, 8.75);
+    await w.stop?.();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('判据3 倒挂防呆：早饭早于起床自动顺延 >= 8.75，排表 at 严格单调递增', () => {
+  const d = resolveDaySchedule({ wakeHour: 8.5, breakfastHour: 7.5 });
+  assert.equal(d.wakeHour, 8.5);
+  assert.ok(d.breakfastHour >= 8.75, `早饭应顺延到 >=8.75，实际 ${d.breakfastHour}`);
+  assert.equal(d.breakfastHour, 8.75);
+  assert.ok(d.lunchHour > d.breakfastHour && d.dinnerHour > d.lunchHour && d.sleepHour > d.dinnerHour, '三餐与睡觉必须严格递增');
+
+  const plan = buildDayPlan({
+    city: XIAN, dateKey: '2026-11-10', shape: 'full', lodging: LODGING,
+    schedule: { wakeHour: 8.5, breakfastHour: 7.5 },
+  });
+  const wake = byKind(plan, 'wake')[0];
+  const breakfast = byKind(plan, 'breakfast')[0];
+  assert.equal(wake.at, 8.5);
+  assert.ok(breakfast.at >= 8.75, `排表早饭应在 8.75 之后，实际 ${breakfast.at}`);
+  assert.ok(breakfast.at > wake.at, '绝不能七点半吃饭八点半起床');
+  for (let i = 1; i < plan.beats.length; i++) {
+    assert.ok(
+      plan.beats[i].at > plan.beats[i - 1].at,
+      `事件 at 必须严格单调递增：第 ${i - 1} 个 ${plan.beats[i - 1].at}（${plan.beats[i - 1].kind}）→ 第 ${i} 个 ${plan.beats[i].at}（${plan.beats[i].kind}）`,
+    );
+  }
+});
+
+/** 跑一遍 withUser=true/false 的主干主动消息场景，返回事件与提示文案。 */
+async function runWithUserScenario(withUser) {
+  const dir = mkdtempSync(join(tmpdir(), `jr-single30-${withUser ? 'on' : 'off'}-`));
+  let cur = new Date('2026-11-24T04:00:00Z');
+  const w = new JourneyWorld({
+    cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '兰州', withUser, beatGap: 2 },
+    dataDir: dir,
+    botName: '大肥鱼',
+    now: () => cur,
+  });
+  const { host, events } = makeHost();
+  try {
+    await w.start(host);
+    const summaryHome = w.nowSummary();
+    const vars = w.envPromptVars();
+    const tpl = readFileSync(new URL('../ENV_PROMPT.md', import.meta.url), 'utf8');
+    const renderedEnv = tpl.replace(/\{\{([^}]+)\}\}/g, (_, k) => String(vars[k.trim()] ?? ''));
+    const sessionNotices = [summaryHome, renderedEnv, vars['journey.withUser'] ?? '', vars['journey.withUserNote'] ?? ''];
+
+    // 出发 -> 到达 -> 新一天
+    await w.depart(cur, true, { to: XIAN });
+    const departEv = events.find((e) => e.type === 'journey.depart');
+    assert.ok(departEv, '应推送 journey.depart');
+    assert.ok(w.st.leg, '出发后应有 leg');
+    cur = new Date(Date.parse(w.st.leg.arriveAt) + 60_000);
+    await w.arrive(cur, w.st.leg);
+    const arriveEv = events.find((e) => e.type === 'journey.arrive');
+    assert.ok(arriveEv, '应推送 journey.arrive');
+
+    cur = new Date(cur.getTime() + 24 * 3_600_000);
+    await w.stayTick(cur);
+    const dayEv = events.find((e) => e.type === 'journey.day');
+    assert.ok(dayEv, '跨天后应推送 journey.day');
+
+    // 景点 / 餐饮 / 夜游 / 酒店节拍
+    const dateKey = '2026-11-25';
+    w.st = {
+      ...w.st,
+      phase: 'staying',
+      hereId: XIAN.id,
+      stayDateKey: dateKey,
+      decidedOn: dateKey,
+      lastBeatKey: null,
+      rest: null,
+      pledge: null,
+    };
+    w.plan = {
+      dateKey,
+      cityId: XIAN.id,
+      shape: 'full',
+      sunriseHour: 7.2,
+      sunsetHour: 17.5,
+      weather: null,
+      nightOption: '大唐不夜城，灯是从头亮到尾的',
+      lodging: { tier: 'comfort', kind: '舒适酒店', name: '长安客栈', price: 240, feel: '安静。' },
+      commute: { trips: 0, price: 0, modes: [] },
+      extras: { items: [], price: 0 },
+      neighbors: [],
+      pool: 0,
+      invites: [],
+      beats: [
+        { at: 7.5, kind: 'breakfast', what: '早饭，肉夹馍' },
+        { at: 9.5, kind: 'activity', what: '上午，兵马俑', spot: '兵马俑', until: 11.75 },
+        { at: 12.5, kind: 'lunch', what: '午饭，羊肉泡馍' },
+        { at: 18.5, kind: 'dinner', what: '晚饭，葫芦鸡' },
+        { at: 20.25, kind: 'night', what: '大唐不夜城，灯是从头亮到尾的' },
+        { at: 21.5, kind: 'hotel', what: '回舒适酒店。安静。' },
+        { at: 23, kind: 'sleep', what: '睡' },
+      ],
+    };
+    const steps = [
+      [7.6, 'breakfast'],
+      [9.6, 'activity'],
+      [12.6, 'lunch'],
+      [18.6, 'dinner'],
+      [20.3, 'night'],
+      [21.6, 'hotel'],
+    ];
+    const beatEvents = [];
+    for (const [hour, kind] of steps) {
+      const before = events.length;
+      await w.advanceBeats(cur, XIAN, hour, dateKey);
+      const added = events.slice(before).filter((e) => e.type === 'journey.beat' && e.senderKey?.startsWith(`beat-${dateKey}-${kind}`));
+      assert.ok(added.length >= 1, `应推送 ${kind} 节拍`);
+      beatEvents.push(...added);
+    }
+
+    // 打工 + 归家主动消息
+    w.st = { ...w.st, phase: 'staying', hereId: XIAN.id, work: null, lastBeatKey: null };
+    await w.startWork(cur, XIAN);
+    const workEv = events.find((e) => e.type === 'journey.work');
+    assert.ok(workEv, '应推送 journey.work');
+    await w.goHome(cur, XIAN, 'called', { travelMode: 'instant' });
+    const homeEv = events.find((e) => e.type === 'journey.home');
+    assert.ok(homeEv, '应推送 journey.home');
+
+    // 同行状态切换（从相反态切到当前态）
+    const toggleDir = mkdtempSync(join(tmpdir(), 'jr-single30-toggle-'));
+    const toggleWorld = new JourneyWorld({
+      cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '兰州', withUser: !withUser },
+      dataDir: toggleDir,
+      botName: '大肥鱼',
+      now: () => cur,
+    });
+    const toggleOut = makeHost();
+    let toggleBeats = [];
+    try {
+      await toggleWorld.start(toggleOut.host);
+      toggleWorld.st = {
+        ...toggleWorld.st,
+        phase: 'staying',
+        hereId: XIAN.id,
+        stayDateKey: '2026-11-25',
+        decidedOn: '2026-11-25',
+        lastBeatKey: '2026-11-25|activity|14.5',
+      };
+      toggleWorld.plan = {
+        cityId: XIAN.id,
+        dateKey: '2026-11-25',
+        sunriseHour: 7.2,
+        sunsetHour: 17.5,
+        weather: null,
+        lodging: { name: '长安客栈', tier: 'comfort', kind: '舒适酒店', price: 240, feel: '安静' },
+        beats: [{ at: 14.5, kind: 'activity', what: '下午，大雁塔', spot: '大雁塔', until: 17 }],
+      };
+      await toggleWorld.tick();
+      toggleWorld.cfg.withUser = withUser;
+      cur = new Date(cur.getTime() + 1000);
+      await toggleWorld.tick();
+      toggleBeats = toggleOut.events.filter((e) => e.senderKey?.startsWith('with-user-'));
+      assert.equal(toggleBeats.length, 1, '切换同行开关应推送一次状态更新');
+    } finally {
+      await toggleWorld.stop?.();
+      rmSync(toggleDir, { recursive: true, force: true });
+    }
+
+    const activeEvents = [
+      departEv, arriveEv, dayEv, ...beatEvents, workEv, homeEv, ...toggleBeats,
+    ];
+    return { events: activeEvents, sessionNotices };
+  } finally {
+    await w.stop?.();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('判据4 我们在一块儿开关正反态：true 全部主动消息/说说提示包含，false 一律不含', async () => {
+  // 辅助函数本身
+  assert.match(withUserTogetherNote(true), /我们在一块儿/);
+  assert.equal(withUserTogetherNote(false), '');
+
+  const on = await runWithUserScenario(true);
+  for (const ev of on.events) {
+    assert.match(ev.text, /我们在一块儿/, `withUser=true 时 ${ev.type}（${ev.senderKey}）缺少同行提示：${ev.text}`);
+  }
+  for (const text of on.sessionNotices) {
+    assert.match(text, /我们在一块儿/, `withUser=true 时提示文本缺少「我们在一块儿」：${text.slice(0, 120)}`);
+  }
+  // 覆盖的事件面要足够宽：出发/到达/新一天/餐饮/景点/夜游/酒店/打工/归家/同行状态切换
+  const types = new Set(on.events.map((e) => e.type));
+  for (const t of ['journey.depart', 'journey.arrive', 'journey.day', 'journey.beat', 'journey.work', 'journey.home']) {
+    assert.ok(types.has(t), `缺少主动消息类型 ${t}`);
+  }
+  const beatTexts = on.events.filter((e) => e.type === 'journey.beat').map((e) => e.text).join('\n');
+  for (const kw of ['早饭', '上午，兵马俑', '午饭', '晚饭', '大唐不夜城', '回舒适酒店']) {
+    assert.ok(beatTexts.includes(kw), `节拍覆盖里缺少「${kw}」场景`);
+  }
+
+  const off = await runWithUserScenario(false);
+  for (const ev of off.events) {
+    assert.doesNotMatch(ev.text, /我们在一块儿/, `withUser=false 时 ${ev.type}（${ev.senderKey}）不得出现「我们在一块儿」：${ev.text}`);
+  }
+  for (const text of off.sessionNotices) {
+    assert.doesNotMatch(text, /我们在一块儿/, `withUser=false 时提示文本不得出现「我们在一块儿」：${text.slice(0, 120)}`);
+  }
+  assert.ok(off.events.length >= 10, `关闭态场景事件数过少：${off.events.length}`);
+});

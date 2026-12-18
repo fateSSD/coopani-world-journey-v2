@@ -3,6 +3,121 @@ import type { WorldSection } from 'cortico/world.ts';
 
 export const JOURNEY_ID = 'journey';
 
+/** 一天作息的三餐与起床/睡觉时间（输入原样，支持数字、0.5 步长与 HH:MM 字符串）。 */
+export interface DayScheduleConfig {
+  wakeHour?: number | string;
+  sleepHour?: number | string;
+  breakfastHour?: number | string;
+  lunchHour?: number | string;
+  dinnerHour?: number | string;
+}
+
+/** 归一化后的作息表：严格单调，杜绝「先吃饭后起床」。 */
+export interface ResolvedDaySchedule {
+  wakeHour: number;
+  sleepHour: number;
+  breakfastHour: number;
+  lunchHour: number;
+  dinnerHour: number;
+}
+
+export const DAY_SCHEDULE_DEFAULTS: Readonly<ResolvedDaySchedule> = {
+  wakeHour: 7,
+  sleepHour: 23,
+  breakfastHour: 7.5,
+  lunchHour: 12.5,
+  dinnerHour: 18.5,
+};
+
+/**
+ * 解析单个作息字段：数字或 `HH:MM` 字符串。
+ *
+ * 非法输入返回 `undefined`，由 `resolveDaySchedule` 决定回退默认。
+ */
+function parseScheduleHour(value: unknown): number | undefined {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : undefined;
+  if (typeof value !== 'string') return undefined;
+  const text = value.trim();
+  if (!text) return undefined;
+  const hm = /^(\d{1,2}):(\d{2})$/.exec(text);
+  if (hm) {
+    const h = Number(hm[1]);
+    const m = Number(hm[2]);
+    if (!Number.isFinite(h) || !Number.isFinite(m) || h < 0 || h > 26 || m < 0 || m >= 60) return undefined;
+    return h + m / 60;
+  }
+  const n = Number(text);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+const clampHour = (v: number, lo: number, hi: number): number =>
+  Math.round(Math.min(hi, Math.max(lo, v)) * 10_000) / 10_000;
+
+/**
+ * 归一化一天的作息与三餐时间（纯函数）。
+ *
+ * 兼容两种形状：直接传 `{ wakeHour, ... }`，或传整段配置 `{ schedule: { ... }, ... }`；
+ * 嵌套 `schedule` 优先，扁平字段兜底。所有值都按第 1.2 节严格钳制：
+ * 非有限/非法值回退默认；`wakeHour ∈ [4, 11]`、`sleepHour ∈ [max(20, wake+8), 26]`；
+ * 三餐强制严格时序（绝不出现「七点半吃饭、八点半起床」）。
+ */
+export function resolveDaySchedule(raw?: unknown): ResolvedDaySchedule {
+  const src: Record<string, unknown> = raw && typeof raw === 'object' && !Array.isArray(raw)
+    ? raw as Record<string, unknown>
+    : {};
+  const nested: Record<string, unknown> =
+    src.schedule && typeof src.schedule === 'object' && !Array.isArray(src.schedule)
+      ? src.schedule as Record<string, unknown>
+      : {};
+  const pick = (key: keyof DayScheduleConfig): { present: boolean; value: number | undefined } => {
+    if (Object.hasOwn(nested, key) && nested[key] !== undefined) {
+      return { present: true, value: parseScheduleHour(nested[key]) };
+    }
+    if (Object.hasOwn(src, key) && src[key] !== undefined) {
+      return { present: true, value: parseScheduleHour(src[key]) };
+    }
+    return { present: false, value: undefined };
+  };
+
+  const wakePick = pick('wakeHour');
+  const wakeRaw = wakePick.present ? (wakePick.value ?? DAY_SCHEDULE_DEFAULTS.wakeHour) : DAY_SCHEDULE_DEFAULTS.wakeHour;
+  const wakeHour = clampHour(wakeRaw, 4, 11);
+
+  const sleepPick = pick('sleepHour');
+  let sleepRaw = sleepPick.present ? (sleepPick.value ?? DAY_SCHEDULE_DEFAULTS.sleepHour) : DAY_SCHEDULE_DEFAULTS.sleepHour;
+  // 兼容输入 0..2：视为次日 00:00..02:00。
+  if (sleepRaw >= 0 && sleepRaw <= 2) sleepRaw += 24;
+  const sleepHour = clampHour(sleepRaw, Math.max(20, wakeHour + 8), 26);
+
+  const breakfastPick = pick('breakfastHour');
+  const breakfastRaw = breakfastPick.present
+    ? (breakfastPick.value ?? DAY_SCHEDULE_DEFAULTS.breakfastHour)
+    : wakeHour + 0.5;
+  const breakfastHour = clampHour(
+    breakfastRaw,
+    wakeHour + 0.25,
+    Math.min(11.5, sleepHour - 6),
+  );
+
+  const lunchPick = pick('lunchHour');
+  const lunchRaw = lunchPick.present ? (lunchPick.value ?? DAY_SCHEDULE_DEFAULTS.lunchHour) : DAY_SCHEDULE_DEFAULTS.lunchHour;
+  const lunchHour = clampHour(
+    lunchRaw,
+    Math.max(10.5, breakfastHour + 1.5),
+    Math.min(15.5, sleepHour - 4),
+  );
+
+  const dinnerPick = pick('dinnerHour');
+  const dinnerRaw = dinnerPick.present ? (dinnerPick.value ?? DAY_SCHEDULE_DEFAULTS.dinnerHour) : DAY_SCHEDULE_DEFAULTS.dinnerHour;
+  const dinnerHour = clampHour(
+    dinnerRaw,
+    Math.max(16.5, lunchHour + 2),
+    Math.min(22, sleepHour - 1),
+  );
+
+  return { wakeHour, sleepHour, breakfastHour, lunchHour, dinnerHour };
+}
+
 /**
  * `config.json` 里 `worlds.journey` 这一段，同时也是设置页的取值来源。
  *
@@ -430,6 +545,18 @@ export interface JourneyConfigSection extends WorldSection {
   weekdaySpotMode: 'normal' | 'casual' | 'meals_only';
   /** 回家方式：ask 默认先问用户选真实在途或立刻飞回 / travel 默认真实在途 / instant 默认立刻飞回。 */
   returnHomeMode: 'ask' | 'travel' | 'instant';
+  /** 作息与三餐时间（可选嵌套块；扁平字段同样兼容，缺省保持 7 / 7.5 / 12.5 / 18.5 / 23）。 */
+  schedule?: DayScheduleConfig;
+  /** 兼容扁平配置：起床时间（默认 7，范围 4..11，支持 0.5 步长或 HH:MM）。 */
+  wakeHour?: number | string;
+  /** 兼容扁平配置：睡觉时间（默认 23，范围 20..26；24..26 表示次日 00:00..02:00，输入 0..2 自动 +24）。 */
+  sleepHour?: number | string;
+  /** 兼容扁平配置：早饭时间（默认 7.5）。 */
+  breakfastHour?: number | string;
+  /** 兼容扁平配置：午饭时间（默认 12.5）。 */
+  lunchHour?: number | string;
+  /** 兼容扁平配置：晚饭时间（默认 18.5）。 */
+  dinnerHour?: number | string;
 }
 
 export const JOURNEY_DEFAULTS = (): JourneyConfigSection => ({
@@ -531,6 +658,11 @@ export const JOURNEY_DEFAULTS = (): JourneyConfigSection => ({
   waitDayMinMinutes: 60,
   weekdaySpotMode: 'normal',
   returnHomeMode: 'ask',
+  wakeHour: DAY_SCHEDULE_DEFAULTS.wakeHour,
+  sleepHour: DAY_SCHEDULE_DEFAULTS.sleepHour,
+  breakfastHour: DAY_SCHEDULE_DEFAULTS.breakfastHour,
+  lunchHour: DAY_SCHEDULE_DEFAULTS.lunchHour,
+  dinnerHour: DAY_SCHEDULE_DEFAULTS.dinnerHour,
 });
 
 /**
@@ -636,6 +768,67 @@ export function journeyConfigGroups(): ConfigGroup[] {
             description: '默认先问你（ask）：准备回家或被叫回时先问你选「真实在途走回程（travel）」还是「立刻飞回一步到家（instant）」；选 travel 则默认真实在途不瞬移；选 instant 则默认立刻飞回。',
             enum: ['ask', 'travel', 'instant'],
             default: 'ask',
+            'x-hot': true,
+          },
+        },
+      },
+    },
+    {
+      id: 'journey.schedule',
+      owner: `world:${JOURNEY_ID}`,
+      schema: {
+        type: 'object',
+        title: '作息与三餐时间',
+        description: '她每天几点起床、几点睡、三顿饭什么时候吃。改完保存即生效；时间会按起床→早饭→午饭→晚饭→睡觉的顺序自动顺延，不会倒挂。',
+        properties: {
+          'worlds.journey.wakeHour': {
+            type: 'number',
+            title: '起床时间（点）',
+            description: '默认 7。允许 4 到 11，支持 0.5 小时步长（手改配置也认 07:30 这种 HH:MM 写法）。',
+            minimum: 4,
+            maximum: 11,
+            multipleOf: 0.5,
+            default: 7,
+            'x-hot': true,
+          },
+          'worlds.journey.sleepHour': {
+            type: 'number',
+            title: '睡觉时间（点）',
+            description: '默认 23。允许 20 到 26，24 到 26 表示次日 00:00 到 02:00；填 0 到 2 会自动折算成次日。',
+            minimum: 20,
+            maximum: 26,
+            multipleOf: 0.5,
+            default: 23,
+            'x-hot': true,
+          },
+          'worlds.journey.breakfastHour': {
+            type: 'number',
+            title: '早饭时间（点）',
+            description: '默认 7.5。会自动排在起床之后，并与午饭留出间隔。',
+            minimum: 4,
+            maximum: 12,
+            multipleOf: 0.5,
+            default: 7.5,
+            'x-hot': true,
+          },
+          'worlds.journey.lunchHour': {
+            type: 'number',
+            title: '午饭时间（点）',
+            description: '默认 12.5。会自动排在早饭之后，并与晚饭留出间隔。',
+            minimum: 10,
+            maximum: 16,
+            multipleOf: 0.5,
+            default: 12.5,
+            'x-hot': true,
+          },
+          'worlds.journey.dinnerHour': {
+            type: 'number',
+            title: '晚饭时间（点）',
+            description: '默认 18.5。会自动排在午饭之后、睡觉之前。',
+            minimum: 16,
+            maximum: 22,
+            multipleOf: 0.5,
+            default: 18.5,
             'x-hot': true,
           },
         },

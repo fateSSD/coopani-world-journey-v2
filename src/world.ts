@@ -123,6 +123,7 @@ import {
   photoProtocolOf, shouldCropWatermark, gist, homeReasonText, weatherLine,
   partWord, seededRandom, modeIdOf, roadText, matchSpot, todayPilgrimLines,
   pilgrimNote, beatText, lifeBusyUntilFromView, dailyErrandHint, isCrossCityCharterWord,
+  withUserTogetherNote,
 } from './helpers.ts';
 export * from './helpers.ts';
 
@@ -1590,8 +1591,8 @@ export class JourneyWorld implements World {
             'journey.beat',
             `with-user-${realNowMs.toString(36)}`,
             withUserNow
-              ? '同行状态更新：从现在起，他跟你一块走这一趟（叙事同行，这一趟是「我们」一起走，不再是一个人走）。'
-              : '同行状态更新：接下来改回你一个人继续走（那个人隔着屏幕看你，不在身边）。',
+              ? `同行状态更新：从现在起，他跟你一块走这一趟（叙事同行，这一趟是「我们」一起走，不再是一个人走）。${withUserTogetherNote(true)}`
+              : `同行状态更新：接下来改回你一个人继续走（那个人隔着屏幕看你，不在身边）。${withUserTogetherNote(false)}`,
             'debounce',
           );
         }
@@ -2262,7 +2263,9 @@ export class JourneyWorld implements World {
         && this.st.pledge.meetArrivedAt
           ? `\n${travelWith(this.whoOfPledge(this.st.pledge), mode.name, seedOf(`${leg.id}|go`), this.warmthOf(this.st.pledge))}`
           : '')
-      + (this.cfg.withUser ? '\n这一趟是他跟你一块出发（叙事同行，聊天和日记里自然说「我们」）。' : '')
+      + (this.cfg.withUser
+          ? `\n这一趟是他跟你一块出发（叙事同行，聊天和日记里自然说「我们」）。\n${withUserTogetherNote(true)}`
+          : withUserTogetherNote(false))
       + songLine(this.currentSong()),
       'flush',
     );
@@ -2579,7 +2582,9 @@ export class JourneyWorld implements World {
       'journey.depart',
       `depart-charter-${live.id}`,
       `${from.name}当地 ${fmtHour(departLocal.decimal)}，跨城包车动身去${to.name}，全程约 ${km} 公里，预计 ${humanHours(durationWorldHours)}。`
-      + (this.cfg.withUser ? '\n今天也是他跟你一块走（叙事同行，聊天和日记里自然说「我们」）。' : ''),
+      + (this.cfg.withUser
+          ? `\n今天也是他跟你一块走（叙事同行，聊天和日记里自然说「我们」）。\n${withUserTogetherNote(true)}`
+          : withUserTogetherNote(false)),
       'flush',
     );
     this.log?.info(`跨城包车启动：${from.name} → ${to.name}（${km} km，rideId=${live.id}）。`);
@@ -3145,7 +3150,9 @@ export class JourneyWorld implements World {
                   : `人还没露面。先在这儿等着，等到了一起去${this.cityName(atMeet.cityId)}。`);
             })()
           : '')
-      + (this.cfg.withUser ? '\n这一趟是他跟你一块走的（聊天和日记里自然说「我们」）。' : '')
+      + (this.cfg.withUser
+          ? `\n这一趟是他跟你一块走的（聊天和日记里自然说「我们」）。\n${withUserTogetherNote(true)}`
+          : withUserTogetherNote(false))
       + `\n今晚住：${this.plan ? lodgingLabel(this.plan.lodging) : '还没定'}。`
       /*
        * 一起住店：同一家店，但不是同一间房。
@@ -3318,7 +3325,9 @@ export class JourneyWorld implements World {
         + `${moment.decimal < 0.2 ? '，刚过零点' : `，${fmtHour(moment.decimal)}`}。`
         // 一起过的那几天：每天提一次，别指望她记得一周前那条到达通知。
         + (mate ? `\n${mate}` : '')
-        + (this.cfg.withUser ? '\n今天也是他跟你一块走（叙事同行，聊天和日记里自然说「我们」）。' : '')
+        + (this.cfg.withUser
+          ? `\n今天也是他跟你一块走（叙事同行，聊天和日记里自然说「我们」）。\n${withUserTogetherNote(true)}`
+          : withUserTogetherNote(false))
         // 这一带还有谁。没有就是空串，不占地方。
         + (neighborLine(this.plan?.neighbors ?? []) ?? '')
         + (inviteLine(this.plan?.invites ?? []) ?? '')
@@ -4069,7 +4078,7 @@ export class JourneyWorld implements World {
     await this.push(
       'journey.home',
       `home-${now.getTime().toString(36)}`,
-      text,
+      text + (this.cfg.withUser ? `\n${withUserTogetherNote(true)}` : withUserTogetherNote(false)),
       'flush',
     );
   }
@@ -4562,7 +4571,9 @@ export class JourneyWorld implements World {
                   + `\n到了在那儿待 ${pledge.days} 天。`)
             : `${from.name}当地 ${fmtHour(localMoment(now, from.tz).decimal)}，在这儿待够了，动身。`
               + `去${to.name}，${mode.name}，${leg.km} 公里，${humanHours(leg.durationWorldHours)}。`)
-      + (this.cfg.withUser ? '\n这一趟是他跟你一块出发（叙事同行，聊天和日记里自然说「我们」）。' : ''),
+      + (this.cfg.withUser
+          ? `\n这一趟是他跟你一块出发（叙事同行，聊天和日记里自然说「我们」）。\n${withUserTogetherNote(true)}`
+          : withUserTogetherNote(false)),
       'flush',
     );
   }
@@ -4617,13 +4628,19 @@ export class JourneyWorld implements World {
         ...(opts.tags?.length ? { tags: opts.tags } : {}),
         render: () => {
           const out = renderFn();
-          return out ? { text: out } : null;
+          if (!out) return null;
+          const together = withUserTogetherNote(Boolean(this.cfg.withUser));
+          return { text: together && !out.includes('我们在一块儿') ? `${out}\n${together}` : out };
         },
       }, { trigger });
       return null;
     }
-    const finalText = opts?.deferredRender ? opts.deferredRender() : text;
-    if (!finalText) return null;
+    const rawFinalText = opts?.deferredRender ? opts.deferredRender() : text;
+    if (!rawFinalText) return null;
+    const together = withUserTogetherNote(Boolean(this.cfg.withUser));
+    const finalText = together && !rawFinalText.includes('我们在一块儿')
+      ? `${rawFinalText}\n${together}`
+      : rawFinalText;
     return await host.pushEvent({
       type,
       source: this.id,

@@ -2003,3 +2003,10 @@
 .jr-plan-add { font: inherit; font-size: 12px; padding: 5px 12px; border: 1px solid var(--jr-accent); border-radius: 7px; background: var(--jr-accent); color: var(--jr-on-accent); cursor: pointer; }
 .jr-plan-add:disabled { opacity: .5; cursor: default; }
 .jr-plan-msg { margin: 8px 0 0; font-size: 12px; color: var(--jr-ok); }
+
+/* 作息与三餐时间（单 30） */
+.jr-schedule { margin-top: 14px; padding: 14px 16px; border: 1px solid var(--jr-line); border-radius: 12px; background: var(--jr-card); }
+.jr-schedule-grid { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+.jr-schedule-item { display: flex; flex-direction: column; gap: 4px; flex: 1 1 100px; font-size: 12px; color: var(--jr-soft); }
+.jr-schedule-in { font: inherit; font-size: 13px; padding: 5px 8px; border: 1px solid var(--jr-line); border-radius: 7px; background: var(--jr-bg); color: var(--jr-ink); min-width: 0; }
+.jr-schedule-msg { margin: 8px 0 0; font-size: 12px; color: var(--jr-ok); }

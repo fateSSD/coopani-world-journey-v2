@@ -10,7 +10,7 @@ import { hostname } from 'node:os';
 import type {
   Logger, ToolDef, World, WorldHost, WorldWebUiDecl, TriggerMode, BlobInput, EventEnvelope, WorldLamp, StoragePart,
 } from 'cortico/core/types.ts';
-import { JOURNEY_ID, journeyConfigGroups, type JourneyConfigSection } from './config.ts';
+import { JOURNEY_ID, journeyConfigGroups, resolveDaySchedule, type JourneyConfigSection } from './config.ts';
 import { cityByName, cityById, CITIES, terrainOf, type City } from './geo/cities.ts';
 import { spotKindLine } from './geo/spot-profile.ts';
 import { distanceKm } from './geo/distance.ts';
@@ -237,6 +237,7 @@ export const webUiMethods: Record<string, any> = {
           { name: 'journey.status', description: '当前状态与所在城市。' },
           { name: 'journey.now', description: '她现在在哪、这个点该做什么。' },
           { name: 'journey.withUser', description: '宠物主是否同行。' },
+          { name: 'journey.withUserNote', description: '同行规则行附注：开启一起走时为含「我们在一块儿」的同行提示，关闭时为空。' },
           { name: 'journey.beatGap', description: '路上的话有多密（0 = 一路安静）。' },
           { name: 'journey.home', description: '出发地。身体基准以它为参照；**不代表她的来历**（她不在那儿长大，提示词里明写了不许编）。' },
           { name: 'journey.homeFeel', description: '出发地那边的体感（干湿、风、海拔、温差），由城市数据算出来。' },
@@ -878,6 +879,94 @@ export const webUiMethods: Record<string, any> = {
       if (method === 'replayGuide') {
         this.uiStore.resetGuide();
         return this.uiSnapshot();
+      }
+      /**
+       * 保存「作息与三餐时间」（单 30）。
+       *
+       * 面板走自己的白名单落盘（`opts.persist`，不经过宿主 schema），同时更新活 cfg，
+       * 保存即生效；返回归一化结果与校验提示（倒挂顺延/越界钳制/非法回退都会说明）。
+       */
+      if (method === 'saveSchedule') {
+        const raw = args[0];
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+          throw new Error('作息设置不是一组键值');
+        }
+        const input = raw as Record<string, unknown>;
+        const keys = ['wakeHour', 'sleepHour', 'breakfastHour', 'lunchHour', 'dinnerHour'] as const;
+        const labels: Record<typeof keys[number], string> = {
+          wakeHour: '起床时间', sleepHour: '睡觉时间', breakfastHour: '早饭时间',
+          lunchHour: '午饭时间', dinnerHour: '晚饭时间',
+        };
+        const defaults: Record<typeof keys[number], number> = {
+          wakeHour: 7, sleepHour: 23, breakfastHour: 7.5, lunchHour: 12.5, dinnerHour: 18.5,
+        };
+        const parseHour = (v: unknown): number | undefined => {
+          if (typeof v === 'number') return Number.isFinite(v) ? v : undefined;
+          if (typeof v !== 'string') return undefined;
+          const s = v.trim();
+          if (!s) return undefined;
+          const hm = /^(\d{1,2}):(\d{2})$/.exec(s);
+          if (hm) {
+            const h = Number(hm[1]);
+            const m = Number(hm[2]);
+            return (Number.isFinite(h) && Number.isFinite(m) && h >= 0 && h <= 26 && m >= 0 && m < 60)
+              ? h + m / 60
+              : undefined;
+          }
+          const n = Number(s);
+          return Number.isFinite(n) ? n : undefined;
+        };
+        const clockText = (h: number): string => {
+          const norm = ((h % 24) + 24) % 24;
+          const whole = Math.floor(norm);
+          const mins = Math.round((norm - whole) * 60);
+          return `${String(mins === 60 ? (whole + 1) % 24 : whole).padStart(2, '0')}:${String(mins === 60 ? 0 : mins).padStart(2, '0')}${h >= 24 ? '（次日）' : ''}`;
+        };
+        const base = resolveDaySchedule(this.cfg);
+        const merged: Record<string, unknown> = { ...base };
+        const warnings: string[] = [];
+        for (const key of keys) {
+          if (!Object.hasOwn(input, key)) continue;
+          const rawVal = input[key];
+          if (rawVal === undefined || rawVal === null || (typeof rawVal === 'string' && rawVal.trim() === '')) continue;
+          const parsed = parseHour(rawVal);
+          if (parsed === undefined) {
+            warnings.push(`${labels[key]}输入不合法，已回退默认 ${clockText(defaults[key])}`);
+            merged[key] = defaults[key];
+            continue;
+          }
+          merged[key] = parsed;
+        }
+        const next = resolveDaySchedule(merged);
+        for (const key of keys) {
+          if (!Object.hasOwn(input, key)) continue;
+          const rawVal = input[key];
+          if (rawVal === undefined || rawVal === null || (typeof rawVal === 'string' && rawVal.trim() === '')) continue;
+          const parsed = parseHour(rawVal);
+          if (parsed === undefined) continue;
+          const requested = key === 'sleepHour' && parsed >= 0 && parsed <= 2 ? parsed + 24 : parsed;
+          if (Math.abs(requested - next[key]) > 0.001) {
+            warnings.push(`${labels[key]} ${clockText(requested)} 超出范围或与前后顺序冲突，已自动调整为 ${clockText(next[key])}`);
+          }
+        }
+        const patch = { ...next, schedule: { ...next } };
+        if (this.opts.persist) {
+          (this.opts.persist as unknown as (p: Record<string, unknown>) => void)(patch);
+        } else {
+          this.log?.warn('没有持久化通道，作息设置只改了内存，重启就没了。');
+        }
+        Object.assign(this.cfg, next, { schedule: { ...next } });
+        if (this.plan && this.st.phase === 'staying' && this.plan.shape === 'full') {
+          /*
+           * 当前这份表也按新作息重排，保存后立刻在「接下来」看到变化。
+           * 到达日保留原落地时刻，不在这里重排（下次重排自然按新作息）。
+           */
+          await this.rebuildPlan(this.worldNow(), 'full', 0, this.cityOrNull(this.st.hereId) ?? undefined);
+        }
+        const message = warnings.length
+          ? `已保存并生效；${warnings.join('；')}`
+          : '已保存并生效';
+        return { ok: true, schedule: next, warnings, message };
       }
       /**
        * 共同行程的增删（2026-12-05）。
@@ -1581,6 +1670,8 @@ export const webUiMethods: Record<string, any> = {
         return np ? { title: np.title, artist: np.artist } : null;
       })(),
       askBeforeDepart: this.cfg.askBeforeDepart,
+      /* 单 30：面板「作息与三餐时间」当前生效值（已归一化）。 */
+      schedule: resolveDaySchedule(this.cfg),
       ask: (() => {
         const a = this.st.ask;
         if (!a) return null;

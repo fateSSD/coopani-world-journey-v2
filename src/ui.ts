@@ -382,6 +382,14 @@ export interface UiSnapshot {
    * 留空是默认状态：这个扩展谁装都行，收件人由装的人自己填。
    */
   readonly feedbackEmail: string;
+  /** 单 30：当前生效的作息与三餐时间（已归一化）。 */
+  readonly schedule?: {
+    readonly wakeHour: number;
+    readonly sleepHour: number;
+    readonly breakfastHour: number;
+    readonly lunchHour: number;
+    readonly dinnerHour: number;
+  };
   /** Staying 期间预约的「明天动身」计划；非 staying 或无预约时为 null。 */
   readonly announce?: {
     readonly on: string;
