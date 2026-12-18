@@ -1157,6 +1157,10 @@ export function planDay(args: {
   const canAmSlot = amSpan >= MIN_ACT_SPAN;
   const canPmSlot = pmSpan >= MIN_ACT_SPAN;
   const wholeDayEnd = Math.min(sched.dinnerHour - 0.5, 17.5);
+  /** 单 30 R4：节日节点时刻提前确定供中段避让；最终写入前还会再避开全部已有 beats。 */
+  const fest = args.skipDaySpots ? null : festivalOn(city, dateKey);
+  const festHi = Math.min(16.75, sched.dinnerHour - 0.75);
+  const festAt = fest ? round15(Math.max(15, festHi)) : null;
 
   /**
    * 排一个「去哪儿」的节点，并给它一段持续时间。
@@ -1628,6 +1632,25 @@ export function planDay(args: {
       if (mid <= at + 0.5) break;
     }
     if (mid <= at + 0.5) return;
+    /*
+     * R4：此时 festival 尚未 push，但中段不得与 festival 同刻（如 wake=11 → 下午 15..18 的中段
+     * round15(16.65)=16.75 撞香山红叶节 16.75）。在活动时段内按 15 分钟网格找离原中段最近的
+     * 空闲点，避开已排 beats 与 festAt；避不开就不推中段。
+     */
+    if (festAt != null && round15(mid) === festAt) {
+      const midUntil = round15(at + hours);
+      const baseMid = round15(mid);
+      const startGrid = Math.ceil((at + 0.5 + 1e-9) * 4) / 4;
+      const endGrid = Math.floor((midUntil - 0.25 + 1e-9) * 4) / 4;
+      let picked: number | null = null;
+      for (let g = startGrid; g <= endGrid + 1e-9; g += 0.25) {
+        if (beats.some((b) => Math.abs(b.at - g) < 0.6)) continue;
+        if (Math.abs(festAt - g) < 1e-9) continue;
+        if (picked === null || Math.abs(g - baseMid) < Math.abs(picked - baseMid)) picked = g;
+      }
+      if (picked === null) return;
+      mid = picked;
+    }
     const seed = Math.abs([...`${city.id}${dateKey}${spot}`].reduce((n, c) => n + c.charCodeAt(0), 0));
     /*
      * 有人一起的时候，**四成**的中段换成「她在做什么」而不是「这里人多不多」。
@@ -1817,8 +1840,17 @@ export function planDay(args: {
    * 只在「整天在城里」这天排 —— 到达日和离开日时间不够，硬塞进去像是为了提而提。
    * 位置放在下午活动之后、晚饭之前：那时候天还亮着，节日多半正在街面上。
    */
-  const fest = args.skipDaySpots ? null : festivalOn(city, dateKey);
-  if (fest) push(Math.max(15, Math.min(16.75, sched.dinnerHour - 0.75)), 'activity', `赶上${fest.name}。${fest.what}`);
+  if (fest) {
+    // R4：节日节点可能与自定义作息下的 activity 起点同刻（如 lunch=14.75 → 下午起点 16.75），
+    // 在 [15, round15(min(16.75, dinnerHour-0.75))] 的 15 分钟网格内避开已有 beats，优先原时刻，避不开则不推。
+    const gridHi = round15(festHi);
+    let festPick: number | null = null;
+    for (let g = 15; g <= gridHi + 1e-9; g += 0.25) {
+      if (beats.some((b) => Math.abs(b.at - g) < 1e-9)) continue;
+      if (festPick === null || Math.abs(g - festAt!) < Math.abs(festPick - festAt!)) festPick = g;
+    }
+    if (festPick !== null) push(festPick, 'activity', `赶上${fest.name}。${fest.what}`);
+  }
   push(sched.dinnerHour, 'dinner', `晚饭，${foodOf(2)}`);
   if (nightOption) {
     push(nightHour, 'night', nightLine(nightOption));

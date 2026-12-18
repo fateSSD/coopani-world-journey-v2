@@ -384,6 +384,14 @@ function assertNoMealOverlap(plan, label) {
   }
 }
 
+/** 单 30 R4：beats 必须按 at 严格递增（不得出现任何两个节点同 at）。 */
+function assertBeatsStrictlyIncreasing(plan, label) {
+  for (let i = 1; i < plan.beats.length; i += 1) {
+    assert.ok(plan.beats[i].at > plan.beats[i - 1].at,
+      `${label}: beats 应严格递增无重复 at，${plan.beats[i - 1].at}(${plan.beats[i - 1].kind}) → ${plan.beats[i].at}(${plan.beats[i].kind})`);
+  }
+}
+
 test('复验返修 R1：wake=11 / wake=10 / 午饭晚饭相邻配置下景点不跨饭点或与饭点同刻', () => {
   const cases = [
     { label: 'wake=11', schedule: { wakeHour: 11 } },
@@ -514,4 +522,54 @@ test('复验返修 R3：黄山 wholeDay 整日景点在午饭处拆成上午/下
   const lActs = byKind(lplan, 'activity').filter((a) => a.until !== undefined && a.spot);
   assert.ok(lActs.length >= 1);
   assert.ok(lActs.every((a) => a.until <= 15.0 + 1e-9), 'lunch15.5 配置上午段最晚到 15.0');
+});
+
+test('复验返修 R4：北京/桂林 wake=11 中段 activity 不与 festival 同刻，full/last 全 beats 严格递增无重复 at', () => {
+  for (const cityId of ['beijing', 'guilin']) {
+    const city = cityById(cityId);
+    assert.ok(city, `缺少城市 ${cityId}`);
+    for (const shape of ['full', 'last']) {
+      const plan = buildDayPlan({ city, dateKey: '2026-11-10', shape, lodging: LODGING, schedule: { wakeHour: 11 } });
+      const label = `${cityId}/2026-11-10/${shape}/wake11`;
+      const acts = byKind(plan, 'activity');
+      const fest = acts.find((b) => /^赶上/.test(b.what || ''));
+      assert.ok(fest, `${label}: 应有节日 activity`);
+      assert.equal(acts.some((a) => a !== fest && a.at === fest.at), false, `${label}: activity（含中段）不得与 festival@${fest.at} 同刻`);
+      assertNoMealOverlap(plan, label);
+      assertBeatsStrictlyIncreasing(plan, label);
+    }
+  }
+  // 显式复现审查场景：北京 11-10 wake=11 原 activity 中段与香山红叶节同刻 16.75
+  const bj = buildDayPlan({ city: cityById('beijing'), dateKey: '2026-11-10', shape: 'full', lodging: LODGING, schedule: { wakeHour: 11 } });
+  const bjFest = byKind(bj, 'activity').filter((b) => /^赶上/.test(b.what || ''));
+  assert.equal(bjFest.length, 1, '北京 11-10 应有 1 条节日活动');
+  assert.equal(byKind(bj, 'activity').filter((b) => b.at === bjFest[0].at).length, 1, '节日时刻只应有 1 条 activity');
+});
+
+test('复验返修 R4 扫描：典型节日城市 full/last 合法配置全 beats 无重复 at、无 activity/festival/meal 同刻', () => {
+  const cities = ['beijing', 'guilin', 'hangzhou', 'jinan', 'xian', 'huangshan', 'shanghai', 'chengdu'].map((id) => cityById(id));
+  const schedules = [
+    undefined,
+    { wakeHour: 10 },
+    { wakeHour: 11 },
+    { wakeHour: 4, sleepHour: 20 },
+    { lunchHour: 15.5, dinnerHour: 17.5, sleepHour: 26 },
+    { breakfastHour: 4, lunchHour: 10.5, dinnerHour: 16.5, sleepHour: 20 },
+  ];
+  for (const city of cities) {
+    for (const dateKey of ['2026-10-20', '2026-11-10']) {
+      for (const shape of ['full', 'last']) {
+        for (const schedule of schedules) {
+          const plan = buildDayPlan({ city, dateKey, shape, lodging: LODGING, schedule });
+          const label = `${city.id}/${dateKey}/${shape}/${JSON.stringify(schedule)}`;
+          assertNoMealOverlap(plan, label);
+          assertBeatsStrictlyIncreasing(plan, label);
+          const fest = byKind(plan, 'activity').filter((b) => /^赶上/.test(b.what || ''));
+          for (const f of fest) {
+            assert.equal(byKind(plan, 'activity').filter((a) => a !== f && a.at === f.at).length, 0, `${label}: 有 activity 与 festival@${f.at} 同刻`);
+          }
+        }
+      }
+    }
+  }
 });
