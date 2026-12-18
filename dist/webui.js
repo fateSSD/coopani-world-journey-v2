@@ -309,6 +309,9 @@ const TEXT = {
     scheduleSaving: '保存中…',
     scheduleSaved: '已保存并生效',
     scheduleFail: '没保存上：',
+    spotSchedulingMode: '景点排布模式',
+    spotModeFree: '由鱼自行排布（默认）',
+    spotModeAuto: '自动排满',
   },
   en: {
     eyebrow: 'Right now',
@@ -589,6 +592,9 @@ const TEXT = {
     scheduleSaving: 'Saving…',
     scheduleSaved: 'Saved and applied',
     scheduleFail: 'Could not save: ',
+    spotSchedulingMode: 'Sightseeing mode',
+    spotModeFree: 'She picks spots (default)',
+    spotModeAuto: 'Auto-fill',
   },
 };
 
@@ -1571,6 +1577,17 @@ const panels = {
           schedGrid.append(item);
           schedInputs[key] = inp;
         }
+        /* 单 33：景点排布模式开关（free 由鱼自行排布 / auto 自动排满），随作息保存。 */
+        const spotModeItem = el('label', 'jr-schedule-item');
+        const spotModeSel = el('select', 'jr-schedule-in');
+        spotModeSel.name = 'spotSchedulingMode';
+        const spotModeFreeOpt = el('option', '', T.spotModeFree);
+        spotModeFreeOpt.value = 'free';
+        const spotModeAutoOpt = el('option', '', T.spotModeAuto);
+        spotModeAutoOpt.value = 'auto';
+        spotModeSel.append(spotModeFreeOpt, spotModeAutoOpt);
+        spotModeItem.append(el('span', 'jr-schedule-label', T.spotSchedulingMode), spotModeSel);
+        schedGrid.append(spotModeItem);
         const schedSave = el('button', 'jr-btn jr-btn-primary', T.scheduleSave);
         schedSave.type = 'button';
         const schedMsg = el('p', 'jr-schedule-msg', '');
@@ -1590,7 +1607,7 @@ const panels = {
           return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
         };
         schedSave.addEventListener('click', () => {
-          const patch = {};
+          const patch = { spotSchedulingMode: spotModeSel.value === 'auto' ? 'auto' : 'free' };
           for (const [key] of schedFields) {
             const raw = String(schedInputs[key].value || '').trim();
             if (!raw) continue;
@@ -1649,6 +1666,9 @@ const panels = {
               const inp = schedInputs[key];
               if (document.activeElement !== inp) inp.value = schedClock(s.schedule[key]);
             }
+          }
+          if (document.activeElement !== spotModeSel) {
+            spotModeSel.value = s.spotSchedulingMode === 'auto' ? 'auto' : 'free';
           }
           /*
            * 版本徽章。`dataset.new` 同时是样式开关和可测标记 ——

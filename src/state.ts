@@ -290,6 +290,28 @@ export interface PlanPatch {
   readonly mealId?: string;
   /** 这一格是否已经递过一次五维反哺（单 5，随补丁贴回，重启不重发）。 */
   readonly lifeEffectSent?: boolean;
+  /** 这一格待到几点（单 33：景点排布活动）。 */
+  readonly until?: number;
+  /** 是否为超时兜底写入的行程（单 33）。 */
+  readonly fallback?: boolean;
+}
+
+/** 单 33：景点级访问账本条目。 */
+export interface SpotVisit {
+  readonly dateKey: string;
+  readonly cityId: string;
+  readonly spot: string;
+}
+
+/** 单 33：某天某半天的景点排布标记（提醒 / 兜底幂等）。 */
+export interface SpotPlanMarker {
+  readonly cityId: string;
+  readonly reminderSentAt?: string;
+  readonly fallbackPlannedAt?: string;
+  readonly fallbackSpot?: string;
+  readonly fallbackBeatAt?: number;
+  readonly userPlannedAt?: string;
+  readonly fallbackReplacedAt?: string;
 }
 
 /**
@@ -777,6 +799,12 @@ export interface TripState {
   spotDaysConsumed?: number;
   /** 当天已按核心地标排程的当地 dateKey，跨天或次日重排时兑现进 spotDaysConsumed。 */
   coreSpotDayKey?: string | null;
+  /** 单 33：景点级访问账本（本趟已逛过的景点；回家清零，新一趟不继承）。 */
+  spotVisits?: readonly SpotVisit[];
+  /** 单 33：景点排布提醒/兜底幂等标记，键 `${dateKey}|${half}`（保留最近 60 个）。 */
+  spotPlanMarkers?: Readonly<Record<string, SpotPlanMarker>>;
+  /** 单 34 预留：同行约定偏好景点（按城 id）。 */
+  duoBridge?: { readonly preferredSpots?: Readonly<Record<string, readonly string[]>> } | null;
   /**
    * 已经**提醒过她**的邀约 id（每条只提醒一次，最多留 50 条）。
    *
@@ -868,6 +896,9 @@ export function initialState(homeId: string): TripState {
     onlineDayMs: {},
     spotDaysConsumed: 0,
     coreSpotDayKey: null,
+    spotVisits: [],
+    spotPlanMarkers: {},
+    duoBridge: null,
     car: null,
     currentOutfit: null,
     inviteSeen: [],
@@ -1276,7 +1307,9 @@ export class StateStore {
               && (o.kind === undefined || typeof o.kind === 'string')
               /* 单 5：预约餐 id 与反哺标记随补丁贴回，类型不对的单独丢掉这一条。 */
               && (o.mealId === undefined || typeof o.mealId === 'string')
-              && (o.lifeEffectSent === undefined || typeof o.lifeEffectSent === 'boolean');
+              && (o.lifeEffectSent === undefined || typeof o.lifeEffectSent === 'boolean')
+              && (o.until === undefined || (typeof o.until === 'number' && Number.isFinite(o.until)))
+              && (o.fallback === undefined || typeof o.fallback === 'boolean');
           })
         : [],
       ownerPlans: Array.isArray(r.ownerPlans)
@@ -1454,6 +1487,66 @@ export class StateStore {
       coreSpotDayKey: typeof r.coreSpotDayKey === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(r.coreSpotDayKey)
         ? r.coreSpotDayKey
         : null,
+      /* 单 33：景点级访问账本（校验字符串、按 dateKey|cityId|spot 去重、保留最新 200 条）。 */
+      spotVisits: (() => {
+        if (!Array.isArray(r.spotVisits)) return [] as SpotVisit[];
+        const valid: SpotVisit[] = [];
+        for (const x of r.spotVisits as unknown[]) {
+          if (!x || typeof x !== 'object') continue;
+          const o = x as Record<string, unknown>;
+          if (typeof o.dateKey !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(o.dateKey)) continue;
+          if (typeof o.cityId !== 'string' || !o.cityId.trim()) continue;
+          if (typeof o.spot !== 'string' || !o.spot.trim()) continue;
+          valid.push({ dateKey: o.dateKey, cityId: o.cityId.trim().slice(0, 64), spot: o.spot.trim().slice(0, 60) });
+        }
+        const seen = new Set<string>();
+        const out: SpotVisit[] = [];
+        for (let i = valid.length - 1; i >= 0 && out.length < 200; i--) {
+          const v = valid[i]!;
+          const key = `${v.dateKey}|${v.cityId}|${v.spot}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          out.push(v);
+        }
+        return out.reverse();
+      })(),
+      /* 单 33：提醒/兜底标记（逐字段校验，按 dateKey 降序保留最近 60 个 key）。 */
+      spotPlanMarkers: (() => {
+        const rawMarkers = r.spotPlanMarkers;
+        if (!rawMarkers || typeof rawMarkers !== 'object' || Array.isArray(rawMarkers)) return {} as Record<string, SpotPlanMarker>;
+        const parsed: Record<string, SpotPlanMarker> = {};
+        for (const [key, v] of Object.entries(rawMarkers as Record<string, unknown>)) {
+          if (!/^\d{4}-\d{2}-\d{2}\|(morning|afternoon)$/.test(key)) continue;
+          if (!v || typeof v !== 'object' || Array.isArray(v)) continue;
+          const o = v as Record<string, unknown>;
+          if (typeof o.cityId !== 'string' || !o.cityId.trim()) continue;
+          const marker: Record<string, unknown> = { cityId: o.cityId.trim().slice(0, 64) };
+          for (const field of ['reminderSentAt', 'fallbackPlannedAt', 'fallbackSpot', 'userPlannedAt', 'fallbackReplacedAt'] as const) {
+            if (typeof o[field] === 'string' && o[field].trim()) marker[field] = o[field].trim().slice(0, 64);
+          }
+          if (typeof o.fallbackBeatAt === 'number' && Number.isFinite(o.fallbackBeatAt)) marker.fallbackBeatAt = o.fallbackBeatAt;
+          parsed[key] = marker as unknown as SpotPlanMarker;
+        }
+        const keys = Object.keys(parsed).sort((a, b) => b.slice(0, 10).localeCompare(a.slice(0, 10))).slice(0, 60);
+        const kept: Record<string, SpotPlanMarker> = {};
+        for (const k of keys) kept[k] = parsed[k]!;
+        return kept;
+      })(),
+      duoBridge: (() => {
+        const d = r.duoBridge;
+        if (!d || typeof d !== 'object' || Array.isArray(d)) return null;
+        const rawPref = (d as Record<string, unknown>).preferredSpots;
+        if (!rawPref || typeof rawPref !== 'object' || Array.isArray(rawPref)) return null;
+        const preferredSpots: Record<string, string[]> = {};
+        for (const [cityId, list] of Object.entries(rawPref as Record<string, unknown>)) {
+          if (!cityId || !Array.isArray(list)) continue;
+          const clean = [...new Set(list
+            .filter((x): x is string => typeof x === 'string' && !!x.trim())
+            .map((x) => x.trim().slice(0, 60)))].slice(0, 16);
+          if (clean.length) preferredSpots[cityId] = clean;
+        }
+        return Object.keys(preferredSpots).length ? { preferredSpots } : null;
+      })(),
       // 老状态里没有这一格：当她手上没车。
       car: (() => {
         const v = r.car;

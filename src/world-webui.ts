@@ -949,13 +949,21 @@ export const webUiMethods: Record<string, any> = {
             warnings.push(`${labels[key]} ${clockText(requested)} 超出范围或与前后顺序冲突，已自动调整为 ${clockText(next[key])}`);
           }
         }
-        const patch = { ...next, schedule: { ...next } };
+        const patch: Record<string, unknown> = { ...next, schedule: { ...next } };
+        /* 单 33：景点排布模式开关（free/auto）随作息一起保存即生效。 */
+        let spotMode: 'free' | 'auto' | undefined;
+        if (Object.hasOwn(input, 'spotSchedulingMode')) {
+          const rawMode = String(input.spotSchedulingMode ?? '').trim();
+          if (rawMode === 'free' || rawMode === 'auto') spotMode = rawMode;
+          else throw new Error('景点排布模式只能是 free（由鱼自行排布）或 auto（自动排满）');
+        }
+        if (spotMode) patch.spotSchedulingMode = spotMode;
         if (this.opts.persist) {
           (this.opts.persist as unknown as (p: Record<string, unknown>) => void)(patch);
         } else {
           this.log?.warn('没有持久化通道，作息设置只改了内存，重启就没了。');
         }
-        Object.assign(this.cfg, next, { schedule: { ...next } });
+        Object.assign(this.cfg, next, { schedule: { ...next } }, spotMode ? { spotSchedulingMode: spotMode } : {});
         if (this.plan && this.st.phase === 'staying' && this.plan.shape === 'full') {
           /*
            * 当前这份表也按新作息重排，保存后立刻在「接下来」看到变化。
@@ -966,7 +974,10 @@ export const webUiMethods: Record<string, any> = {
         const message = warnings.length
           ? `已保存并生效；${warnings.join('；')}`
           : '已保存并生效';
-        return { ok: true, schedule: next, warnings, message };
+        return {
+          ok: true, schedule: next, warnings, message,
+          ...(spotMode ? { spotSchedulingMode: spotMode } : {}),
+        };
       }
       /**
        * 共同行程的增删（2026-12-05）。
@@ -1452,6 +1463,7 @@ export const webUiMethods: Record<string, any> = {
       clock: hm(moment.decimal),
       tzLabel: tzOffsetLabel(here.tz, now),
       mode,
+      spotSchedulingMode: this.cfg.spotSchedulingMode === 'auto' ? 'auto' : 'free',
       ownerPlans: (this.st.ownerPlans ?? []).map((s) => ({
         id: s.id,
         cityName: s.cityName,

@@ -313,7 +313,7 @@ export const TOOL_DECLS = [
   {
     name: 'journey_plan_change',
     description:
-      'Swap an upcoming sightseeing stop today for another real spot in this city.',
+      'Swap an upcoming scheduled spot today for another real spot in this city (use journey_set_slot to schedule a new spot).',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -377,28 +377,40 @@ export const TOOL_DECLS = [
   {
     name: 'journey_set_slot',
     description:
-      'Update an upcoming meal, routine, or commute slot today (use journey_plan_change for spots).',
+      'Edit one today slot: legacy time+what edits meal/routine/commute; or pass spot with period (morning/afternoon) or time (HH:MM) to schedule a sightseeing spot (journey_plan_change swaps an existing spot).',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
         time: {
           type: 'string',
-          description: 'Clock time ("12:30") or slot label ("午饭"/"夜里"/"通勤").',
+          description: 'Clock HH:MM or slot label.',
         },
         what: {
           type: 'string',
-          description: 'New slot line keeping the prefix.',
+          description: 'New line (legacy), or optional activity text with spot+period.',
         },
         spot: {
           type: 'string',
-          description: 'Optional city spot name if visiting one (e.g. 牛车水).',
+          description: 'Formal spot name in city (or open candidate), e.g. 牛车水.',
+        },
+        period: {
+          type: 'string',
+          enum: ['morning', 'afternoon'],
+          description: 'Half-day for spot scheduling.',
+        },
+        until: {
+          type: 'string',
+          description: 'Optional end clock HH:MM.',
         },
       },
-      required: ['time', 'what'],
+      required: [],
     },
     tags: ['write'] as const,
-    summary: { zh: '调整今天某段非景点餐食、作息或出行方式安排。', en: 'Rewrite one non-sightseeing or commute entry of today.' },
+    summary: {
+      zh: '改今天某段餐食/作息/出行安排；或按景点排入上午/下午（spot + period/time）。',
+      en: 'Edit one non-spot slot today, or schedule a sightseeing spot (spot + period/time).',
+    },
   },
   {
     name: 'journey_eat',

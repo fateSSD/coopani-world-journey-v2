@@ -1551,6 +1551,8 @@ export class JourneyWorld implements World {
       this.accumulateOnlineMs(this.worldNow(), realNowMs);
       this.markSeen(realNowMs);
       const now = this.worldNow();
+      /* 单 33：free 模式超时轻提醒/轻量兜底（在 ensureClock 与对账之后、节拍推送前，ticking 闸内）。 */
+      await this.tickFreeSpotScheduling(now);
       if (this.pendingReviewDateKey) {
         const curCity = this.cityOrNull(this.st.hereId);
         const curKey = curCity ? localMoment(now, curCity.tz).dateKey : '';
@@ -4002,6 +4004,9 @@ export class JourneyWorld implements World {
       lastTripId: prevTripId,
       lastTripCities,
       tripVisited: [],
+      /* 单 33：回家后新一趟不继承景点访问账本与当日排布标记。 */
+      spotVisits: [],
+      spotPlanMarkers: {},
       workStints: 0,
       /*
        * 账也结清。**预算是「这一趟」的，不是一辈子的。**
@@ -4882,8 +4887,34 @@ export class JourneyWorld implements World {
         return await this.spotRide(a.how ?? '', a.spot ?? '');
       }),
       make('journey_set_slot', async (args) => {
-        const a = (args ?? {}) as { time?: string; what?: string; spot?: string };
-        return this.setSlot(a.time ?? '', a.what ?? '', a.spot ?? '');
+        const a = (args ?? {}) as { time?: string; what?: string; spot?: string; period?: string; until?: string };
+        const time = String(a.time ?? '').trim();
+        const what = String(a.what ?? '').trim();
+        const spot = String(a.spot ?? '').trim();
+        const period = String(a.period ?? '').trim();
+        const until = String(a.until ?? '').trim();
+        const hasPeriod = Boolean(period);
+        const hasUntil = Boolean(until);
+        /*
+         * 单 33 双分支：
+         * A（legacy `time`+`what` 且无 period/until）→ 100% 走原 setSlot，不写 marker；
+         * B（`spot` 必填且 `period` 或 `time` 至少一个）→ scheduleSpot 全逻辑。
+         */
+        if (!hasPeriod && !hasUntil && !spot) return this.setSlot(time, what, '');
+        if (!hasPeriod && !hasUntil && time && what) return this.setSlot(time, what, spot);
+        if (!spot) {
+          return {
+            text: '按景点排布需要 spot（本城景点名），并至少给 period（morning/afternoon）或 time（HH:MM）；旧式改格请传 time + what。',
+            isError: true,
+          };
+        }
+        if (!hasPeriod && !time) {
+          return {
+            text: '按景点排布除了 spot 还要给 period（morning/afternoon）或 time（HH:MM）其中一个。',
+            isError: true,
+          };
+        }
+        return this.scheduleSpot({ time, what, spot, period, until });
       }),
       make('journey_eat', async (args) => {
         const a = (args ?? {}) as { dish?: string; time?: string };

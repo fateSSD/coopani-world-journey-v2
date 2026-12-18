@@ -2115,6 +2115,15 @@ export const purseMethods: Record<string, any> = {
         plan?.weather
         ?? (this.homeWeather?.dateKey === moment.dateKey ? this.homeWeather.w : null),
       ),
+      /* 单 33：free 模式向鱼展示本城当日开放候选池（最多 8 项 + 简短特色提示）。 */
+      (() => {
+        if (this.cfg.spotSchedulingMode === 'auto') return '';
+        const pool: readonly { spot: string; hint?: string; tag?: string }[] =
+          typeof this.openSpotPoolToday === 'function' ? this.openSpotPoolToday(now, here) : [];
+        if (!pool.length) return '本城今日开放候选池：暂时没有可排的开放景点。';
+        const items = pool.map((p) => `${p.spot}${p.hint ? `（${p.hint}）` : ''}${p.tag ? `·${p.tag}` : ''}`).join('、');
+        return `本城今日开放候选池：${items}。想安排上/下午景点用 journey_set_slot（spot + period/time），换已排景点用 journey_plan_change。`;
+      })(),
       this.purseTravelLine(),
       plan?.sunriseHour !== null && plan?.sunriseHour !== undefined
         ? `日出 ${fmtHour(plan.sunriseHour)}，日落 ${fmtHour(plan.sunsetHour ?? 0)}。`

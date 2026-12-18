@@ -543,6 +543,8 @@ export interface JourneyConfigSection extends WorldSection {
   waitDayMinMinutes: number;
   /** 工作日（周一至周五）白天排程模式：normal 正常排地标 / casual 闲逛不占核心景点名额 / meals_only 仅三餐与夜宿。 */
   weekdaySpotMode: 'normal' | 'casual' | 'meals_only';
+  /** 白天景点排布模式（单 33）：free 只排作息骨架、由鱼看候选池自排（运行时默认）/ auto 自动排满。 */
+  spotSchedulingMode?: 'free' | 'auto';
   /** 回家方式：ask 默认先问用户选真实在途或立刻飞回 / travel 默认真实在途 / instant 默认立刻飞回。 */
   returnHomeMode: 'ask' | 'travel' | 'instant';
   /** 作息与三餐时间（可选嵌套块；扁平字段同样兼容，缺省保持 7 / 7.5 / 12.5 / 18.5 / 23）。 */
@@ -657,6 +659,7 @@ export const JOURNEY_DEFAULTS = (): JourneyConfigSection => ({
   waitMode: false,
   waitDayMinMinutes: 60,
   weekdaySpotMode: 'normal',
+  spotSchedulingMode: 'free',
   returnHomeMode: 'ask',
   wakeHour: DAY_SCHEDULE_DEFAULTS.wakeHour,
   sleepHour: DAY_SCHEDULE_DEFAULTS.sleepHour,
@@ -760,6 +763,14 @@ export function journeyConfigGroups(): ConfigGroup[] {
             description: '默认正常逛地标（normal）。选闲逛占位（casual）工作日改逛日常街区、不耗核心景点且保留补记和照片；选仅三餐（meals_only）工作日不排白天景点。',
             enum: ['normal', 'casual', 'meals_only'],
             default: 'normal',
+            'x-hot': true,
+          },
+          'worlds.journey.spotSchedulingMode': {
+            type: 'string',
+            title: '景点排布模式',
+            description: '默认「由鱼自行排布（free）」：代码只排作息与三餐骨架，白天景点留白、由她看候选池自己排；「自动排满（auto）」沿用旧的固定排表。',
+            enum: ['free', 'auto'],
+            default: 'free',
             'x-hot': true,
           },
           'worlds.journey.returnHomeMode': {

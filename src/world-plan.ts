@@ -11,7 +11,7 @@ import type {
   Logger, ToolDef, World, WorldHost, WorldWebUiDecl, TriggerMode, BlobInput, EventEnvelope, WorldLamp,
 } from 'cortico/core/types.ts';
 import { JOURNEY_ID, journeyConfigGroups, resolveDaySchedule, type JourneyConfigSection } from './config.ts';
-import { cityByName, cityById, CITIES, terrainOf, type City } from './geo/cities.ts';
+import { cityByName, cityById, CITIES, terrainOf, resolveSpotAvailability, type City } from './geo/cities.ts';
 import { spotKindLine } from './geo/spot-profile.ts';
 import { distanceKm } from './geo/distance.ts';
 import { modeById, hoursFor, type ModeId, type TravelMode, type SeatGrade } from './geo/modes.ts';
@@ -23,7 +23,7 @@ import { readNowPlaying, songLine, cityMentioned, type NowPlaying } from './musi
 import { rollTrouble } from './easter.ts';
 import { makeSchedule, scheduleText } from './plan/timetable.ts';
 import { join, dirname, resolve } from 'node:path';
-import { planDay, fmtHour, pickFood, CAR_TIERS, type Beat, type DayPlan, type BeatKind } from './plan/dayplan.ts';
+import { planDay, buildOpenSpotPool, fmtHour, pickFood, CAR_TIERS, type Beat, type DayPlan, type BeatKind, type OpenSpotCandidate } from './plan/dayplan.ts';
 import { banterWith, bondWith, partWith, stayWith, travelWith } from './mate-talk.ts';
 import type { Pilgrim } from './geo/pilgrim.ts';
 import { actionsPrompt } from './pet-vocab.ts';
@@ -785,6 +785,8 @@ export const planMethods: Record<string, any> = {
       comfortable: this.purseRich(),
       /* 单 30：在家骨架也吃用户配置的作息与三餐时间。 */
       schedule: resolveDaySchedule(this.cfg),
+      /* 单 33：暴露纯函数入参；bare 语义保持原样。 */
+      spotSchedulingMode: this.cfg.spotSchedulingMode,
     });
   },
 
@@ -1065,6 +1067,8 @@ export const planMethods: Record<string, any> = {
       spotRideOk: this.spotSpendOk(),
       highFitness: this.isHighFitness(),
       lowEnergy: (this.effectiveLifeEnergy() ?? 100) < 40,
+      /* 单 33：运行时按配置决定自由留白或自动排满（默认 free）。 */
+      spotSchedulingMode: this.cfg.spotSchedulingMode,
     });
 
     /*
@@ -1347,7 +1351,15 @@ export const planMethods: Record<string, any> = {
      */
     const r = this.st.rest;
     const resting = r && r.dateKey === dateKey;
-    const due = plan.beats.filter((b) => b.at <= localNow && !(resting && b.kind === 'activity' && b.at >= r.from));
+    const allDue = plan.beats.filter((b) => b.at <= localNow && !(resting && b.kind === 'activity' && b.at >= r.from));
+    /* 单 33：带 spot 的 activity 节拍越过当前当地时刻即记进景点级访问账本（幂等；重复结算不重复）。 */
+    for (const b of allDue) {
+      if (b.kind === 'activity' && typeof b.spot === 'string' && b.spot.trim()) {
+        this.recordSpotVisit(city.id, b.spot.trim(), dateKey);
+      }
+    }
+    /* 单 33：超时兜底节拍只更新 plan/摘要，不主动推 journey.beat。 */
+    const due = allDue.filter((b) => b.fallback !== true);
     if (!due.length) return;
     const last = due[due.length - 1];
     const key = `${dateKey}|${last.kind}|${last.at}`;
@@ -2480,6 +2492,8 @@ export const planMethods: Record<string, any> = {
           ...b,
           what: act.what,
           spot: act.spot,
+          ...(act.until !== undefined ? { until: act.until } : {}),
+          ...(act.fallback === true ? { fallback: true } : {}),
           ...(act.mealId ? { mealId: act.mealId } : {}),
           ...(act.lifeEffectSent ? { lifeEffectSent: true } : {}),
         };
@@ -2504,16 +2518,36 @@ export const planMethods: Record<string, any> = {
      * 而那时传进来的 `plan` 已经含上一次插入的格，不去重就会一小时里长出两格。
      */
     for (const x of mine) {
-      if (x.kind !== 'beat') continue;
-      if (beats.some((b) => b.at === x.at && b.kind === 'beat')) continue;
-      beats.push({
-        at: x.at,
-        kind: 'beat',
-        what: x.what,
-        ...(x.spot ? { spot: x.spot } : {}),
-        ...(x.mealId ? { mealId: x.mealId } : {}),
-        ...(x.lifeEffectSent ? { lifeEffectSent: true } : {}),
-      });
+      const kind = x.kind ?? 'activity';
+      if (kind === 'beat') {
+        if (beats.some((b) => b.at === x.at && b.kind === 'beat')) continue;
+        beats.push({
+          at: x.at,
+          kind: 'beat',
+          what: x.what,
+          ...(x.spot ? { spot: x.spot } : {}),
+          ...(x.mealId ? { mealId: x.mealId } : {}),
+          ...(x.lifeEffectSent ? { lifeEffectSent: true } : {}),
+        });
+        continue;
+      }
+      /*
+       * 单 33：free 模式骨架当天没有 activity 格，用户自排/兜底写入的
+       * `kind:'activity'` 补丁必须在重排后重新贴回，否则一次刷新就消失。
+       */
+      if (kind === 'activity') {
+        if (beats.some((b) => b.at === x.at && b.kind === 'activity')) continue;
+        beats.push({
+          at: x.at,
+          kind: 'activity',
+          what: x.what,
+          ...(x.spot ? { spot: x.spot } : {}),
+          ...(x.until !== undefined ? { until: x.until } : {}),
+          ...(x.fallback === true ? { fallback: true } : {}),
+          ...(x.mealId ? { mealId: x.mealId } : {}),
+          ...(x.lifeEffectSent ? { lifeEffectSent: true } : {}),
+        });
+      }
     }
     beats.sort((a, b) => a.at - b.at);
     return { ...plan, beats };
@@ -2741,7 +2775,9 @@ export const planMethods: Record<string, any> = {
     }
 
     const nowHour = localMoment(now, here.tz).decimal;
-    const ahead = this.plan.beats.filter((b) => b.kind === 'activity' && b.at > nowHour);
+    const ahead = this.plan.beats.filter((b) =>
+      b.kind === 'activity'
+      && (b.at > nowHour || (b.fallback === true && (b.until === undefined || b.until > nowHour))));
     if (!ahead.length) {
       /*
        * 骨架日程里没有 activity 可换 —— 这不是「逛完了」，是「还没排」（2026-12-06）。
@@ -2812,6 +2848,11 @@ export const planMethods: Record<string, any> = {
     if (fromSpot === hit) {
       return { text: `今天本来就要去${hit}，不用改。`, isError: true };
     }
+    /* 单 33：鱼用 journey_plan_change 替换兜底节拍时，清掉 fallback 标记并记入排布 marker。 */
+    const wasFallback = target.fallback === true;
+    const schedForHalf = resolveDaySchedule(this.cfg);
+    const targetHalf = target.at < schedForHalf.lunchHour ? 'morning' : 'afternoon';
+    const targetMarkerKey = `${this.plan.dateKey}|${targetHalf}`;
 
     /*
      * 新的那句怎么拼。
@@ -2825,7 +2866,14 @@ export const planMethods: Record<string, any> = {
     const at = target.at;
 
     const beats = this.plan.beats.map((b) => {
-      if (b === target) return { ...b, what, spot: hit };
+      if (b === target) {
+        return {
+          ...b,
+          what,
+          spot: hit,
+          ...(wasFallback ? { fallback: false } : {}),
+        };
+      }
       /*
        * 「坐公交去颐和园」那格也得跟着改。
        *
@@ -2847,14 +2895,29 @@ export const planMethods: Record<string, any> = {
       what,
       spot: hit,
       ...(fromSpot ? { fromSpot } : {}),
+      ...(target.until !== undefined ? { until: target.until } : {}),
+      ...(wasFallback ? { fallback: false } : {}),
     };
     const patchDigest = this.buildDayDigest(this.plan, here, this.worldNow());
+    const prevMarker = wasFallback ? this.st.spotPlanMarkers?.[targetMarkerKey] : undefined;
+    const nowIso = this.realNow().toISOString();
+    const nextMarker = wasFallback
+      ? {
+          ...(prevMarker ?? {}),
+          cityId: here.id,
+          userPlannedAt: nowIso,
+          fallbackReplacedAt: nowIso,
+        }
+      : null;
     this.st = {
       ...this.st,
       planPatches: [
         ...this.st.planPatches.filter((x) => x.dateKey === patch.dateKey && x.at !== at),
         patch,
       ],
+      ...(nextMarker
+        ? { spotPlanMarkers: { ...(this.st.spotPlanMarkers ?? {}), [targetMarkerKey]: nextMarker } }
+        : {}),
       ...(patchDigest ? { lastDayDigest: patchDigest } : {}),
     };
     this.persist();
@@ -3064,6 +3127,415 @@ export const planMethods: Record<string, any> = {
       if (b.mealId === mealId) Object.assign(b, { mealId: undefined, lifeEffectSent: undefined });
     }
     this.persist();
+  },
+
+  /**
+   * 单 33：记录一处景点已访问（幂等；只保留最近 200 条）。
+   */
+  recordSpotVisit(cityId: string, spot: string, dateKey: string): boolean {
+    const c = String(cityId ?? '').trim();
+    const s = String(spot ?? '').trim().slice(0, 60);
+    const d = String(dateKey ?? '').trim();
+    if (!c || !s || !/^\d{4}-\d{2}-\d{2}$/.test(d)) return false;
+    const cur = this.st.spotVisits ?? [];
+    if (cur.some((x: { dateKey: string; cityId: string; spot: string }) =>
+      x.dateKey === d && x.cityId === c && x.spot === s)) return false;
+    const next = [...cur, { dateKey: d, cityId: c, spot: s }].slice(-200);
+    this.st = { ...this.st, spotVisits: next };
+    this.persist();
+    return true;
+  },
+
+  /** 单 33：本城当日开放候选池（带当前计划、访问账本与同行约定偏好）。 */
+  openSpotPoolToday(now: Date, city: City): OpenSpotCandidate[] {
+    const moment = localMoment(now, city.tz);
+    const dateKey = this.plan?.dateKey ?? moment.dateKey;
+    return buildOpenSpotPool(city, dateKey, {
+      spotVisits: this.st.spotVisits ?? [],
+      plan: this.plan && this.plan.dateKey === dateKey ? this.plan : null,
+      planPatches: this.st.planPatches ?? [],
+      duoBridge: this.st.duoBridge ?? null,
+    });
+  },
+
+  /**
+   * 单 33：超时轻提醒 / 轻量兜底（幂等持久化）。
+   *
+   * 仅在 free 模式、停留中、当日 plan 已就绪时执行；life 读条/睡眠/需照料时
+   * 整拍跳过且不写 marker；离线跨过半天截止不补。提醒先落盘再推一次；
+   * 兜底最多补 1 条 fallback activity 且不发 pushEvent。
+   */
+  async tickFreeSpotScheduling(now: Date): Promise<void> {
+    if (this.cfg.spotSchedulingMode !== 'free') return;
+    if (this.st.phase !== 'staying' || !this.plan) return;
+    const here = this.cityOrNull(this.st.hereId);
+    if (!here) return;
+    const moment = localMoment(now, here.tz);
+    if (this.plan.dateKey !== moment.dateKey) return;
+    const rest = this.st.rest;
+    if (rest && rest.dateKey === moment.dateKey) return;
+    /* 忙 / 睡 / 需照料：跳过且不写任何 marker。 */
+    const realMs = this.realNow().getTime();
+    const lifeSch = this.readLifeSchedule?.() ?? null;
+    if (lifeBusyUntilFromView(lifeSch, realMs) > realMs) return;
+    if (lifeNeedsCareFromView(lifeSch)) return;
+    if (typeof this.asleepUntil === 'function' && this.asleepUntil() > realMs) return;
+
+    const sched = resolveDaySchedule(this.cfg);
+    const nowLocal = moment.decimal;
+    const dateKey = moment.dateKey;
+    const halves: Array<{
+      half: 'morning' | 'afternoon';
+      label: string;
+      schedStart: number;
+      schedEndExclusive: number;
+      winEnd: number;
+      remindAt: number;
+      fallbackAt: number;
+    }> = [
+      {
+        half: 'morning', label: '上午',
+        schedStart: sched.wakeHour, schedEndExclusive: sched.lunchHour, winEnd: sched.lunchHour - 0.5,
+        remindAt: sched.breakfastHour + 1.0, fallbackAt: sched.breakfastHour + 2.5,
+      },
+      {
+        half: 'afternoon', label: '下午',
+        schedStart: sched.lunchHour, schedEndExclusive: sched.dinnerHour - 0.5 + 1e-9, winEnd: sched.dinnerHour - 0.5,
+        remindAt: sched.lunchHour + 1.0, fallbackAt: sched.lunchHour + 2.5,
+      },
+    ];
+    for (const h of halves) {
+      if (nowLocal >= h.winEnd) continue;
+      const halfScheduled = this.plan.beats.some((b: Beat) =>
+        b.kind === 'activity'
+        && typeof b.spot === 'string' && !!b.spot.trim()
+        && b.at >= h.schedStart
+        && b.at < h.schedEndExclusive,
+      );
+      if (halfScheduled) continue;
+      const key = `${dateKey}|${h.half}`;
+      const markers: Record<string, any> = { ...(this.st.spotPlanMarkers ?? {}) };
+      const marker = markers[key];
+      const pool = buildOpenSpotPool(here, dateKey, {
+        spotVisits: this.st.spotVisits ?? [],
+        plan: this.plan,
+        planPatches: this.st.planPatches ?? [],
+        duoBridge: this.st.duoBridge ?? null,
+      });
+      /* 轻提醒：只在 [提醒点, 兜底点) 内发一次；先写 marker + persist 再 push。 */
+      if (!marker?.reminderSentAt && nowLocal >= h.remindAt && nowLocal < h.fallbackAt) {
+        if (!pool.length) continue;
+        const list = pool.slice(0, 4).map((x) => x.spot);
+        const nowIso = this.realNow().toISOString();
+        markers[key] = { ...(marker ?? { cityId: here.id }), cityId: here.id, reminderSentAt: nowIso };
+        this.st = { ...this.st, spotPlanMarkers: markers };
+        this.persist();
+        const senderKey = `spot-remind-${dateKey}-${h.half}-${here.id}`;
+        const text = `${dateKey} ${h.label}还空着。本城开放候选：${list.join('、')}。`
+          + `想去哪一处，用 journey_set_slot（spot + period="${h.half}"）排进${h.label}。`;
+        await this.push('journey.beat', senderKey, text, 'debounce');
+        continue;
+      }
+      /* 轻量兜底：到达兜底点且仍未安排、鱼也未排过 → 从池中取第 1 个，只落表不推消息。 */
+      if (!marker?.fallbackPlannedAt && nowLocal >= h.fallbackAt && !marker?.userPlannedAt) {
+        if (!pool.length) {
+          /* 候选池为空：记 marker 防止每拍重试刷日志。 */
+          markers[key] = {
+            ...(marker ?? { cityId: here.id }),
+            cityId: here.id,
+            fallbackPlannedAt: this.realNow().toISOString(),
+          };
+          this.st = { ...this.st, spotPlanMarkers: markers };
+          this.persist();
+          continue;
+        }
+        const cand = pool[0]!;
+        const ceilQuarter = Math.ceil(nowLocal * 4 - 1e-9) / 4;
+        const at = Math.max(h.fallbackAt, ceilQuarter);
+        if (!(at < h.winEnd)) continue;
+        const until = Math.min(at + 2, h.winEnd);
+        if (!(until > at)) continue;
+        const what = `${h.label}，从开放池挑了一处轻松去处：${cand.spot}`;
+        const beat: Beat = { at, kind: 'activity', what, spot: cand.spot, until, fallback: true };
+        const beats = [...this.plan.beats, beat].sort((a, b) => a.at - b.at);
+        this.plan = { ...this.plan, beats };
+        const patch: PlanPatch = {
+          dateKey, cityId: here.id, at, what, spot: cand.spot, until, kind: 'activity', fallback: true,
+        };
+        const patches = (this.st.planPatches ?? []).filter((x: PlanPatch) =>
+          !(x.dateKey === dateKey && x.cityId === here.id && x.at === at && (x.kind ?? 'activity') === 'activity'));
+        markers[key] = {
+          ...(marker ?? {}),
+          cityId: here.id,
+          fallbackPlannedAt: this.realNow().toISOString(),
+          fallbackSpot: cand.spot,
+          fallbackBeatAt: at,
+        };
+        const digest = this.buildDayDigest(this.plan, here, now);
+        this.st = {
+          ...this.st,
+          planPatches: [...patches, patch],
+          spotPlanMarkers: markers,
+          ...(digest ? { lastDayDigest: digest } : {}),
+        };
+        this.persist();
+      }
+    }
+  },
+
+  /**
+   * 单 33：分支 B —— 鱼自主排入本城景点（`journey_set_slot` 带 spot + period/time）。
+   */
+  scheduleSpot(input: {
+    time?: string;
+    what?: string;
+    spot?: string;
+    period?: string;
+    until?: string;
+  }): { text: string; isError?: boolean; slot?: { at: number; kind: string } } {
+    const timeRaw = String(input.time ?? '').trim();
+    const whatRaw = String(input.what ?? '').trim();
+    const spotQuery = String(input.spot ?? '').trim().slice(0, 40);
+    const periodRaw = String(input.period ?? '').trim().toLowerCase();
+    const untilRaw = String(input.until ?? '').trim();
+
+    if (this.st.phase !== 'staying') {
+      return { text: '她这会儿不在城里停留 —— 景点排布只在停留时可用。', isError: true };
+    }
+    if (!this.plan) {
+      return { text: '今天的日程还没排出来，等一下再问。', isError: true };
+    }
+    const here = this.cityOrNull(this.st.hereId);
+    if (!here) return { text: '连自己在哪都不知道，排不了景点。', isError: true };
+
+    if (!spotQuery) return { text: '要排哪一处景点？把本城景点名说清楚。', isError: true };
+    if (periodRaw && periodRaw !== 'morning' && periodRaw !== 'afternoon') {
+      return { text: `时段只能填 morning（上午）或 afternoon（下午），收到「${input.period}」。`, isError: true };
+    }
+    const now = this.worldNow();
+    const moment = localMoment(now, here.tz);
+    const nowLocal = moment.decimal;
+    const dateKey = moment.dateKey;
+    const sched = resolveDaySchedule(this.cfg);
+
+    let atTime: number | null = null;
+    if (timeRaw) {
+      atTime = parseClock(timeRaw);
+      if (atTime === null) {
+        return { text: `看不懂这个时刻：${timeRaw}。要 "14:30" 这种 HH:MM 写法。`, isError: true };
+      }
+    }
+    let half: 'morning' | 'afternoon' | '' = periodRaw as 'morning' | 'afternoon' | '';
+    if (!half && atTime !== null) {
+      if (atTime >= sched.wakeHour && atTime <= sched.lunchHour - 0.5) half = 'morning';
+      else if (atTime >= sched.lunchHour && atTime <= sched.dinnerHour - 0.5) half = 'afternoon';
+      else {
+        const past = atTime <= nowLocal ? `已过当地时刻（当地 ${slotClock(nowLocal)}）；` : '';
+        return {
+          text: `${past}「${timeRaw}」已超过本半天安排窗口（${slotClock(sched.wakeHour)}–${slotClock(sched.lunchHour - 0.5)} / ${slotClock(sched.lunchHour)}–${slotClock(sched.dinnerHour - 0.5)}）。`,
+          isError: true,
+        };
+      }
+    }
+    if (!half) return { text: '景点排布要指定 period（morning/afternoon）或 time（HH:MM）其中一个。', isError: true };
+
+    const isMorning = half === 'morning';
+    const label = isMorning ? '上午' : '下午';
+    const winStart = isMorning ? sched.wakeHour : sched.lunchHour;
+    const winEnd = isMorning ? sched.lunchHour - 0.5 : sched.dinnerHour - 0.5;
+    const defaultStart = isMorning
+      ? Math.max(sched.breakfastHour + 1, 9) + 0.5
+      : Math.max(sched.lunchHour + 1.5, 14) + 0.5;
+    const windowText = `${label}窗口 ${slotClock(winStart)}–${slotClock(winEnd)}`;
+
+    let at: number;
+    if (atTime !== null) {
+      if (atTime < winStart - 1e-9 || atTime > winEnd + 1e-9) {
+        return { text: `「${timeRaw}」不在${label}窗口内，已超过本半天安排窗口（${windowText}）。`, isError: true };
+      }
+      at = atTime;
+    } else {
+      at = defaultStart;
+      if (at > winEnd + 1e-9) {
+        return { text: `默认起点 ${slotClock(at)} 已超过本半天安排窗口（${windowText}）。`, isError: true };
+      }
+      if (at < winStart) at = winStart;
+    }
+    if (at <= nowLocal + 1e-9) {
+      at = Math.ceil((nowLocal + 1e-6) * 4) / 4;
+      if (at < winStart) at = winStart;
+      if (at > winEnd - 1e-9) {
+        return {
+          text: `已过当地时刻（当地 ${slotClock(nowLocal)}），顺延到 ${slotClock(at)} 已超过本半天安排窗口（${windowText}）。`,
+          isError: true,
+        };
+      }
+    }
+
+    let until: number;
+    if (untilRaw) {
+      const parsedUntil = parseClock(untilRaw);
+      if (parsedUntil === null) return { text: `看不懂结束时刻：${untilRaw}。要 "16:30" 这种 HH:MM 写法。`, isError: true };
+      if (!(parsedUntil > at + 1e-9)) {
+        return { text: `结束时刻 ${slotClock(parsedUntil)} 必须晚于开始 ${slotClock(at)}。`, isError: true };
+      }
+      if (parsedUntil > winEnd + 1e-9) {
+        return { text: `结束时刻 ${slotClock(parsedUntil)} 已超过本半天安排窗口（${windowText}）。`, isError: true };
+      }
+      until = parsedUntil;
+    } else {
+      until = Math.min(at + 2, winEnd);
+      if (!(until > at + 1e-9)) {
+        return { text: `从 ${slotClock(at)} 起剩余窗口不足，已超过本半天安排窗口（${windowText}）。`, isError: true };
+      }
+    }
+
+    /* 目标半天已存在的 activity（含 fallback）将被替换，不算冲突对象。 */
+    const halfSchedEnd = isMorning ? sched.lunchHour : sched.dinnerHour - 0.5;
+    const existing = this.plan.beats.find((b: Beat) =>
+      b.kind === 'activity'
+      && b.at >= (isMorning ? sched.wakeHour : sched.lunchHour)
+      && b.at < (isMorning ? sched.lunchHour : halfSchedEnd + 1e-9));
+    const sameAsExisting = (b: Beat): boolean => Boolean(existing && b === existing);
+    const partOfExisting = (b: Beat): boolean => Boolean(existing && (
+      sameAsExisting(b)
+      || (b.kind === 'activity' && existing.spot && b.spot === existing.spot
+        && b.at >= existing.at && (existing.until === undefined || b.at <= existing.until))
+    ));
+
+    type Occupied = { start: number; end: number; label: string };
+    const occupied: Occupied[] = [];
+    const kindLabel: Record<string, string> = {
+      breakfast: '早饭', lunch: '午饭', dinner: '晚饭', wake: '起床', sleep: '睡觉',
+    };
+    for (const b of this.plan.beats) {
+      if (partOfExisting(b)) continue;
+      if (b.kind === 'activity') {
+        occupied.push({
+          start: b.at,
+          end: b.until !== undefined ? b.until : b.at + 0.5,
+          label: b.spot && b.spot.trim() ? b.spot.trim() : (b.what || '其他活动'),
+        });
+      } else if (kindLabel[b.kind]) {
+        occupied.push({ start: b.at, end: b.at + 0.5, label: kindLabel[b.kind]! });
+      } else if (b.kind === 'hotel') {
+        occupied.push({ start: b.at, end: b.until !== undefined ? b.until : b.at + 0.5, label: '回住处' });
+      }
+    }
+    const hasBeatKind = (kind: string, atValue: number): boolean =>
+      this.plan.beats.some((b: Beat) => b.kind === kind && Math.abs(b.at - atValue) < 1e-6);
+    for (const [kind, atValue, lbl] of [
+      ['wake', sched.wakeHour, '起床'],
+      ['breakfast', sched.breakfastHour, '早饭'],
+      ['lunch', sched.lunchHour, '午饭'],
+      ['dinner', sched.dinnerHour, '晚饭'],
+      ['sleep', sched.sleepHour, '睡觉'],
+    ] as const) {
+      if (!hasBeatKind(kind, atValue)) occupied.push({ start: atValue, end: atValue + 0.5, label: lbl });
+    }
+    const conflictOf = (s: number, e: number): Occupied | undefined =>
+      occupied.find((o) => s < o.end - 1e-9 && o.start < e - 1e-9);
+    const conflict = conflictOf(at, until);
+    if (conflict) {
+      const duration = until - at;
+      let nextStart: number | null = null;
+      for (let t = Math.ceil((at + 1e-6) * 4) / 4; t + duration <= winEnd + 1e-9; t += 0.25) {
+        if (!conflictOf(t, t + duration)) { nextStart = t; break; }
+      }
+      return {
+        text: `与「${conflict.label}」冲突（${slotClock(at)}–${slotClock(until)} 排不下）。`
+          + (nextStart !== null
+            ? `本半天下一个可用起点：${slotClock(nextStart)}（${slotClock(nextStart)}–${slotClock(nextStart + duration)}）。`
+            : '本半天剩余时段排不下了。'),
+        isError: true,
+      };
+    }
+
+    /* 景点校验：必须命中本城真实景点；闭馆拒绝并给 3 个开放替代（不写任何节拍/Patch）。 */
+    const allSpots = [...here.slots, ...here.spots];
+    const matched = matchSpot(allSpots, spotQuery);
+    const pool = buildOpenSpotPool(here, dateKey, {
+      spotVisits: this.st.spotVisits ?? [],
+      plan: this.plan,
+      planPatches: this.st.planPatches ?? [],
+      duoBridge: this.st.duoBridge ?? null,
+    });
+    if (!matched) {
+      const cands = pool.slice(0, 4).map((x) => x.spot);
+      const fallbackList = cands.length ? cands : [...new Set(allSpots.filter(Boolean))].slice(0, 4);
+      return {
+        text: `「${spotQuery}」不在本城景点里。${here.name}今天的开放候选：${fallbackList.join('、') || '（暂无）'}。`,
+        isError: true,
+      };
+    }
+    const isoWeekday = (() => {
+      const dow = new Date(`${dateKey}T12:00:00Z`).getUTCDay();
+      return dow === 0 ? 7 : dow;
+    })();
+    const availability = resolveSpotAvailability(matched, isoWeekday);
+    if (availability.status === 'closed') {
+      const alternatives = pool.slice(0, 4).map((x) => x.spot).filter((s) => s !== matched).slice(0, 3);
+      return {
+        text: `${availability.reason}（今日闭馆），「${matched}」今天去不了。开放替代：${alternatives.join('、') || '（暂无其他开放景点）'}。`,
+        isError: true,
+      };
+    }
+
+    const what = (whatRaw || `${label}，${matched}`).slice(0, 60);
+    const replacedFallback = Boolean(
+      existing && (existing.fallback === true
+        || (this.st.spotPlanMarkers?.[`${dateKey}|${half}`]?.fallbackSpot
+          && this.st.spotPlanMarkers[`${dateKey}|${half}`]!.fallbackSpot === existing.spot)),
+    );
+    const newBeat: Beat = { at, kind: 'activity', what, spot: matched, until };
+    let beats: Beat[];
+    if (existing) {
+      beats = this.plan.beats
+        .filter((b: Beat) => b === existing || !partOfExisting(b))
+        .map((b: Beat) => (b === existing ? newBeat : b));
+    } else {
+      beats = [...this.plan.beats, newBeat];
+    }
+    beats.sort((a, b) => a.at - b.at);
+    this.plan = { ...this.plan, beats };
+
+    const halfPatchStart = isMorning ? sched.wakeHour : sched.lunchHour;
+    let patches = (this.st.planPatches ?? []).filter((x: PlanPatch) => {
+      if (x.dateKey !== dateKey || x.cityId !== here.id || (x.kind ?? 'activity') !== 'activity') return true;
+      if (x.at === at || (existing && x.at === existing.at)) return false;
+      if (replacedFallback && x.fallback === true && x.at >= halfPatchStart && x.at <= halfSchedEnd + 1e-9) return false;
+      return true;
+    });
+    const newPatch: PlanPatch = {
+      dateKey, cityId: here.id, at, what, spot: matched, until, kind: 'activity', fallback: false,
+    };
+    patches = [...patches, newPatch];
+
+    const markerKey = `${dateKey}|${half}`;
+    const prevMarker = this.st.spotPlanMarkers?.[markerKey];
+    const nowIso = this.realNow().toISOString();
+    const nextMarker = {
+      ...(prevMarker ?? {}),
+      cityId: here.id,
+      userPlannedAt: nowIso,
+      ...(replacedFallback ? { fallbackReplacedAt: nowIso } : {}),
+    };
+    const digest = this.buildDayDigest(this.plan, here, now);
+    this.st = {
+      ...this.st,
+      planPatches: patches,
+      spotPlanMarkers: { ...(this.st.spotPlanMarkers ?? {}), [markerKey]: nextMarker },
+      ...(digest ? { lastDayDigest: digest } : {}),
+    };
+    this.persist();
+
+    const replacedNote = replacedFallback
+      ? '已替换原「随性逛逛」安排。'
+      : existing ? '已替换原安排。' : '';
+    return {
+      text: `已排入 ${slotClock(at)}–${slotClock(until)} 去「${matched}」（${what}）。${replacedNote}`,
+      slot: { at, kind: 'activity' },
+    };
   },
 
   setSlot(

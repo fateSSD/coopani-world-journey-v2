@@ -126,6 +126,8 @@ export interface UiSnapshot {
    */
   readonly tzLabel: string;
   readonly mode: 'home' | 'traveling' | 'staying';
+  /** 单 33：景点排布模式（默认 free = 由鱼自行排布；auto = 自动排满）。 */
+  readonly spotSchedulingMode?: 'free' | 'auto';
   /**
    * 你们一起商量好的行程（2026-12-05）。
    *

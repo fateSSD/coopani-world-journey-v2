@@ -1,0 +1,748 @@
+/**
+ * 单 33：景点留白自排（spotSchedulingMode 双默认、候选池与 spotVisits、
+ * journey_set_slot 自排契约、幂等超时提醒/轻量兜底、WebUI/ENV 门禁）。
+ */
+import { test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const { JourneyWorld, JOURNEY_DESCRIBE } = await import('../src/world.ts');
+const { JOURNEY_DEFAULTS } = await import('../src/config.ts');
+const { StateStore, initialState } = await import('../src/state.ts');
+const { cityById } = await import('../src/geo/cities.ts');
+const { localMoment } = await import('../src/clock.ts');
+const { planDay, buildOpenSpotPool, resolveSpotAvailability } = await import('../src/plan/dayplan.ts');
+
+const origFetch = globalThis.fetch;
+globalThis.fetch = async () => { throw new Error('offline'); };
+after(() => { globalThis.fetch = origFetch; });
+
+const LODGING = { tier: 'budget', kind: '快捷酒店', name: '测试客栈', price: 120, feel: '干净利落。' };
+const CHENGDU = cityById('chengdu');
+const COPENHAGEN = cityById('copenhagen');
+const DATE = '2026-11-10';
+const MONDAY = '2026-11-09';
+/** 成都当地 2026-11-10 08:00（UTC+8）。 */
+const AT_0800 = new Date('2026-11-10T00:00:00Z');
+
+function localDate(now, city) {
+  return localMoment(now, city.tz).dateKey;
+}
+
+function makeHost() {
+  const events = [];
+  return {
+    events,
+    host: {
+      log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} },
+      pushEvent: async (e) => {
+        const env = { ...e, cursor: events.length + 1, blobs: [] };
+        events.push(env);
+        return env;
+      },
+      pushDeferred() {},
+      store: {},
+      drainPendingEvents: async () => [],
+    },
+  };
+}
+
+/** 不启动定时器的普通 World，适用于纯方法 / rebuildPlan 测试。 */
+function plainWorld(now, cfgOverrides = {}, stateOverrides = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'jr-free-'));
+  const w = new JourneyWorld({
+    cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: 'lanzhou', ...cfgOverrides },
+    dataDir: dir,
+    botName: '大肥鱼',
+    now: () => now,
+  });
+  w.st = {
+    ...initialState('lanzhou'),
+    phase: 'staying',
+    hereId: 'chengdu',
+    stayDateKey: localDate(now, CHENGDU),
+    stayStartedAt: new Date(now.getTime() - 86_400_000).toISOString(),
+    tripStartedAt: new Date(now.getTime() - 2 * 86_400_000).toISOString(),
+    decidedOn: localDate(now, CHENGDU),
+    ...stateOverrides,
+  };
+  return { w, dir, cleanup: () => { rmSync(dir, { recursive: true, force: true }); } };
+}
+
+/** 启动带 host 的停留世界（模拟真实 tick 环境），可选先存档再启动。 */
+async function bootStay({
+  now = AT_0800,
+  cityId = 'chengdu',
+  cfgOverrides = {},
+  stateOverrides = {},
+} = {}) {
+  const clock = { v: new Date(now) };
+  const dir = mkdtempSync(join(tmpdir(), 'jr-free-boot-'));
+  const city = cityById(cityId);
+  const dateKey = localDate(clock.v, city);
+  const seed = {
+    ...initialState('lanzhou'),
+    phase: 'staying',
+    hereId: cityId,
+    stayDateKey: dateKey,
+    stayStartedAt: new Date(clock.v.getTime() - 86_400_000).toISOString(),
+    tripStartedAt: new Date(clock.v.getTime() - 2 * 86_400_000).toISOString(),
+    decidedOn: dateKey,
+    ...stateOverrides,
+  };
+  new StateStore(dir).save(seed);
+  const { events, host } = makeHost();
+  const w = new JourneyWorld({
+    cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: 'lanzhou', ...cfgOverrides },
+    dataDir: dir,
+    botName: '大肥鱼',
+    now: () => clock.v,
+  });
+  await w.start(host);
+  return { w, dir, clock, events, host, city, dateKey };
+}
+
+async function reopenStay(dir, clock, cfgOverrides = {}) {
+  const { events, host } = makeHost();
+  const w = new JourneyWorld({
+    cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: 'lanzhou', ...cfgOverrides },
+    dataDir: dir,
+    botName: '大肥鱼',
+    now: () => clock.v,
+  });
+  await w.start(host);
+  return { w, events, host };
+}
+
+function tool(w, name) {
+  const t = w.tools().find((x) => x.name === name);
+  assert.ok(t, `缺少工具 ${name}`);
+  return t;
+}
+
+function writeLife(dir, nowMs, patch) {
+  writeFileSync(join(dir, 'life-public.json'), JSON.stringify({
+    schema: 2,
+    updatedAt: new Date(nowMs).toISOString(),
+    vitals: { food: 80, energy: 80, clean: 80, fun: 80, social: 60, fitness: 25 },
+    ...patch,
+  }), 'utf8');
+}
+
+/* ---------------------------------------------------------------------------
+ * 判据 1：模式与兼容
+ * ------------------------------------------------------------------------- */
+test('判据1：planDay 缺省=auto；free 非 bare 只排骨架；bare 保持原样', () => {
+  const base = {
+    city: cityById('xian'),
+    dateKey: DATE,
+    shape: 'full',
+    lodging: LODGING,
+    weather: null,
+    dayIndex: 0,
+    rnd: () => 0.5,
+  };
+  const def = planDay(base);
+  const explicitAuto = planDay({ ...base, spotSchedulingMode: 'auto' });
+  assert.deepEqual(def, explicitAuto, 'planDay 缺省必须等价 auto');
+  assert.ok(def.beats.some((b) => b.kind === 'activity'), 'auto 应自动排景点');
+
+  const free = planDay({ ...base, spotSchedulingMode: 'free' });
+  assert.equal(free.beats.some((b) => b.kind === 'activity'), false, 'free 非 bare 不得自动排 activity');
+  const kinds = new Set(free.beats.map((b) => b.kind));
+  for (const k of ['wake', 'breakfast', 'lunch', 'dinner', 'hotel', 'sleep']) {
+    assert.ok(kinds.has(k), `free 骨架缺少 ${k}：${[...kinds].join(',')}`);
+  }
+  for (const k of kinds) {
+    assert.ok(['wake', 'breakfast', 'lunch', 'dinner', 'hotel', 'sleep'].includes(k), `free 出现多余类型 ${k}`);
+  }
+  const bareFree = planDay({ ...base, bare: true, spotSchedulingMode: 'free' });
+  const bareAuto = planDay({ ...base, bare: true, spotSchedulingMode: 'auto' });
+  assert.deepEqual(bareFree, bareAuto, 'bare:true 行为必须与 auto 完全一致');
+});
+
+test('判据1：JourneyWorld 默认 free 骨架无自动 activity；显式 auto 自动排满', async () => {
+  const { w: freeW, dir: d1, cleanup: c1 } = plainWorld(AT_0800);
+  const { w: autoW, dir: d2, cleanup: c2 } = plainWorld(AT_0800, { spotSchedulingMode: 'auto' });
+  try {
+    assert.equal(freeW.cfg.spotSchedulingMode, 'free');
+    assert.equal(JOURNEY_DEFAULTS().spotSchedulingMode, 'free');
+    await freeW.rebuildPlan(AT_0800, 'full', 0);
+    assert.equal(freeW.plan.beats.some((b) => b.kind === 'activity'), false, '运行时默认 free 不该自动排景点');
+    await autoW.rebuildPlan(AT_0800, 'full', 0);
+    assert.ok(autoW.plan.beats.some((b) => b.kind === 'activity'), '显式 auto 应沿用自动排满');
+    const summary = freeW.nowSummary();
+    assert.match(summary, /开放候选/);
+    assert.match(summary, /武侯祠/);
+    assert.match(summary, /街区|寺庙|山|本城/);
+    const nowRes = await tool(freeW, 'journey_now').handler({});
+    assert.match(nowRes.text, /开放候选/);
+    assert.doesNotMatch(autoW.nowSummary(), /开放候选/, 'auto 模式不展示留白候选池');
+  } finally {
+    c1(); c2();
+  }
+});
+
+/* ---------------------------------------------------------------------------
+ * 判据 2：候选池与访问账本
+ * ------------------------------------------------------------------------- */
+test('判据2：buildOpenSpotPool 过滤闭馆/已访问/今日已排，约定置顶，最多 8 项带提示', () => {
+  const monPool = buildOpenSpotPool(COPENHAGEN, MONDAY, {});
+  assert.equal(resolveSpotAvailability('罗森堡宫与国王花园', 1).status, 'closed');
+  assert.equal(monPool.some((x) => x.spot === '罗森堡宫与国王花园'), false, '周一闭馆景点不该进池');
+  assert.ok(monPool.length > 0 && monPool.length <= 8);
+  for (const item of monPool) {
+    assert.ok(item.spot && item.hint, `候选缺提示：${JSON.stringify(item)}`);
+  }
+
+  const filtered = buildOpenSpotPool(CHENGDU, DATE, {
+    spotVisits: [{ dateKey: '2026-11-09', cityId: 'chengdu', spot: '武侯祠' }],
+    plan: { beats: [{ at: 9.5, kind: 'activity', what: '上午，宽窄巷子', spot: '宽窄巷子' }] },
+    planPatches: [{ dateKey: DATE, cityId: 'chengdu', at: 15, what: '下午，青城山', spot: '青城山', kind: 'activity' }],
+  });
+  assert.equal(filtered.some((x) => x.spot === '武侯祠'), false, '已访问景点不该再进池');
+  assert.equal(filtered.some((x) => x.spot === '宽窄巷子'), false, '今天已排在 beats 的不该再进池');
+  assert.equal(filtered.some((x) => x.spot === '青城山'), false, '今天已排在 planPatches 的不该再进池');
+
+  const limited = buildOpenSpotPool(CHENGDU, DATE, {});
+  assert.ok(limited.length <= 8, `候选池应裁剪到最多 8，实际 ${limited.length}`);
+
+  const duo = buildOpenSpotPool(CHENGDU, DATE, {
+    duoBridge: { preferredSpots: { chengdu: ['锦里', '武侯祠'] } },
+  });
+  assert.equal(duo[0].spot, '锦里');
+  assert.equal(duo[1].spot, '武侯祠');
+  assert.equal(duo[0].tag, '同行约定');
+  assert.equal(duo[1].tag, '同行约定');
+  assert.ok(duo.length <= 8);
+});
+
+test('判据2：activity 节拍越点记入 spotVisits（幂等）；回家新一趟不继承', async () => {
+  const { w, dir, cleanup } = plainWorld(AT_0800);
+  try {
+    const city = CHENGDU;
+    await w.rebuildPlan(AT_0800, 'full', 0);
+    const plan = w.plan;
+    const withAct = {
+      ...plan,
+      beats: [
+        ...plan.beats,
+        { at: 9.5, kind: 'activity', what: '上午，武侯祠', spot: '武侯祠', until: 11.5 },
+      ].sort((a, b) => a.at - b.at),
+    };
+    w.plan = withAct;
+    w.st = { ...w.st, lastBeatKey: `${DATE}|activity|9.5` };
+    await w.advanceBeats(new Date('2026-11-10T02:00:00Z'), city, 10.0, DATE);
+    assert.deepEqual(w.st.spotVisits, [{ dateKey: DATE, cityId: 'chengdu', spot: '武侯祠' }]);
+    await w.advanceBeats(new Date('2026-11-10T02:05:00Z'), city, 10.1, DATE);
+    assert.equal(w.st.spotVisits.length, 1, '重复结算不该重复记访问');
+    const pool = buildOpenSpotPool(city, DATE, { spotVisits: w.st.spotVisits });
+    assert.equal(pool.some((x) => x.spot === '武侯祠'), false, '去过景点应从候选池排除');
+
+    // 回 home：新一趟不继承访问账本与排布标记
+    w.st = { ...w.st, spotPlanMarkers: { [`${DATE}|morning`]: { cityId: 'chengdu', userPlannedAt: new Date().toISOString() } } };
+    await w.settleHome(new Date('2026-11-10T03:00:00Z'), city, 'done', 12, {});
+    assert.equal(w.st.phase, 'home');
+    assert.deepEqual(w.st.spotVisits, [], '回家后应清空 spotVisits');
+    assert.deepEqual(w.st.spotPlanMarkers, {}, '回家后应清空 spotPlanMarkers');
+    const freshPool = buildOpenSpotPool(city, DATE, { spotVisits: w.st.spotVisits });
+    assert.ok(freshPool.some((x) => x.spot === '武侯祠'), '新一趟候选池不继承旧访问');
+  } finally {
+    cleanup();
+  }
+});
+
+/* ---------------------------------------------------------------------------
+ * 判据 3：journey_set_slot 契约（分支 A / B）
+ * ------------------------------------------------------------------------- */
+test('判据3：旧 time+what 分支 A 行为不变且不写 marker', async () => {
+  const { w, cleanup } = plainWorld(AT_0800, { spotSchedulingMode: 'auto' });
+  try {
+    await w.rebuildPlan(AT_0800, 'full', 0);
+    const beforeWake = w.plan.beats.find((b) => b.kind === 'wake');
+    assert.ok(beforeWake);
+    const r = tool(w, 'journey_set_slot').handler({ time: '午饭', what: '午饭，清淡点' });
+    const res = await r;
+    assert.equal(res.isError, undefined, `分支 A 失败：${res.text}`);
+    const lunch = w.plan.beats.find((b) => b.kind === 'lunch');
+    assert.equal(lunch.what, '午饭，清淡点');
+    assert.match(res.text, /好，12:30 改成「午饭，清淡点」/);
+    assert.deepEqual(w.st.spotPlanMarkers ?? {}, {}, '分支 A 不得写 spotPlanMarkers');
+  } finally {
+    cleanup();
+  }
+});
+
+test('判据3：free 分支 B 排上午+下午、until 生效、写 activity/Patch/marker 且 rebuild 后仍在', async () => {
+  const { w, cleanup } = plainWorld(AT_0800);
+  try {
+    await w.rebuildPlan(AT_0800, 'full', 0);
+    const setSlot = tool(w, 'journey_set_slot').handler;
+
+    const r1 = await setSlot({ spot: '武侯祠', period: 'morning' });
+    assert.equal(r1.isError, undefined, `上午排入失败：${r1.text}`);
+    assert.match(r1.text, /已排入/);
+    assert.match(r1.text, /09:30–11:30/);
+    assert.match(r1.text, /去「武侯祠」/);
+    const b1 = w.plan.beats.find((b) => b.kind === 'activity');
+    assert.ok(b1);
+    assert.equal(b1.at, 9.5);
+    assert.equal(b1.until, 11.5);
+    assert.equal(b1.spot, '武侯祠');
+    const p1 = w.st.planPatches.find((x) => x.kind === 'activity' && x.spot === '武侯祠');
+    assert.ok(p1, '应写 PlanPatch');
+    assert.equal(p1.until, 11.5);
+    assert.equal(p1.fallback, false);
+    const m1 = w.st.spotPlanMarkers[`${DATE}|morning`];
+    assert.equal(m1.cityId, 'chengdu');
+    assert.ok(m1.userPlannedAt);
+
+    const r2 = await setSlot({ spot: '锦里', period: 'afternoon', until: '16:30' });
+    assert.equal(r2.isError, undefined, `下午排入失败：${r2.text}`);
+    assert.match(r2.text, /14:30–16:30/);
+    assert.match(r2.text, /去「锦里」/);
+    const acts = w.plan.beats.filter((b) => b.kind === 'activity');
+    assert.equal(acts.length, 2, '连续排上午+下午应得两格');
+    const pm = acts.find((b) => b.at > 12);
+    assert.equal(pm.at, 14.5);
+    assert.equal(pm.until, 16.5);
+    assert.equal(pm.spot, '锦里');
+    assert.ok(w.st.spotPlanMarkers[`${DATE}|afternoon`]?.userPlannedAt);
+
+    const before = w.plan.beats.filter((b) => b.kind === 'activity').map((b) => `${b.at}|${b.until}|${b.spot}`);
+    await w.rebuildPlan(AT_0800, 'full', 0);
+    const after = w.plan.beats.filter((b) => b.kind === 'activity').map((b) => `${b.at}|${b.until}|${b.spot}`);
+    assert.deepEqual(after, before, 'rebuildPlan 后用户活动应回贴且不重复');
+  } finally {
+    cleanup();
+  }
+});
+
+test('判据3：闭馆/未知景点/冲突/过去时刻/不在城里拒绝分支', async () => {
+  const cp = plainWorld(new Date('2026-11-09T08:00:00Z'), {}, {
+    hereId: 'copenhagen',
+    stayDateKey: MONDAY,
+    decidedOn: MONDAY,
+  });
+  try {
+    await cp.w.rebuildPlan(new Date('2026-11-09T08:00:00Z'), 'full', 0);
+    const setSlot = tool(cp.w, 'journey_set_slot').handler;
+    const closed = await setSlot({ spot: '罗森堡宫与国王花园', period: 'morning' });
+    assert.equal(closed.isError, true);
+    assert.match(closed.text, /今日闭馆/);
+    assert.match(closed.text, /开放替代/);
+    assert.equal(cp.w.plan.beats.some((b) => b.kind === 'activity'), false, '闭馆不得写节拍');
+    assert.equal(cp.w.st.planPatches.some((x) => x.kind === 'activity'), false, '闭馆不得写 Patch');
+    assert.deepEqual(cp.w.st.spotPlanMarkers ?? {}, {});
+  } finally {
+    cp.cleanup();
+  }
+
+  const { w, cleanup } = plainWorld(AT_0800);
+  try {
+    await w.rebuildPlan(AT_0800, 'full', 0);
+    const setSlot = tool(w, 'journey_set_slot').handler;
+
+    const unknown = await setSlot({ spot: '不存在的地方', period: 'morning' });
+    assert.equal(unknown.isError, true);
+    assert.match(unknown.text, /不在本城景点/);
+    assert.match(unknown.text, /开放候选/);
+
+    const conflict = await setSlot({ spot: '武侯祠', period: 'afternoon', time: '12:30' });
+    assert.equal(conflict.isError, true);
+    assert.match(conflict.text, /冲突/);
+    assert.match(conflict.text, /午饭/);
+    assert.match(conflict.text, /本半天下一个可用起点/);
+
+    // 与当天既有其他 activity 重叠也拒绝
+    w.plan = {
+      ...w.plan,
+      beats: [
+        ...w.plan.beats,
+        { at: 9.0, kind: 'activity', what: '上午，武侯祠', spot: '武侯祠', until: 10.0 },
+        { at: 10.0, kind: 'activity', what: '上午，锦里', spot: '锦里', until: 11.0 },
+      ].sort((a, b) => a.at - b.at),
+    };
+    const conflictAct = await setSlot({ spot: '青城山', period: 'morning', time: '10:30' });
+    assert.equal(conflictAct.isError, true);
+    assert.match(conflictAct.text, /冲突/);
+    assert.match(conflictAct.text, /锦里/);
+
+    // 过去时刻自动顺延到下一个 15 分钟刻（09:40 → 09:45）
+    w.plan = { ...w.plan, beats: w.plan.beats.filter((b) => b.kind !== 'activity') };
+    w.opts.now = () => new Date('2026-11-10T01:40:00Z');
+    const shifted = await setSlot({ spot: '武侯祠', period: 'morning' });
+    assert.equal(shifted.isError, undefined, `过去时刻顺延失败：${shifted.text}`);
+    assert.match(shifted.text, /09:45–11:45/);
+    assert.ok(w.plan.beats.some((b) => b.kind === 'activity' && b.at === 9.75 && b.until === 11.75));
+
+    // 过去时刻（当地 14:00 想排上午）：顺延后越窗报错
+    w.opts.now = () => new Date('2026-11-10T06:00:00Z'); // 成都 14:00
+    const past = await setSlot({ spot: '武侯祠', period: 'morning' });
+    assert.equal(past.isError, true);
+    assert.match(past.text, /已过当地时刻|已超过本半天安排窗口/);
+
+    // traveling 与 plan 缺失
+    w.opts.now = () => AT_0800;
+    w.st = { ...w.st, phase: 'traveling' };
+    const traveling = await setSlot({ spot: '武侯祠', period: 'morning' });
+    assert.equal(traveling.isError, true);
+    assert.match(traveling.text, /不在城里/);
+    w.st = { ...w.st, phase: 'staying' };
+    w.plan = null;
+    const noPlan = await setSlot({ spot: '武侯祠', period: 'morning' });
+    assert.equal(noPlan.isError, true);
+    assert.match(noPlan.text, /今天的日程还没排出来/);
+  } finally {
+    cleanup();
+  }
+});
+
+test('判据3：auto 模式下分支 B 也可调用；describe/schema 新契约同步', async () => {
+  const { w, cleanup } = plainWorld(AT_0800, { spotSchedulingMode: 'auto' });
+  try {
+    await w.rebuildPlan(AT_0800, 'full', 0);
+    const setSlot = tool(w, 'journey_set_slot').handler;
+    const r = await setSlot({ spot: '锦里', period: 'morning' });
+    assert.equal(r.isError, undefined, `auto 下分支 B 失败：${r.text}`);
+    assert.match(r.text, /已排入/);
+    assert.ok(w.plan.beats.some((b) => b.kind === 'activity' && b.spot === '锦里'));
+  } finally {
+    cleanup();
+  }
+
+  const decl = JOURNEY_DESCRIBE.tools.find((t) => t.name === 'journey_set_slot');
+  assert.deepEqual(decl.parameters.required, []);
+  assert.deepEqual(decl.parameters.properties.period.enum, ['morning', 'afternoon']);
+  assert.ok(decl.parameters.properties.until);
+  assert.equal(decl.parameters.additionalProperties, false);
+  const onDisk = JSON.parse(readFileSync(new URL('../describe.json', import.meta.url), 'utf8'));
+  assert.deepEqual(onDisk.tools, JOURNEY_DESCRIBE.tools);
+  const change = JOURNEY_DESCRIBE.tools.find((t) => t.name === 'journey_plan_change');
+  assert.deepEqual(change.parameters.required, ['spot'], 'journey_plan_change schema 不得改动');
+});
+
+/* ---------------------------------------------------------------------------
+ * 判据 4：提醒 / 兜底幂等与替换
+ * ------------------------------------------------------------------------- */
+test('判据4：轻提醒跨多次 tick 与重启只 push 一次（同 senderKey）', async () => {
+  const boot = await bootStay({
+    now: new Date('2026-11-10T00:30:00Z'), // 成都 08:30 = breakfast+1.0
+    stateOverrides: { lastBeatKey: `${DATE}|breakfast|7.5` },
+  });
+  try {
+    await boot.w.rebuildPlan(boot.clock.v, 'full', 0);
+    await boot.w.tick();
+    const reminders = () => boot.events.filter((e) => String(e.senderKey).startsWith('spot-remind-'));
+    assert.equal(reminders().length, 1, `应推一条轻提醒，实际：${boot.events.map((e) => e.senderKey)}`);
+    assert.equal(reminders()[0].senderKey, `spot-remind-${DATE}-morning-chengdu`);
+    assert.match(reminders()[0].text, /候选/);
+    assert.match(reminders()[0].text, /journey_set_slot/);
+    assert.ok(boot.w.st.spotPlanMarkers[`${DATE}|morning`]?.reminderSentAt);
+
+    await boot.w.tick();
+    assert.equal(reminders().length, 1, '重复 tick 不得二次提醒');
+
+    await boot.w.stop();
+    const re = await reopenStay(boot.dir, boot.clock);
+    await re.w.rebuildPlan(boot.clock.v, 'full', 0);
+    await re.w.tick();
+    const reReminders = re.events.filter((e) => String(e.senderKey).startsWith('spot-remind-'));
+    assert.equal(reReminders.length, 0, '重启后仍不得二次提醒');
+    assert.ok(re.w.st.spotPlanMarkers[`${DATE}|morning`]?.reminderSentAt, 'marker 持久化跨重启');
+    await re.w.stop();
+  } finally {
+    rmSync(boot.dir, { recursive: true, force: true });
+  }
+});
+
+test('判据4：兜底最多 1 条 fallback、无额外 pushEvent、重启重放不重复', async () => {
+  const boot = await bootStay({
+    now: new Date('2026-11-10T02:00:00Z'), // 成都 10:00 = breakfast+2.5
+    stateOverrides: { lastBeatKey: `${DATE}|breakfast|7.5` },
+  });
+  try {
+    await boot.w.rebuildPlan(boot.clock.v, 'full', 0);
+    await boot.w.tick();
+    const fallbacks = () => boot.w.plan.beats.filter((b) => b.kind === 'activity' && b.fallback === true);
+    assert.equal(fallbacks().length, 1, '应补 1 条 fallback activity');
+    const fb = fallbacks()[0];
+    assert.equal(fb.spot, '武侯祠');
+    assert.equal(fb.at, 10.0);
+    assert.equal(fb.until, 12.0);
+    assert.match(fb.what, /轻松去处/);
+    const marker = boot.w.st.spotPlanMarkers[`${DATE}|morning`];
+    assert.ok(marker.fallbackPlannedAt);
+    assert.equal(marker.fallbackSpot, '武侯祠');
+    assert.equal(marker.fallbackBeatAt, 10.0);
+    assert.ok(boot.w.st.planPatches.some((x) => x.fallback === true && x.spot === '武侯祠'));
+    assert.equal(boot.events.filter((e) => String(e.senderKey).startsWith('spot-remind-')).length, 0, '兜底不发提醒');
+    assert.equal(boot.events.some((e) => /轻松去处/.test(String(e.text ?? ''))), false, '兜底不 pushEvent');
+
+    await boot.w.tick();
+    assert.equal(fallbacks().length, 1, '重复 tick 不得再补 fallback');
+
+    await boot.w.stop();
+    const re = await reopenStay(boot.dir, boot.clock);
+    await re.w.rebuildPlan(boot.clock.v, 'full', 0);
+    assert.equal(re.w.plan.beats.filter((b) => b.kind === 'activity' && b.fallback === true).length, 1, '重启重建后 fallback 回贴且仅 1 条');
+    await re.w.tick();
+    assert.equal(re.w.plan.beats.filter((b) => b.kind === 'activity' && b.fallback === true).length, 1, '重启后 tick 不重复补');
+    assert.equal(re.events.some((e) => /轻松去处/.test(String(e.text ?? ''))), false, '重启后兜底仍不 pushEvent');
+    await re.w.stop();
+  } finally {
+    rmSync(boot.dir, { recursive: true, force: true });
+  }
+});
+
+test('判据4：忙/睡期间不写 marker；恢复空闲且窗口内才提醒；离线跨半天截止不补', async () => {
+  const clock = { v: new Date('2026-11-10T00:30:00Z') }; // 08:30 提醒点
+  const { w, dir, events } = await (async () => {
+    const clockObj = clock;
+    const dir = mkdtempSync(join(tmpdir(), 'jr-free-busy-'));
+    new StateStore(dir).save({
+      ...initialState('lanzhou'),
+      phase: 'staying',
+      hereId: 'chengdu',
+      stayDateKey: DATE,
+      stayStartedAt: new Date(clockObj.v.getTime() - 86_400_000).toISOString(),
+      tripStartedAt: new Date(clockObj.v.getTime() - 2 * 86_400_000).toISOString(),
+      decidedOn: DATE,
+      lastBeatKey: `${DATE}|breakfast|7.5`,
+    });
+    const rest = makeHost();
+    const world = new JourneyWorld({
+      cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: 'lanzhou' },
+      dataDir: dir,
+      botName: '大肥鱼',
+      now: () => clockObj.v,
+    });
+    await world.start(rest.host);
+    await world.rebuildPlan(clockObj.v, 'full', 0);
+    return { w: world, dir, events: rest.events };
+  })();
+  try {
+    // 08:30 正在 sleep（asleepUntil 到 10:00 当地）
+    writeLife(dir, clock.v.getTime(), { asleepUntil: '2026-11-10T02:00:00.000Z' });
+    await w.tick();
+    assert.equal(events.filter((e) => String(e.senderKey).startsWith('spot-remind-')).length, 0, '睡眠中不提醒');
+    assert.deepEqual(w.st.spotPlanMarkers ?? {}, {}, '忙/睡跳过不写 marker');
+
+    // 09:15 恢复空闲（仍在提醒窗口且尚未到兜底点）
+    clock.v = new Date('2026-11-10T01:15:00Z');
+    writeLife(dir, clock.v.getTime(), { asleepUntil: '' });
+    await w.tick();
+    assert.equal(events.filter((e) => String(e.senderKey).startsWith('spot-remind-')).length, 1, '恢复空闲后窗口内补发一次提醒');
+    assert.ok(w.st.spotPlanMarkers[`${DATE}|morning`]?.reminderSentAt);
+    await w.stop();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  // 离线跨过半天截止（12:00）不倒补
+  const clock2 = { v: new Date('2026-11-10T00:30:00Z') };
+  const dir2 = mkdtempSync(join(tmpdir(), 'jr-free-late-'));
+  try {
+    new StateStore(dir2).save({
+      ...initialState('lanzhou'),
+      phase: 'staying',
+      hereId: 'chengdu',
+      stayDateKey: DATE,
+      stayStartedAt: new Date(clock2.v.getTime() - 86_400_000).toISOString(),
+      tripStartedAt: new Date(clock2.v.getTime() - 2 * 86_400_000).toISOString(),
+      decidedOn: DATE,
+      lastBeatKey: `${DATE}|breakfast|7.5`,
+    });
+    const rest = makeHost();
+    const w2 = new JourneyWorld({
+      cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: 'lanzhou' },
+      dataDir: dir2,
+      botName: '大肥鱼',
+      now: () => clock2.v,
+    });
+    await w2.start(rest.host);
+    await w2.rebuildPlan(clock2.v, 'full', 0);
+    writeLife(dir2, clock2.v.getTime(), { asleepUntil: '2026-11-10T05:00:00.000Z' });
+    await w2.tick();
+    clock2.v = new Date('2026-11-10T04:30:00Z'); // 当地 12:30 > 半天截止 12:00
+    writeLife(dir2, clock2.v.getTime(), { asleepUntil: '' });
+    await w2.tick();
+    assert.equal(rest.events.filter((e) => String(e.senderKey).startsWith('spot-remind-')).length, 0, '跨截止不补提醒');
+    assert.equal(w2.plan.beats.some((b) => b.kind === 'activity' && b.fallback === true), false, '跨截止不补兜底');
+    await w2.stop();
+  } finally {
+    rmSync(dir2, { recursive: true, force: true });
+  }
+});
+
+test('判据4：鱼排入替换 fallback 与 Patch，rebuild 后仍是用户景点，后续不再兜底', async () => {
+  const boot = await bootStay({
+    now: new Date('2026-11-10T02:00:00Z'), // 10:00 兜底点
+    stateOverrides: { lastBeatKey: `${DATE}|breakfast|7.5` },
+  });
+  try {
+    await boot.w.rebuildPlan(boot.clock.v, 'full', 0);
+    await boot.w.tick();
+    const fb = boot.w.plan.beats.find((b) => b.kind === 'activity' && b.fallback === true);
+    assert.ok(fb, '先要有 fallback 节拍');
+
+    const setSlot = tool(boot.w, 'journey_set_slot').handler;
+    const r = await setSlot({ spot: '宽窄巷子', period: 'morning' });
+    assert.equal(r.isError, undefined, `替换 fallback 失败：${r.text}`);
+    assert.match(r.text, /已排入/);
+    assert.match(r.text, /已替换原「随性逛逛」安排/);
+    const acts = boot.w.plan.beats.filter((b) => b.kind === 'activity');
+    assert.equal(acts.length, 1, '替换不得留下两条 activity');
+    assert.equal(acts[0].spot, '宽窄巷子');
+    assert.notEqual(acts[0].fallback, true);
+    const marker = boot.w.st.spotPlanMarkers[`${DATE}|morning`];
+    assert.ok(marker.userPlannedAt);
+    assert.ok(marker.fallbackReplacedAt);
+    assert.equal(boot.w.st.planPatches.some((x) => x.fallback === true && x.kind === 'activity'), false, '旧 fallback Patch 应移除');
+    assert.equal(boot.w.st.planPatches.some((x) => x.spot === '宽窄巷子' && x.kind === 'activity'), true);
+
+    await boot.w.rebuildPlan(boot.clock.v, 'full', 0);
+    const rebuilt = boot.w.plan.beats.filter((b) => b.kind === 'activity');
+    assert.equal(rebuilt.length, 1);
+    assert.equal(rebuilt[0].spot, '宽窄巷子');
+    assert.notEqual(rebuilt[0].fallback, true);
+    await boot.w.tick();
+    assert.equal(boot.w.plan.beats.filter((b) => b.kind === 'activity' && b.fallback === true).length, 0, '用户已排后不再兜底');
+  } finally {
+    rmSync(boot.dir, { recursive: true, force: true });
+  }
+});
+
+test('判据4：journey_plan_change 替换 fallback 也移除旧 Patch 并写 mark', async () => {
+  const boot = await bootStay({
+    now: new Date('2026-11-10T02:00:00Z'),
+    stateOverrides: { lastBeatKey: `${DATE}|breakfast|7.5` },
+  });
+  try {
+    await boot.w.rebuildPlan(boot.clock.v, 'full', 0);
+    await boot.w.tick();
+    assert.ok(boot.w.plan.beats.some((b) => b.kind === 'activity' && b.fallback === true));
+    const r = await boot.w.changePlan('锦里', '');
+    assert.equal(r.isError, undefined, `journey_plan_change 替换失败：${r.text}`);
+    assert.match(r.text, /改好了/);
+    const acts = boot.w.plan.beats.filter((b) => b.kind === 'activity');
+    assert.equal(acts.length, 1);
+    assert.equal(acts[0].spot, '锦里');
+    assert.notEqual(acts[0].fallback, true, '替换后不得保留 fallback 标记');
+    assert.equal(boot.w.st.planPatches.some((x) => x.kind === 'activity' && x.fallback === true), false);
+    const old = boot.w.st.planPatches.find((x) => (x.kind ?? 'activity') === 'activity' && x.spot === '锦里');
+    assert.ok(old);
+    assert.equal(old.until, 12.0, '替换应保留原 fallback 时长');
+    const marker = boot.w.st.spotPlanMarkers[`${DATE}|morning`];
+    assert.ok(marker?.userPlannedAt);
+    assert.ok(marker?.fallbackReplacedAt);
+    await boot.w.rebuildPlan(boot.clock.v, 'full', 0);
+    const rebuilt = boot.w.plan.beats.filter((b) => b.kind === 'activity');
+    assert.equal(rebuilt.length, 1);
+    assert.equal(rebuilt[0].spot, '锦里');
+    assert.notEqual(rebuilt[0].fallback, true);
+    await boot.w.tick();
+    assert.equal(boot.w.plan.beats.some((b) => b.kind === 'activity' && b.fallback === true), false, '替换后不再兜底');
+  } finally {
+    rmSync(boot.dir, { recursive: true, force: true });
+  }
+});
+
+/* ---------------------------------------------------------------------------
+ * 判据 5：模式切换、WebUI 与 ENV 门禁
+ * ------------------------------------------------------------------------- */
+test('判据5：auto 模式 tick 不提醒不兜底；WebUI/uiSnapshot/ENV 同步', async () => {
+  const boot = await bootStay({
+    now: new Date('2026-11-10T02:00:00Z'),
+    cfgOverrides: { spotSchedulingMode: 'auto' },
+    stateOverrides: { lastBeatKey: `${DATE}|breakfast|7.5` },
+  });
+  try {
+    await boot.w.rebuildPlan(boot.clock.v, 'full', 0);
+    await boot.w.tick();
+    assert.deepEqual(boot.w.st.spotPlanMarkers ?? {}, {}, 'auto 模式不写排布 marker');
+    assert.equal(boot.events.filter((e) => String(e.senderKey).startsWith('spot-remind-')).length, 0, 'auto 模式不轻提醒');
+    assert.equal(boot.w.plan.beats.some((b) => b.kind === 'activity' && b.fallback === true), false, 'auto 模式不兜底');
+  } finally {
+    rmSync(boot.dir, { recursive: true, force: true });
+  }
+
+  const dir = mkdtempSync(join(tmpdir(), 'jr-free-ui-'));
+  try {
+    const w = new JourneyWorld({
+      cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: 'lanzhou' },
+      dataDir: dir,
+      botName: '大肥鱼',
+      now: () => AT_0800,
+    });
+    assert.equal(w.uiSnapshot().spotSchedulingMode, 'free');
+    const ui = w.webUi();
+    const res = await ui.invoke('now', 'saveSchedule', [{ spotSchedulingMode: 'auto' }]);
+    assert.equal(res.ok, true);
+    assert.equal(res.spotSchedulingMode, 'auto');
+    assert.equal(w.cfg.spotSchedulingMode, 'auto');
+    assert.equal((await ui.invoke('now', 'snapshot', [])).spotSchedulingMode, 'auto');
+    const back = await ui.invoke('now', 'saveSchedule', [{ spotSchedulingMode: 'free' }]);
+    assert.equal(back.ok, true);
+    assert.equal(w.cfg.spotSchedulingMode, 'free');
+    assert.equal(w.uiSnapshot().spotSchedulingMode, 'free');
+
+    const webuiSrc = readFileSync(new URL('../dist/webui.js', import.meta.url), 'utf8');
+    assert.match(webuiSrc, /景点排布模式/);
+    assert.match(webuiSrc, /spotSchedulingMode/);
+    assert.match(webuiSrc, /由鱼自行排布/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  const env = readFileSync(new URL('../ENV_PROMPT.md', import.meta.url), 'utf8');
+  assert.match(env, /journey_set_slot/);
+  assert.match(env, /白天景点默认你自排|open candidate|候选池/);
+  assert.match(env, /period\/time/);
+});
+
+test('判据5：state normalize 校验新字段（spotVisits 去重 200、markers 60、fallback/until 类型）', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'jr-free-norm-'));
+  try {
+    const visits = [];
+    for (let i = 0; i < 230; i++) {
+      visits.push({ dateKey: DATE, cityId: 'chengdu', spot: `spot-${i}` });
+    }
+    visits.push({ dateKey: DATE, cityId: 'chengdu', spot: 'spot-229' }); // 重复
+    visits.push({ dateKey: DATE, cityId: 'chengdu', spot: '' }); // 非法
+    const markers = {};
+    for (let d = 1; d <= 70; d++) {
+      const dateKey = `2026-${String(10 + Math.floor((d - 1) / 28)).padStart(2, '0')}-${String(((d - 1) % 28) + 1).padStart(2, '0')}`;
+      markers[`${dateKey}|morning`] = { cityId: 'chengdu', reminderSentAt: '2026-11-10T00:30:00.000Z', bad: 'x' };
+    }
+    markers['bad-key'] = { cityId: 'chengdu' };
+    markers[`${DATE}|afternoon`] = { cityId: 'chengdu', fallbackBeatAt: 10, fallbackSpot: '武侯祠' };
+    new StateStore(dir).save({
+      ...initialState('lanzhou'),
+      phase: 'staying',
+      hereId: 'chengdu',
+      spotVisits: visits,
+      spotPlanMarkers: markers,
+      duoBridge: { preferredSpots: { chengdu: ['锦里', '', '锦里'] } },
+      planPatches: [
+        { dateKey: DATE, cityId: 'chengdu', at: 9.5, what: '上午，武侯祠', spot: '武侯祠', until: 11.5, fallback: false, kind: 'activity' },
+        { dateKey: DATE, cityId: 'chengdu', at: 10.5, what: 'bad', spot: 'x', until: 'bad', kind: 'activity' },
+      ],
+    });
+    const loaded = new StateStore(dir).load('lanzhou');
+    assert.equal(loaded.problem, null);
+    assert.equal(loaded.state.spotVisits.length, 200, 'spotVisits 最新保留 200 条');
+    assert.equal(new Set(loaded.state.spotVisits.map((x) => `${x.dateKey}|${x.cityId}|${x.spot}`)).size, 200, 'spotVisits 去重');
+    assert.ok(loaded.state.spotVisits.some((x) => x.spot === 'spot-229'));
+    assert.equal(Object.keys(loaded.state.spotPlanMarkers).length, 60, 'markers 保留最近 60 个 key');
+    assert.ok(!('bad-key' in loaded.state.spotPlanMarkers));
+    assert.deepEqual(loaded.state.duoBridge.preferredSpots.chengdu, ['锦里']);
+    assert.equal(loaded.state.planPatches.length, 1, '非法 until 的 Patch 应被丢弃');
+    assert.equal(loaded.state.planPatches[0].until, 11.5);
+    assert.equal(loaded.state.planPatches[0].fallback, false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
