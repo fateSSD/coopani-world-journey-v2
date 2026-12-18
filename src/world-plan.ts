@@ -2524,15 +2524,28 @@ export const planMethods: Record<string, any> = {
       for (const x of hp) {
         const from = (x.fromSpot ?? '').trim();
         if (from) replacedSpots.add(from);
+        /* 单 33 返修 R3：沿连续替换链保留最初自动景点，防自定义 time 时漏认。 */
+        const origin = (x.autoOriginSpot ?? '').trim();
+        if (origin) replacedSpots.add(origin);
       }
       if (autoMode) {
         for (const x of hp) {
-          if ((x.fromSpot ?? '').trim()) continue;
+          if ((x.fromSpot ?? '').trim() || (x.autoOriginSpot ?? '').trim()) continue;
           const sameAt = halfActs.find((b) => Math.abs(b.at - x.at) < 1e-9 && (b.spot ?? '').trim());
           const atSpot = sameAt ? (sameAt.spot ?? '').trim() : '';
           const newSpot = (x.spot ?? '').trim();
           if (atSpot) replacedSpots.add(atSpot);
           else if (newSpot && halfActs.some((b) => (b.spot ?? '').trim() === newSpot)) replacedSpots.add(newSpot);
+        }
+        /*
+         * 单 33 返修 R3 兜底：该半天有用户 activity 补丁时，fresh 自动表里这一半
+         * 所有带 spot 的自动活动（主活动/中段）都属于被替换的原自动簇 ——
+         * 自定义 time 使补丁时刻与原自动主活动不同刻时也必须清掉，否则 rebuild 复活。
+         * `spot===undefined` 的节日 activity 与无关节拍不在此集合。
+         */
+        for (const b of halfActs) {
+          const spot = (b.spot ?? '').trim();
+          if (spot) replacedSpots.add(spot);
         }
       }
       const oldActs = halfActs.filter((b) => {
@@ -3524,6 +3537,25 @@ export const planMethods: Record<string, any> = {
     const oldEnd = existing
       ? Math.min(existing.until !== undefined ? existing.until : existing.at + 0.75, halfSchedEnd + 1e-9)
       : 0;
+    /*
+     * 单 33 返修 R3：找当前被替换这一格对应的旧补丁，继承它最初的自动景点来源；
+     * 没有旧补丁说明当前还是 `planDay` 自动排的原始自动景点，来源就是它自己。
+     */
+    const existingPatch = existing
+      ? ((this.st.planPatches ?? []).find((x: PlanPatch) =>
+          x.dateKey === dateKey && x.cityId === here.id && (x.kind ?? 'activity') === 'activity'
+          && Math.abs(x.at - existing.at) < 1e-9)
+        ?? (this.st.planPatches ?? []).find((x: PlanPatch) =>
+          x.dateKey === dateKey && x.cityId === here.id && (x.kind ?? 'activity') === 'activity'
+          && Boolean(oldSpot) && x.spot === oldSpot
+          && x.at >= existing.at - 1e-9 && x.at <= oldEnd + 1e-9))
+      : undefined;
+    const autoOriginSpot = this.cfg.spotSchedulingMode === 'auto' && oldSpot
+      ? ((existingPatch?.autoOriginSpot ?? '').trim()
+        || (existingPatch?.fromSpot ?? '').trim()
+        || (existingPatch?.spot ?? '').trim()
+        || oldSpot)
+      : '';
     const oldCommute = existing && oldSpot
       ? this.plan.beats
         .filter((b: Beat) => b.kind === 'commute' && b.at <= existing.at + 1e-9 && b.what.includes(oldSpot))
@@ -3657,6 +3689,7 @@ export const planMethods: Record<string, any> = {
     const newPatch: PlanPatch = {
       dateKey, cityId: here.id, at, what, spot: matched, until, kind: 'activity', fallback: false,
       ...(existing && oldSpot && oldSpot !== matched ? { fromSpot: oldSpot } : {}),
+      ...(autoOriginSpot ? { autoOriginSpot } : {}),
     };
     patches = [...patches, newPatch];
 

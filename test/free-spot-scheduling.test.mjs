@@ -621,6 +621,224 @@ test('判据3（R2）：桂林 auto 下午替换景点后同半天桂花花期 a
   }
 });
 
+test('判据3（R3）：成都 auto 下午自定义 time 连续替换武侯祠→宽窄巷子，rebuild 仅剩最后景点簇、不复活锦里/武侯祠/旧通勤/旧中段', async () => {
+  const now = new Date('2026-11-10T00:00:00Z'); // 成都 2026-11-10 08:00
+  const { w, cleanup } = plainWorld(now, { spotSchedulingMode: 'auto' });
+  try {
+    await w.rebuildPlan(now, 'full', 0);
+    const halfBeats = (half) => w.plan.beats.filter((b) => (half === 'morning' ? b.at < 12.5 : b.at >= 12.5));
+    const morningSnap = () => JSON.parse(JSON.stringify(w.plan.beats.filter((b) => b.at < 12.5)));
+    const fmt = () => w.plan.beats.map((b) => `${b.kind}@${b.at}${b.until !== undefined ? `..${b.until}` : ''}[${b.spot ?? ''}] ${b.what}`).join('\n');
+
+    // 审查复现前提：初始下午为锦里自动簇（通勤 + 主活动 + 中段）
+    assert.ok(halfBeats('afternoon').some((b) => b.kind === 'activity' && b.spot === '锦里' && b.at === 14.5), `初始下午应有锦里@14.5：\n${fmt()}`);
+    assert.ok(halfBeats('afternoon').some((b) => b.kind === 'commute' && b.what.includes('锦里')), `初始下午应有去锦里通勤：\n${fmt()}`);
+    assert.ok(halfBeats('afternoon').some((b) => b.kind === 'activity' && b.spot === '锦里' && b.at > 14.5), `初始下午应有锦里中段：\n${fmt()}`);
+    const morningBefore = morningSnap();
+
+    const assertOnly = (stage, spot, at, until, forbidden) => {
+      const beats = w.plan.beats;
+      const af = halfBeats('afternoon');
+      const acts = af.filter((b) => b.kind === 'activity');
+      const targetActs = acts.filter((b) => b.spot === spot);
+      const withUntil = targetActs.filter((b) => b.until !== undefined);
+      assert.equal(withUntil.length, 1, `${stage}「${spot}」应只有一条带 until 的主活动：\n${fmt()}`);
+      assert.equal(withUntil[0].at, at, `${stage}「${spot}」主活动时刻不对：\n${fmt()}`);
+      assert.equal(withUntil[0].until, until, `${stage}「${spot}」until 不对：\n${fmt()}`);
+      assert.ok(targetActs.some((b) => b.at > at + 1e-9), `${stage}缺少「${spot}」中段 activity：\n${fmt()}`);
+      assert.ok(targetActs.length <= 2, `${stage}「${spot}」簇有多余 activity：\n${fmt()}`);
+      assert.ok(acts.filter((b) => (b.spot ?? '').trim()).every((b) => b.spot === spot), `${stage}该半天残留其它景点 activity：\n${fmt()}`);
+      assert.ok(af.some((b) => b.kind === 'commute' && b.what.includes(spot)), `${stage}缺少去「${spot}」通勤：\n${fmt()}`);
+      for (const bad of forbidden) {
+        assert.equal(beats.some((b) => b.what.includes(bad) || (b.spot ?? '').includes(bad)), false, `${stage}旧景点/旧通勤「${bad}」残留：\n${fmt()}`);
+      }
+      const ats = beats.map((b) => b.at);
+      assert.equal(new Set(ats).size, ats.length, `${stage}存在重复 at：${JSON.stringify(ats)}\n${fmt()}`);
+    };
+
+    const setSlot = tool(w, 'journey_set_slot').handler;
+    const r1 = await setSlot({ spot: '武侯祠', period: 'afternoon', time: '14:00' });
+    assert.equal(r1.isError, undefined, `第一次替换失败：${r1.text}`);
+    assert.match(r1.text, /已排入 14:00–16:00 去「武侯祠」/);
+    assertOnly('第一次即时', '武侯祠', 14, 16, ['锦里']);
+    assert.deepEqual(morningSnap(), morningBefore, '第一次即时不得动上午');
+    await w.rebuildPlan(now, 'full', 0);
+    assertOnly('第一次 rebuild', '武侯祠', 14, 16, ['锦里']);
+    assert.deepEqual(morningSnap(), morningBefore, '第一次 rebuild 不得动上午');
+
+    const r2 = await setSlot({ spot: '宽窄巷子', period: 'afternoon', time: '14:00' });
+    assert.equal(r2.isError, undefined, `第二次替换失败：${r2.text}`);
+    assert.match(r2.text, /已排入 14:00–16:00 去「宽窄巷子」/);
+    assertOnly('第二次即时', '宽窄巷子', 14, 16, ['锦里', '武侯祠']);
+    assert.deepEqual(morningSnap(), morningBefore, '第二次即时不得动上午');
+    await w.rebuildPlan(now, 'full', 0);
+    assertOnly('第二次 rebuild', '宽窄巷子', 14, 16, ['锦里', '武侯祠']);
+    assert.deepEqual(morningSnap(), morningBefore, '第二次 rebuild 不得动上午');
+
+    const actPatches = w.st.planPatches.filter((x) => (x.kind ?? 'activity') === 'activity');
+    assert.equal(actPatches.length, 1, `最终应只剩一条 activity 补丁：${JSON.stringify(actPatches)}`);
+    assert.equal(actPatches[0].spot, '宽窄巷子');
+    assert.equal(actPatches[0].fromSpot, '武侯祠');
+    assert.equal(actPatches[0].autoOriginSpot, '锦里', '补丁应保留最初自动景点链');
+  } finally {
+    cleanup();
+  }
+});
+
+test('判据3（R3）：北京 auto 下午同 spot 天坛 14:30→14:00 自定义 time 连续替换，rebuild 仅剩天坛簇且节日保留', async () => {
+  const now = new Date('2026-11-10T00:00:00Z'); // 北京 2026-11-10 08:00
+  const { w, cleanup } = plainWorld(now, { spotSchedulingMode: 'auto' }, {}, 'beijing');
+  try {
+    await w.rebuildPlan(now, 'full', 0);
+    const halfBeats = (half) => w.plan.beats.filter((b) => (half === 'morning' ? b.at < 12.5 : b.at >= 12.5));
+    const morningSnap = () => JSON.parse(JSON.stringify(w.plan.beats.filter((b) => b.at < 12.5)));
+    const festivalOf = () => w.plan.beats.filter((b) => b.kind === 'activity' && b.at === 16.75 && /香山红叶节/.test(b.what));
+    const fmt = () => w.plan.beats.map((b) => `${b.kind}@${b.at}${b.until !== undefined ? `..${b.until}` : ''}[${b.spot ?? ''}] ${b.what}`).join('\n');
+
+    assert.ok(halfBeats('afternoon').some((b) => b.kind === 'activity' && b.spot === '什刹海' && b.at === 14.5), `初始下午应有什刹海@14.5：\n${fmt()}`);
+    assert.ok(halfBeats('afternoon').some((b) => b.kind === 'commute' && b.what.includes('什刹海')), `初始下午应有去什刹海通勤：\n${fmt()}`);
+    assert.equal(festivalOf().length, 1, `初始下午应有香山红叶节：\n${fmt()}`);
+    const festivalBefore = JSON.parse(JSON.stringify(festivalOf()));
+    const morningBefore = morningSnap();
+
+    const assertOnly = (stage, spot, at, until, forbidden) => {
+      const beats = w.plan.beats;
+      const af = halfBeats('afternoon');
+      const acts = af.filter((b) => b.kind === 'activity');
+      const targetActs = acts.filter((b) => b.spot === spot);
+      const withUntil = targetActs.filter((b) => b.until !== undefined);
+      assert.equal(withUntil.length, 1, `${stage}「${spot}」应只有一条带 until 的主活动：\n${fmt()}`);
+      assert.equal(withUntil[0].at, at, `${stage}「${spot}」主活动时刻不对：\n${fmt()}`);
+      assert.equal(withUntil[0].until, until, `${stage}「${spot}」until 不对：\n${fmt()}`);
+      assert.ok(targetActs.some((b) => b.at > at + 1e-9), `${stage}缺少「${spot}」中段 activity：\n${fmt()}`);
+      assert.ok(targetActs.length <= 2, `${stage}「${spot}」簇有多余 activity：\n${fmt()}`);
+      assert.ok(acts.filter((b) => (b.spot ?? '').trim()).every((b) => b.spot === spot), `${stage}该半天残留其它景点 activity：\n${fmt()}`);
+      assert.ok(af.some((b) => b.kind === 'commute' && b.what.includes(spot)), `${stage}缺少去「${spot}」通勤：\n${fmt()}`);
+      for (const bad of forbidden) {
+        assert.equal(beats.some((b) => b.what.includes(bad) || (b.spot ?? '').includes(bad)), false, `${stage}旧景点/旧通勤「${bad}」残留：\n${fmt()}`);
+      }
+      const fest = festivalOf();
+      assert.deepEqual(fest, festivalBefore, `${stage}香山红叶节应保留且不变：\n${fmt()}`);
+      assert.equal(fest[0].spot, undefined);
+      const ats = beats.map((b) => b.at);
+      assert.equal(new Set(ats).size, ats.length, `${stage}存在重复 at：${JSON.stringify(ats)}\n${fmt()}`);
+    };
+
+    const setSlot = tool(w, 'journey_set_slot').handler;
+    const r1 = await setSlot({ spot: '天坛', period: 'afternoon', time: '14:30' });
+    assert.equal(r1.isError, undefined, `第一次替换失败：${r1.text}`);
+    assert.match(r1.text, /已排入 14:30–16:30 去「天坛」/);
+    assertOnly('第一次即时', '天坛', 14.5, 16.5, ['什刹海']);
+    assert.deepEqual(morningSnap(), morningBefore, '第一次即时不得动上午');
+    await w.rebuildPlan(now, 'full', 0);
+    assertOnly('第一次 rebuild', '天坛', 14.5, 16.5, ['什刹海']);
+    assert.deepEqual(morningSnap(), morningBefore, '第一次 rebuild 不得动上午');
+
+    const r2 = await setSlot({ spot: '天坛', period: 'afternoon', time: '14:00' });
+    assert.equal(r2.isError, undefined, `第二次替换失败：${r2.text}`);
+    assert.match(r2.text, /已排入 14:00–16:00 去「天坛」/);
+    assertOnly('第二次即时', '天坛', 14, 16, ['什刹海']);
+    assert.equal(w.plan.beats.some((b) => b.kind === 'activity' && b.spot === '天坛' && Math.abs(b.at - 14.5) < 1e-9), false, `旧 14:30 天坛主活动不得残留：\n${fmt()}`);
+    assert.deepEqual(morningSnap(), morningBefore, '第二次即时不得动上午');
+    await w.rebuildPlan(now, 'full', 0);
+    assertOnly('第二次 rebuild', '天坛', 14, 16, ['什刹海']);
+    assert.equal(w.plan.beats.some((b) => b.kind === 'activity' && b.spot === '天坛' && Math.abs(b.at - 14.5) < 1e-9), false, `rebuild 后旧 14:30 天坛不得复活：\n${fmt()}`);
+    assert.deepEqual(morningSnap(), morningBefore, '第二次 rebuild 不得动上午');
+
+    const actPatches = w.st.planPatches.filter((x) => (x.kind ?? 'activity') === 'activity');
+    assert.equal(actPatches.length, 1, `最终应只剩一条 activity 补丁：${JSON.stringify(actPatches)}`);
+    assert.equal(actPatches[0].spot, '天坛');
+    assert.equal(actPatches[0].fromSpot, undefined);
+    assert.equal(actPatches[0].autoOriginSpot, '什刹海', '同 spot 换时间也应保留最初自动景点');
+  } finally {
+    cleanup();
+  }
+});
+
+test('判据3（R3）：auto 连续替换矩阵（上午/下午、不同 spot、同 spot 换 time、带 until、节日城市）每阶段 rebuild 仅最后景点簇且节日保留', async () => {
+  const now = new Date('2026-11-10T00:00:00Z');
+  const scenario = async ({ cityId, festivalRe, steps }) => {
+    const { w, cleanup } = plainWorld(now, { spotSchedulingMode: 'auto' }, {}, cityId);
+    try {
+      await w.rebuildPlan(now, 'full', 0);
+      const halfBeats = (half) => w.plan.beats.filter((b) => (half === 'morning' ? b.at < 12.5 : b.at >= 12.5));
+      const halfSnap = (half) => JSON.parse(JSON.stringify(halfBeats(half)));
+      const festivalOf = () => festivalRe
+        ? w.plan.beats.filter((b) => b.kind === 'activity' && b.at === 16.75 && festivalRe.test(b.what))
+        : [];
+      const fmt = () => w.plan.beats.map((b) => `${b.kind}@${b.at}${b.until !== undefined ? `..${b.until}` : ''}[${b.spot ?? ''}] ${b.what}`).join('\n');
+      const festivalBefore = JSON.parse(JSON.stringify(festivalOf()));
+      if (festivalRe) assert.equal(festivalBefore.length, 1, `${cityId} 初始应有节日 activity：\n${fmt()}`);
+
+      const assertHalf = (stage, half, spot, at, until, forbidden) => {
+        const beats = w.plan.beats;
+        const hb = halfBeats(half);
+        const acts = hb.filter((b) => b.kind === 'activity');
+        const targetActs = acts.filter((b) => b.spot === spot);
+        const withUntil = targetActs.filter((b) => b.until !== undefined);
+        assert.equal(withUntil.length, 1, `${cityId} ${stage} ${half}「${spot}」应只有一条带 until 主活动：\n${fmt()}`);
+        assert.equal(withUntil[0].at, at, `${cityId} ${stage} ${half}「${spot}」主活动时刻不对：\n${fmt()}`);
+        assert.equal(withUntil[0].until, until, `${cityId} ${stage} ${half}「${spot}」until 不对：\n${fmt()}`);
+        assert.ok(targetActs.some((b) => b.at > at + 1e-9), `${cityId} ${stage} ${half} 缺少「${spot}」中段：\n${fmt()}`);
+        assert.ok(targetActs.length <= 2, `${cityId} ${stage} ${half}「${spot}」簇有多余 activity：\n${fmt()}`);
+        assert.ok(acts.filter((b) => (b.spot ?? '').trim()).every((b) => b.spot === spot), `${cityId} ${stage} ${half} 残留其它景点 activity：\n${fmt()}`);
+        assert.ok(hb.some((b) => b.kind === 'commute' && b.what.includes(spot)), `${cityId} ${stage} ${half} 缺少去「${spot}」通勤：\n${fmt()}`);
+        for (const bad of forbidden) {
+          assert.equal(beats.some((b) => b.what.includes(bad) || (b.spot ?? '').includes(bad)), false, `${cityId} ${stage} 旧景点/旧通勤「${bad}」残留：\n${fmt()}`);
+        }
+        if (festivalRe) {
+          assert.deepEqual(festivalOf(), festivalBefore, `${cityId} ${stage} 节日应保留且不变：\n${fmt()}`);
+        }
+        const ats = beats.map((b) => b.at);
+        assert.equal(new Set(ats).size, ats.length, `${cityId} ${stage} 存在重复 at：${JSON.stringify(ats)}\n${fmt()}`);
+      };
+
+      const setSlot = tool(w, 'journey_set_slot').handler;
+      for (const s of steps) {
+        const other = s.half === 'morning' ? 'afternoon' : 'morning';
+        const otherBefore = halfSnap(other);
+        const r = await setSlot(s.input);
+        assert.equal(r.isError, undefined, `${cityId} ${s.stage} 排入失败：${r.text}`);
+        assert.match(r.text, /已排入/);
+        assertHalf(`${s.stage} 即时`, s.half, s.spot, s.at, s.until, s.forbidden);
+        assert.deepEqual(halfSnap(other), otherBefore, `${cityId} ${s.stage} 即时不得影响另一半天`);
+        await w.rebuildPlan(now, 'full', 0);
+        assertHalf(`${s.stage} rebuild`, s.half, s.spot, s.at, s.until, s.forbidden);
+        assert.deepEqual(halfSnap(other), otherBefore, `${cityId} ${s.stage} rebuild 不得影响另一半天`);
+        if (s.oldAt !== undefined) {
+          assert.equal(w.plan.beats.some((b) => b.kind === 'activity' && b.spot === s.spot && Math.abs(b.at - s.oldAt) < 1e-9), false, `${cityId} ${s.stage} 旧时刻 ${s.oldAt} 的「${s.spot}」不得残留：\n${fmt()}`);
+        }
+      }
+    } finally {
+      cleanup();
+    }
+  };
+
+  await scenario({
+    cityId: 'chengdu',
+    festivalRe: null,
+    steps: [
+      { stage: 'M1 不同spot', half: 'morning', input: { spot: '武侯祠', period: 'morning', time: '09:30', until: '11:00' }, spot: '武侯祠', at: 9.5, until: 11, forbidden: ['青城山'] },
+      { stage: 'M2 不同spot带until', half: 'morning', input: { spot: '宽窄巷子', period: 'morning', time: '10:00', until: '11:30' }, spot: '宽窄巷子', at: 10, until: 11.5, forbidden: ['青城山', '武侯祠'], oldAt: 9.5 },
+      { stage: 'A1 默认time', half: 'afternoon', input: { spot: '杜甫草堂', period: 'afternoon' }, spot: '杜甫草堂', at: 14.5, until: 16.5, forbidden: ['锦里', '青城山', '武侯祠'] },
+      { stage: 'A2 不同spot自定义time带until', half: 'afternoon', input: { spot: '大熊猫繁育研究基地', period: 'afternoon', time: '15:00', until: '16:30' }, spot: '大熊猫繁育研究基地', at: 15, until: 16.5, forbidden: ['锦里', '青城山', '武侯祠', '杜甫草堂'] },
+      { stage: 'A3 同spot换time', half: 'afternoon', input: { spot: '大熊猫繁育研究基地', period: 'afternoon', time: '14:00', until: '15:30' }, spot: '大熊猫繁育研究基地', at: 14, until: 15.5, forbidden: ['锦里', '青城山', '武侯祠', '杜甫草堂'], oldAt: 15 },
+    ],
+  });
+
+  await scenario({
+    cityId: 'beijing',
+    festivalRe: /香山红叶节/,
+    steps: [
+      { stage: 'M1 不同spot', half: 'morning', input: { spot: '故宫', period: 'morning', time: '09:00', until: '11:00' }, spot: '故宫', at: 9, until: 11, forbidden: ['颐和园'] },
+      { stage: 'M2 同spot换time', half: 'morning', input: { spot: '故宫', period: 'morning', time: '09:30', until: '11:30' }, spot: '故宫', at: 9.5, until: 11.5, forbidden: ['颐和园'], oldAt: 9 },
+      { stage: 'A1 不同spot自定义time', half: 'afternoon', input: { spot: '天坛', period: 'afternoon', time: '14:30' }, spot: '天坛', at: 14.5, until: 16.5, forbidden: ['什刹海', '颐和园'] },
+      { stage: 'A2 不同spot自定义time带until', half: 'afternoon', input: { spot: '恭王府', period: 'afternoon', time: '14:00', until: '16:00' }, spot: '恭王府', at: 14, until: 16, forbidden: ['什刹海', '颐和园', '天坛'], oldAt: 14.5 },
+      { stage: 'A3 同spot换time', half: 'afternoon', input: { spot: '恭王府', period: 'afternoon', time: '14:15', until: '16:15' }, spot: '恭王府', at: 14.25, until: 16.25, forbidden: ['什刹海', '颐和园', '天坛'], oldAt: 14 },
+    ],
+  });
+});
+
 /* ---------------------------------------------------------------------------
  * 判据 4：提醒 / 兜底幂等与替换
  * ------------------------------------------------------------------------- */
@@ -925,7 +1143,9 @@ test('判据5：state normalize 校验新字段（spotVisits 去重 200、marker
       duoBridge: { preferredSpots: { chengdu: ['锦里', '', '锦里'] } },
       planPatches: [
         { dateKey: DATE, cityId: 'chengdu', at: 9.5, what: '上午，武侯祠', spot: '武侯祠', until: 11.5, fallback: false, kind: 'activity' },
+        { dateKey: DATE, cityId: 'chengdu', at: 14, what: '下午，宽窄巷子', spot: '宽窄巷子', until: 16, kind: 'activity', fromSpot: '武侯祠', autoOriginSpot: '锦里' },
         { dateKey: DATE, cityId: 'chengdu', at: 10.5, what: 'bad', spot: 'x', until: 'bad', kind: 'activity' },
+        { dateKey: DATE, cityId: 'chengdu', at: 15, what: 'bad-origin', spot: 'y', kind: 'activity', autoOriginSpot: 7 },
       ],
     });
     const loaded = new StateStore(dir).load('lanzhou');
@@ -936,9 +1156,12 @@ test('判据5：state normalize 校验新字段（spotVisits 去重 200、marker
     assert.equal(Object.keys(loaded.state.spotPlanMarkers).length, 60, 'markers 保留最近 60 个 key');
     assert.ok(!('bad-key' in loaded.state.spotPlanMarkers));
     assert.deepEqual(loaded.state.duoBridge.preferredSpots.chengdu, ['锦里']);
-    assert.equal(loaded.state.planPatches.length, 1, '非法 until 的 Patch 应被丢弃');
+    assert.equal(loaded.state.planPatches.length, 2, '非法 until / autoOriginSpot 的 Patch 应被丢弃');
     assert.equal(loaded.state.planPatches[0].until, 11.5);
     assert.equal(loaded.state.planPatches[0].fallback, false);
+    assert.equal(loaded.state.planPatches[0].autoOriginSpot, undefined, '老 Patch 无 autoOriginSpot 仍兼容');
+    assert.equal(loaded.state.planPatches[1].autoOriginSpot, '锦里');
+    assert.equal(loaded.state.planPatches[1].fromSpot, '武侯祠');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

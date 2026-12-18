@@ -294,6 +294,14 @@ export interface PlanPatch {
   readonly until?: number;
   /** 是否为超时兜底写入的行程（单 33）。 */
   readonly fallback?: boolean;
+  /**
+   * 单 33 返修 R3：这条用户景点替换链最初替换掉的自动景点名。
+   *
+   * 连续替换且带自定义 `time` 时，`fromSpot` 只记上一手用户景点；
+   * `rebuildPlan` 的 fresh 自动表里仍是**最初**自动景点，不带上它会认不出
+   * 旧自动簇，导致 `rebuildPlan` 后旧景点与通勤/中段复活。老存档没有此字段。
+   */
+  readonly autoOriginSpot?: string;
 }
 
 /** 单 33：景点级访问账本条目。 */
@@ -1309,7 +1317,10 @@ export class StateStore {
               && (o.mealId === undefined || typeof o.mealId === 'string')
               && (o.lifeEffectSent === undefined || typeof o.lifeEffectSent === 'boolean')
               && (o.until === undefined || (typeof o.until === 'number' && Number.isFinite(o.until)))
-              && (o.fallback === undefined || typeof o.fallback === 'boolean');
+              && (o.fallback === undefined || typeof o.fallback === 'boolean')
+              /* 单 33 返修 R3：连续替换链的原始自动景点名；老存档缺省兼容。 */
+              && (o.autoOriginSpot === undefined
+                || (typeof o.autoOriginSpot === 'string' && !!o.autoOriginSpot.trim()));
           })
         : [],
       ownerPlans: Array.isArray(r.ownerPlans)
