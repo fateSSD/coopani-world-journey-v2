@@ -433,6 +433,14 @@ export interface ReturnBundle {
   readonly specialtyPacks: readonly ReturnBundleItem[];
 }
 
+/** 单 37 续验返修：待结夜（在途换房/补差期间跨零点已住但未结算的夜；终态后按最终有效价格补结欠额）。 */
+export interface PendingSettleNight {
+  readonly dateKey: string;
+  /** 标记待结时所属在途换房/补差 pendingId（审计匹配；终态后按 rec.price 最终有效价结算）。 */
+  readonly pendingId?: string;
+  readonly changeVersion?: number;
+}
+
 export interface StayLodging {
   readonly cityId: string;
   /** 这次入住的标识（城市 + 落脚时刻）。变了就是新的一次入住。 */
@@ -451,6 +459,8 @@ export interface StayLodging {
   readonly leaveRefundAttempts?: number;
   /** 单 37 后续返修：在途换房跨日时已住夜的待结消费日（终态回执落地补标 consumed=true；退差入口视同已消费不可退）。 */
   readonly pendingConsumeDateKeys?: readonly string[];
+  /** 单 37 续验返修：已住未结清夜清单（终态后按最终有效价格逐夜补结欠额；跨重启/保留账本保真）。 */
+  readonly pendingSettleNights?: readonly PendingSettleNight[];
   readonly value: {
     readonly tier: string;
     readonly roomTypeId?: string;
@@ -1101,6 +1111,33 @@ function normalizeStayLodging(raw: unknown, depth = 0): StayLodging | null {
         .filter((x): x is string => typeof x === 'string' && !!x.trim())
         .map((x) => x.trim().slice(0, 40)))]
     : [];
+  const pendingSettleNights: PendingSettleNight[] = (() => {
+    if (!Array.isArray(o.pendingSettleNights)) return [];
+    const out: PendingSettleNight[] = [];
+    const seen = new Set<string>();
+    for (const rawItem of o.pendingSettleNights as unknown[]) {
+      let dk = '';
+      let pendingId: string | undefined;
+      let changeVersion: number | undefined;
+      if (typeof rawItem === 'string') {
+        dk = rawItem.trim().slice(0, 40);
+      } else if (rawItem && typeof rawItem === 'object' && !Array.isArray(rawItem)) {
+        const r = rawItem as Record<string, unknown>;
+        dk = typeof r.dateKey === 'string' ? r.dateKey.trim().slice(0, 40) : '';
+        if (typeof r.pendingId === 'string' && r.pendingId) pendingId = r.pendingId.slice(0, 120);
+        if (Number.isFinite(Number(r.changeVersion))) changeVersion = Math.max(0, Math.floor(Number(r.changeVersion)));
+      }
+      if (!dk || seen.has(dk)) continue;
+      seen.add(dk);
+      out.push({
+        dateKey: dk,
+        ...(pendingId ? { pendingId } : {}),
+        ...(changeVersion !== undefined ? { changeVersion } : {}),
+      });
+      if (out.length >= 200) break;
+    }
+    return out;
+  })();
   return {
     cityId: o.cityId,
     stayKey: o.stayKey,
@@ -1113,6 +1150,7 @@ function normalizeStayLodging(raw: unknown, depth = 0): StayLodging | null {
       ? { leaveRefundAttempts: Math.floor(Number(o.leaveRefundAttempts)) }
       : {}),
     ...(pendingConsumeDateKeys.length ? { pendingConsumeDateKeys } : {}),
+    ...(pendingSettleNights.length ? { pendingSettleNights } : {}),
     value: {
       tier,
       roomTypeId,
