@@ -2556,6 +2556,8 @@ export class JourneyWorld implements World {
     const tripVisited = this.st.tripVisited.includes(to.id)
       ? this.st.tripVisited
       : [...this.st.tripVisited, to.id];
+    // 单 37 复验返修：跨城包车从在住切入在途前，与 moveOn 一致结算离店退差/标记待退账本。
+    if (this.st.phase === 'staying') (this as any).finalizeLodgingOnLeave?.(now, from);
     const wasHome = this.st.phase === 'home';
     this.st = {
       ...this.st,

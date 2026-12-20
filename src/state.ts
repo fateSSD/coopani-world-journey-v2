@@ -443,6 +443,10 @@ export interface StayLodging {
   readonly stayNights?: Record<string, StayNightRecord>;
   /** 单 37：挂起中、尚未收到终态回执的换房。 */
   readonly pendingLodgingChange?: PendingLodgingChange | null;
+  /** 单 37 复验返修：离店（归家/换城归档）时刻；在途换房期间离店也保留账本直到退差结清。 */
+  readonly leftAtMs?: number | null;
+  /** 单 37 复验返修：离店后仍有未住预付夜待退（含 lp-leave 被拒后待重试）。 */
+  readonly needsLeaveRefund?: boolean;
   readonly value: {
     readonly tier: string;
     readonly roomTypeId?: string;
@@ -1094,6 +1098,8 @@ function normalizeStayLodging(raw: unknown, depth = 0): StayLodging | null {
     changeVersion,
     stayNights,
     pendingLodgingChange,
+    ...(Number.isFinite(Number(o.leftAtMs)) && Number(o.leftAtMs) > 0 ? { leftAtMs: Math.round(Number(o.leftAtMs)) } : {}),
+    ...(o.needsLeaveRefund === true ? { needsLeaveRefund: true } : {}),
     value: {
       tier,
       roomTypeId,
@@ -1281,7 +1287,8 @@ function normalizePreservedStayLedgers(raw: unknown): Record<string, StayLodging
   let count = 0;
   for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
     if (count >= 30) break;
-    const ledger = normalizeStayLodging(val, 1);
+    // 保留账本自身仍可挂 pendingLodgingChange（含离店退差待回执），不能按内嵌快照 depth=1 丢弃。
+    const ledger = normalizeStayLodging(val, 0);
     if (!ledger) continue;
     const stayKey = ledger.stayKey || key;
     if (!stayKey) continue;

@@ -85,6 +85,15 @@ export interface LifeSleepStateLike {
   readonly sleepSessionId?: string | null;
   readonly lastSleepWake?: { readonly sessionId?: string; readonly reason?: 'enough' | 'hungry' | 'short' | string } | null;
   readonly earlyWakeSessionId?: string | null;
+  /** 单 37 复验返修：Life 最近一次有效睡段（含真实 endedAtMs / naturalWake，与 Life SleepSegmentRecord 对齐）。 */
+  readonly lastSleepSegment?: {
+    readonly sessionId?: string;
+    readonly startedAtMs?: number;
+    readonly endedAtMs?: number;
+    readonly durationMs?: number;
+    readonly naturalWake?: boolean;
+    readonly endReason?: string;
+  } | null;
   readonly validSleepSegments?: readonly ValidSleepSegment[];
   readonly atHome?: boolean;
 }

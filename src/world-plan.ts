@@ -894,9 +894,17 @@ export const planMethods: Record<string, any> = {
         const needsPreserve = Boolean(oldAll.pendingLodgingChange)
           || oldNights.some((n) => Boolean(n?.pendingDelta || n?.pendingChargeIds?.length || Object.keys(n?.pendingCharges ?? {}).length || (n?.consumed !== true && (Number(n?.confirmedPaidAmount) - Number(n?.refundedAmount)) > 0)));
         if (needsPreserve) {
+          // 单 37 复验返修：已离店归档账本显式标记 leftAtMs/needsLeaveRefund，终态回执后自动补发未住夜退差。
+          const leftOldAll: typeof oldAll = {
+            ...oldAll,
+            leftAtMs: Number.isFinite(Number(oldAll.leftAtMs)) && Number(oldAll.leftAtMs) > 0
+              ? Number(oldAll.leftAtMs)
+              : this.realNow().getTime(),
+            needsLeaveRefund: oldAll.needsLeaveRefund === false ? false : true,
+          };
           this.st = {
             ...this.st,
-            preservedStayLedgers: { ...(this.st.preservedStayLedgers ?? {}), [oldAll.stayKey]: oldAll },
+            preservedStayLedgers: { ...(this.st.preservedStayLedgers ?? {}), [oldAll.stayKey]: leftOldAll },
           };
         }
       }
