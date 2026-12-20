@@ -1,5 +1,11 @@
 # 更新日志
 
+## 2.21.0 — 2026-12-20（二期大 DLC 单 37–38：房型退差契约与睡眠仲裁、风格标签只读消费）
+
+- **新增：住宿四档房型与逐夜已付台账**（单 37，DLC 开关 `dlcCompanionEnabled` 默认关闭）：四档房型结构化系数与旧档迁移；逐夜 `stayNights` 防重扣与统一 `life-pending` 退差/补偿渠道（`stayKey+changeVersion+compKey` 三键校验、跨 120 条裁切回执恢复、真实崩溃注入重放幂等、按 `tripId` 归属 `spent`）；在途换房跨零点已住消费与待结夜/待发补款票恢复；多趟归途队列与单写者 ACK 去重；P1(14h 固定起点)>P2>P3 三级只读睡眠仲裁并接卧室加成。
+- **新增：动态风格标签只读消费**（单 38）：`readLifeStyleTags` 白名单解析坏数据防御；目的地/景点 `travel` 与餐食 `taste` 软权重（`styleTags: []` 与改前同随机种子逐项等价）；用户忌口硬优先于口味权重、全剔空安全回退；生图提示词仅在 fallback 时软参考 `outfit`，显式穿搭/方向严格覆盖、空值逐字不变。
+- **兼容**：关闭 `dlcCompanionEnabled` 时既有流程与随机结果零变化；Journey 面板产物 `dist/webui.js` 校验通过。
+
 ## 2.20.0 — 2026-12-18（作息三餐可配置与同行提示、北欧10城与高纬通用机制）
 
 - **新增：作息三餐可配置与同行提示**（单 30，`src/config.ts`、`src/plan/dayplan.ts`、`src/world-plan.ts`、`src/world-webui.ts`、`src/world-purse.ts`、`dist/webui.js`）：`JourneyConfig.schedule` + `resolveDaySchedule` 防倒挂，`dayplan` 全路径（bare / 常规 / 到达日 / 日出日 / wholeDay 拆段与 mid / festival 避让，景点窗不撞饭点）；WebUI 新增作息设置面板；`withUser` 开启时主动消息 / 说说 / `ENV_PROMPT` 注入「我们在一块儿」。
