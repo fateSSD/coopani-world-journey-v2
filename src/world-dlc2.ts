@@ -924,12 +924,20 @@ export const dlc2Methods: Record<string, any> = {
     return LEAVE_REFUND_PERMANENT_CODES.some((code) => reasonText.includes(code));
   },
 
+  /** 单 37 终验返修：该夜是否含非 local-* 的远端原支付引用。 */
+  _nightHasRemotePaymentRef(n: StayNightRecord | null | undefined): boolean {
+    return Boolean(n && (n.confirmedPendingIds ?? []).some((pid) =>
+      typeof pid === 'string' && pid.length > 0 && !pid.startsWith('local-')));
+  },
+
   /** 纯计算：为已离店账本构造未住夜退差 pending + ticket（不写盘/不改 this.st）；无远端原支付引用返回 null。 */
   buildLeaveRefund(ledger: StayLodging, entries: Array<[string, StayNightRecord]>): { ledger: StayLodging; ticket: PendingTicket; totalRefund: number } | null {
-    if (!entries.length) return null;
+    // 单 37 终验返修：仅保留含非 local-* 远端支付引用的夜，确保 nightDateKeys/nightDeltas 与 paymentRefs 1:1 对齐。
+    const remoteEntries = entries.filter(([, n]) => this._nightHasRemotePaymentRef(n));
+    if (!remoteEntries.length) return null;
     const nights: Record<string, StayNightRecord> = { ...(ledger.stayNights ?? {}) };
-    const keys = entries.map(([dk]) => dk);
-    const totalRefund = entries.reduce((a, [, n]) => a
+    const keys = remoteEntries.map(([dk]) => dk);
+    const totalRefund = remoteEntries.reduce((a, [, n]) => a
       + Math.max(0, Math.round(Number(n.confirmedPaidAmount) || 0) - Math.round(Number(n.refundedAmount) || 0)), 0);
     if (!(totalRefund > 0)) return null;
     const rt = roomTypeOf(ledger.value).id;
@@ -1036,10 +1044,10 @@ export const dlc2Methods: Record<string, any> = {
         settled: true,
       };
     }
-    const localSettle = (): { ledger: StayLodging; totalRefund?: number; settled: boolean } => {
+    const localSettle = (targets: Array<[string, StayNightRecord]>): { ledger: StayLodging; totalRefund?: number; settled: boolean } => {
       const nights: Record<string, StayNightRecord> = { ...(ledger.stayNights ?? {}) };
       let totalRefund = 0;
-      for (const [dk] of entries) {
+      for (const [dk] of targets) {
         const n = nights[dk]!;
         const net = Math.max(0, Math.round(Number(n.confirmedPaidAmount) || 0) - Math.round(Number(n.refundedAmount) || 0));
         totalRefund += net;
@@ -1057,17 +1065,40 @@ export const dlc2Methods: Record<string, any> = {
         settled: true,
       };
     };
-    if (!this.shouldUseLifePending()) return localSettle();
-    // 仅含 local-* 本地支付引用（无远端原支付 ID）：改走本地退账，不向 Life 发无引用票、不产生拒票/回执。
-    const hasRemotePaymentRef = entries.some(([, n]) =>
-      (n.confirmedPendingIds ?? []).some((pid) => typeof pid === 'string' && pid.length > 0 && !pid.startsWith('local-')));
-    if (!hasRemotePaymentRef) {
+    if (!this.shouldUseLifePending()) return localSettle(entries);
+    // 单 37 终验返修：按每夜是否含远端原支付引用分流：
+    // 仅 local-* 夜先执行本地退账；仅远端夜传入 buildLeaveRefund 发精确金额的 travel_refund 票。
+    const remoteEntries = entries.filter(([, n]) => this._nightHasRemotePaymentRef(n));
+    const localOnlyEntries = entries.filter(([, n]) => !this._nightHasRemotePaymentRef(n));
+    if (!remoteEntries.length) {
       this.log?.warn?.('离店退差缺少远端原支付引用，转为本地退账（不向 Life 发无引用退款票）');
-      return localSettle();
+      return localSettle(entries);
     }
-    const built = this.buildLeaveRefund(ledger, entries);
-    if (!built) return localSettle();
-    return { ledger: built.ledger, ticket: built.ticket, totalRefund: built.totalRefund, settled: false };
+    let ledgerAfterLocal = ledger;
+    let localRefund = 0;
+    if (localOnlyEntries.length) {
+      const nights: Record<string, StayNightRecord> = { ...(ledger.stayNights ?? {}) };
+      for (const [dk] of localOnlyEntries) {
+        const n = nights[dk]!;
+        const net = Math.max(0, Math.round(Number(n.confirmedPaidAmount) || 0) - Math.round(Number(n.refundedAmount) || 0));
+        if (net > 0) {
+          localRefund += net;
+          nights[dk] = { ...n, refundedAmount: Number(n.refundedAmount) + net };
+        }
+      }
+      ledgerAfterLocal = { ...ledger, stayNights: nights };
+    }
+    const built = this.buildLeaveRefund(ledgerAfterLocal, remoteEntries);
+    if (!built) {
+      // 防御：远端夜无有效原支付引用时全部走本地退账，绝不发无引用/超额票。
+      return localSettle(entries);
+    }
+    return {
+      ledger: built.ledger,
+      ticket: built.ticket,
+      totalRefund: localRefund + built.totalRefund,
+      settled: false,
+    };
   },
 
   /**

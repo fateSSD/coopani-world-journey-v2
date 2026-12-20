@@ -835,3 +835,55 @@ test('S8 未住夜仅 local-night 引用：buildLeaveRefund 拒绝无引用票�
     } finally { cleanup(dirP); }
   } finally { cleanup(dir); }
 });
+
+
+/* ------------------------------------------------------------------ */
+/* S9 [P1 终验] 同宿混合 local-* 夜 + 远端夜：按夜分流，远端退票 1:1   */
+/* ------------------------------------------------------------------ */
+
+test('S9 同宿含仅 local-* 夜与远端支付夜：本地夜先本地退账，远端票仅含远端夜 400 且 nightDateKeys/nightDeltas/paymentRefs 1:1，应用后两夜清零', async () => {
+  const dir = setupEnv();
+  try {
+    const w = await bootWorld(dir);
+    const localDk = '2026-12-06';
+    const remoteDk = '2026-12-07';
+    const { stayKey } = seedStaying(w, {
+      price: 400, spent: 800, dateKey: '2026-12-05',
+      stayNights: {
+        [localDk]: { price: 400, confirmedPaidAmount: 400, confirmedPendingIds: ['local-night:2026-12-06'], consumed: false },
+        [remoteDk]: { price: 400, confirmedPaidAmount: 400, confirmedPendingIds: ['init-pay-1'], consumed: false },
+      },
+    });
+    // 离店（提前归家）：同宿混合引用
+    await w.settleHome(clock.v, w.cityOrNull('chengdu'), 'done', 1);
+    assert.equal(w.st.phase, 'home');
+    const refunds = refundTickets(dir);
+    assert.equal(refunds.length, 1, '只应对远端夜发 1 张 travel_refund 票');
+    const t = refunds[0];
+    assert.equal(t.amount, 400, '票面金额仅远端夜 400，不得把本地夜 400 打包成 800');
+    assert.deepEqual(t.nightDateKeys, [remoteDk], 'nightDateKeys 仅远端夜');
+    assert.deepEqual(t.nightDeltas, { [remoteDk]: -400 });
+    assert.deepEqual(t.paymentRefs, [{ pendingId: 'init-pay-1', dateKey: remoteDk }], 'paymentRefs 与 nightDateKeys 1:1 对齐');
+    assert.equal(t.stayKey, stayKey);
+    // 本地夜已本地退账，远端夜挂 pending
+    assert.equal(w.st.lodging.stayNights[localDk].refundedAmount, 400, '仅 local-* 夜走本地退账');
+    assert.equal(netOf(w.st.lodging.stayNights[localDk]), 0);
+    assert.equal(w.st.lodging.stayNights[localDk].pendingDelta, null);
+    assert.equal(w.st.lodging.stayNights[remoteDk].pendingDelta.delta, -400);
+    assert.equal(w.st.lodging.pendingLodgingChange.pendingId, t.id);
+    assert.equal(w.st.lodging.pendingLodgingChange.delta, -400);
+    assert.equal(w.st.lodging.needsLeaveRefund, true);
+    // 模拟 Life 1d30f02 合法 applied 回执（仅远端夜 400）
+    writeLeaveRefundReceipt(dir, t, 'applied', { stayKey, nightKey: remoteDk, amount: 400, version: t.changeVersion });
+    await w.reconcileFailedPendingTickets();
+    assert.equal(w.st.lodging.pendingLodgingChange, null);
+    assert.equal(netOf(w.st.lodging.stayNights[remoteDk]), 0, '远端夜实退 400 后清零');
+    assert.equal(w.st.lodging.stayNights[remoteDk].refundedAmount, 400);
+    assert.equal(netOf(w.st.lodging.stayNights[localDk]), 0);
+    assert.equal(w.st.lodging.needsLeaveRefund, false);
+    // 多轮巡检不重发
+    for (let i = 0; i < 5; i++) await w.reconcilePendingLodgingReceipts();
+    assert.equal(refundTickets(dir).length, 1, '清零后不得重发');
+    await w.stop();
+  } finally { cleanup(dir); }
+});
