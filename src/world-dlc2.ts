@@ -138,8 +138,33 @@ export const dlc2Methods: Record<string, any> = {
       this.st = { ...this.st, lodging: { ...ledger, stayNights: nights } };
       return;
     }
-    // 换房/补偿在途：等待终态回执后再结算该夜（不重复发日扣费票，不提前标消费）。
-    if (ledger.pendingLodgingChange || rec.pendingDelta) return;
+    // 单 37 后续返修：换房/补偿在途时不重复发日扣费票，但已住事实不可丢：
+    // 直接按语义标 consumed=true（保留待应用 pendingDelta），并持久记录待结消费日 pendingConsumeDateKeys，
+    // 终态回执落地时 flush；期间离店/退差入口一律视同已消费不可退。同步补齐次日新夜记录。
+    if (ledger.pendingLodgingChange || rec.pendingDelta) {
+      const pendingConsumeDateKeys = Array.from(new Set([
+        ...(ledger.pendingConsumeDateKeys ?? []),
+        prevDateKey,
+      ]));
+      nights[prevDateKey] = { ...rec, consumed: true };
+      const curDateKey = localMoment(now, here.tz).dateKey;
+      if (!nights[curDateKey]) {
+        nights[curDateKey] = {
+          roomTypeId: rt,
+          price: cur.price,
+          confirmedPaidAmount: 0,
+          confirmedPendingIds: [],
+          refundedAmount: 0,
+          pendingDelta: null,
+          consumed: false,
+        };
+      }
+      this.st = {
+        ...this.st,
+        lodging: { ...ledger, stayNights: nights, pendingConsumeDateKeys },
+      };
+      return;
+    }
     const due = Math.max(0, Math.round(amountOverride !== undefined ? amountOverride : cur.price));
     const paidNet = Math.max(0, Math.round((Number(rec.confirmedPaidAmount) || 0) - (Number(rec.refundedAmount) || 0)));
     const inflight = Object.entries(rec.pendingCharges ?? {})
@@ -575,7 +600,18 @@ export const dlc2Methods: Record<string, any> = {
           };
         }
       }
-      nextLodging = { ...ledger, stayNights: nights, pendingLodgingChange: null };
+      // 单 37 后续返修：终态回执落地即落定待结消费日（已住夜 consumed=true，保留已应用价格/已付调整）。
+      const pendingConsume = ledger.pendingConsumeDateKeys ?? [];
+      const { pendingConsumeDateKeys: _pcA, ...ledgerNoPc } = ledger;
+      const appliedNights = pendingConsume.length
+        ? { ...nights }
+        : nights;
+      let flushedNights = appliedNights;
+      for (const dk of pendingConsume) {
+        const cur = flushedNights[dk];
+        if (cur && cur.consumed !== true) flushedNights = { ...flushedNights, [dk]: { ...cur, consumed: true } };
+      }
+      nextLodging = { ...ledgerNoPc, stayNights: flushedNights, pendingLodgingChange: null };
     } else {
       // rejected：仅撤本票差额（保留期间后续支出/逐夜变化），完整恢复该票之前房型/plan/pledge 投影。
       const rs = pending.rollbackSnapshot;
@@ -602,8 +638,15 @@ export const dlc2Methods: Record<string, any> = {
       for (const [dk, oldN] of Object.entries(snapshotNights)) {
         if (!mergedNights[dk]) mergedNights[dk] = clone(oldN);
       }
+      // 单 37 后续返修：rejected 回滚也保留已住事实（待结消费日最终标 consumed=true，不可回退成未消费）。
+      const pendingConsumeR = ledger.pendingConsumeDateKeys ?? [];
+      for (const dk of pendingConsumeR) {
+        const cur = mergedNights[dk];
+        if (cur && cur.consumed !== true) mergedNights[dk] = { ...cur, consumed: true };
+      }
+      const { pendingConsumeDateKeys: _pcR, ...ledgerNoPcR } = ledger;
       nextLodging = {
-        ...ledger,
+        ...ledgerNoPcR,
         stayNights: mergedNights,
         pendingLodgingChange: null,
         value: restoredValue,
@@ -752,7 +795,14 @@ export const dlc2Methods: Record<string, any> = {
           };
         }
       }
-      updated = { ...ledger, stayNights: nights, pendingLodgingChange: null };
+      // 单 37 后续返修：保留账本终态落地同样落定待结消费日。
+      const pendingConsumeP = ledger.pendingConsumeDateKeys ?? [];
+      for (const dk of pendingConsumeP) {
+        const cur = nights[dk];
+        if (cur && cur.consumed !== true) nights[dk] = { ...cur, consumed: true };
+      }
+      const { pendingConsumeDateKeys: _pcPA, ...ledgerNoPcPA } = ledger;
+      updated = { ...ledgerNoPcPA, stayNights: nights, pendingLodgingChange: null };
     } else {
       // rejected：保留账本内按本票差额回滚 value/pendingDelta。
       const rs = pending.rollbackSnapshot;
@@ -773,8 +823,14 @@ export const dlc2Methods: Record<string, any> = {
           pendingDelta: curN.pendingDelta?.pendingId === pending.pendingId ? null : curN.pendingDelta,
         };
       }
+      // 单 37 后续返修：rejected 保留已住事实（待结消费日最终标 consumed=true）。
+      for (const dk of ledger.pendingConsumeDateKeys ?? []) {
+        const cur = mergedNights[dk];
+        if (cur && cur.consumed !== true) mergedNights[dk] = { ...cur, consumed: true };
+      }
+      const { pendingConsumeDateKeys: _pcPR, ...ledgerNoPcPR } = ledger;
       updated = {
-        ...ledger,
+        ...ledgerNoPcPR,
         stayNights: mergedNights,
         pendingLodgingChange: null,
         value: restoredValue,
@@ -894,11 +950,48 @@ export const dlc2Methods: Record<string, any> = {
     )));
   },
 
-  /** 未消费且仍有净实付的夜（按日期升序）。 */
+  /** 单 37 后续返修：该夜是否已住（consumed=true 或列在待结消费日；离店/退差一律不可退）。 */
+  _isNightConsumed(ledger: StayLodging, dk: string, n: StayNightRecord | null | undefined): boolean {
+    if (!n) return false;
+    if (n.consumed === true) return true;
+    return (ledger.pendingConsumeDateKeys ?? []).includes(dk);
+  },
+
+  /**
+   * 单 37 后续返修：无在途后把待结消费日最终标 consumed=true 并清空 pendingConsumeDateKeys
+   * （applied 已保留价格/已付调整；rejected 也保留已住事实不可回退成未消费）。
+   */
+  _flushPendingConsumeOnLedger(ledger: StayLodging): StayLodging {
+    const keys = Array.isArray(ledger.pendingConsumeDateKeys)
+      ? ledger.pendingConsumeDateKeys.filter((k) => typeof k === 'string' && k.length > 0)
+      : [];
+    if (!keys.length && ledger.pendingConsumeDateKeys === undefined) return ledger;
+    const { pendingConsumeDateKeys: _drop, ...rest } = ledger;
+    if (!keys.length) return rest;
+    const nights: Record<string, StayNightRecord> = { ...(rest.stayNights ?? {}) };
+    for (const dk of keys) {
+      const n = nights[dk];
+      if (n && n.consumed !== true) nights[dk] = { ...n, consumed: true };
+      else if (!n) {
+        nights[dk] = {
+          roomTypeId: roomTypeOf(rest.value).id,
+          price: Number(rest.value.price) || 0,
+          confirmedPaidAmount: 0,
+          confirmedPendingIds: [],
+          refundedAmount: 0,
+          pendingDelta: null,
+          consumed: true,
+        };
+      }
+    }
+    return { ...rest, stayNights: nights };
+  },
+
+  /** 未消费且仍有净实付的夜（按日期升序；待结消费日视同已消费不可退）。 */
   _remainingUnconsumedNights(ledger: StayLodging): Array<[string, StayNightRecord]> {
     return Object.entries(ledger.stayNights ?? {})
-      .filter(([, n]) => {
-        if (!n || n.consumed === true) return false;
+      .filter(([dk, n]) => {
+        if (!n || this._isNightConsumed(ledger, dk, n)) return false;
         const net = Math.round(Number(n.confirmedPaidAmount) || 0) - Math.round(Number(n.refundedAmount) || 0);
         return net > 0;
       })
@@ -1033,8 +1126,10 @@ export const dlc2Methods: Record<string, any> = {
    * 单 37 复验返修：账本无在途时对未消费净付夜结算离店退差（返回新账本与待写票据，不写盘）。
    * 全部净付归 0 时返回 settled:true 且 needsLeaveRefund:false；有在途则原样返回 settled:false。
    */
-  settleLeftLedger(ledger: StayLodging): { ledger: StayLodging; ticket?: PendingTicket; totalRefund?: number; settled: boolean } {
-    if (this._ledgerHasInFlight(ledger)) return { ledger, settled: false };
+  settleLeftLedger(ledgerInput: StayLodging): { ledger: StayLodging; ticket?: PendingTicket; totalRefund?: number; settled: boolean } {
+    if (this._ledgerHasInFlight(ledgerInput)) return { ledger: ledgerInput, settled: false };
+    // 单 37 后续返修：无在途时先落定待结消费日（consumed=true、清列表），退差入口绝不把已住夜当未住。
+    const ledger = this._flushPendingConsumeOnLedger(ledgerInput);
     // 单 37 复验返修：已显式终止或无需向 Life 退差（needsLeaveRefund === false）绝不复活重发。
     if (ledger.needsLeaveRefund === false) return { ledger, settled: true };
     const entries = this._remainingUnconsumedNights(ledger);
@@ -1312,7 +1407,7 @@ export const dlc2Methods: Record<string, any> = {
       || (n.pendingChargeIds?.length ?? 0) > 0
       || Object.keys(n.pendingCharges ?? {}).length > 0)) return;
     const paidUnconsumed = Object.entries(nights)
-      .filter(([, n]) => n.consumed !== true && n.confirmedPaidAmount > 0 && !(n.pendingChargeIds?.length))
+      .filter(([dk, n]) => !this._isNightConsumed(ledger, dk, n) && n.confirmedPaidAmount > 0 && !(n.pendingChargeIds?.length))
       .sort(([a], [b]) => a.localeCompare(b));
     if (!paidUnconsumed.length) return;
     const mismatch = paidUnconsumed.filter(([, n]) => Math.round(n.confirmedPaidAmount - n.refundedAmount) !== Math.round(n.price));

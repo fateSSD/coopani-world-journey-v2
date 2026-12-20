@@ -170,7 +170,8 @@ test('R1 跨日住宿扣费扣除已确认净额与在途占款：只发剩余�
     assert.equal(tickets[0].amount, 100, '只发剩余正差额');
     assert.equal(w.st.spent, 400);
 
-    // 换房在途（pendingDelta）等待终态再结算：不发日扣费票、不标记消费
+    // 单 37 后续返修：换房在途（pendingDelta）仍不发日扣费票，但已住事实不可丢：
+    // 直接标 consumed=true 并记录待结消费日（终态回执落地补标；离店退差入口视为已消费不可退）
     seedStaying(w, {
       price: 600, spent: 0,
       stayNights: {
@@ -183,7 +184,8 @@ test('R1 跨日住宿扣费扣除已确认净额与在途占款：只发剩余�
     const beforeTickets = ticketFiles(dir).length;
     w.chargeStayNight(dk, w.plan.lodging, w.cityOrNull('xining'), clock.v, 600);
     assert.equal(ticketFiles(dir).length, beforeTickets, '换房在途不得抢发日扣费票');
-    assert.equal(w.st.lodging.stayNights[dk].consumed, false);
+    assert.equal(w.st.lodging.stayNights[dk].consumed, true, '在途跨日已住夜必须保留已消费事实');
+    assert.ok((w.st.lodging.pendingConsumeDateKeys ?? []).includes(dk), '必须持久记录待结消费日');
     assert.equal(w.st.spent, 0);
     await w.stop();
   } finally { cleanup(dir); }

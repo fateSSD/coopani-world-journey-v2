@@ -887,3 +887,201 @@ test('S9 同宿含仅 local-* 夜与远端支付夜：本地夜先本地退账�
     await w.stop();
   } finally { cleanup(dir); }
 });
+
+
+/* ------------------------------------------------------------------ */
+/* S10/S11 [P0 后续返修] 在途换房跨日：已住夜不可退，终态后只退未住夜  */
+/* ------------------------------------------------------------------ */
+
+function seedPendingUpgrade600(w) {
+  const dk1 = '2026-12-05';
+  const dk2 = '2026-12-06';
+  const seeded = seedStaying(w, {
+    cityId: 'xining',
+    dateKey: dk1,
+    price: 400,
+    tier: 'view',
+    kind: '山景房',
+    name: '山景客栈',
+    spent: 1200,
+    stayNights: {
+      [dk1]: { price: 400, confirmedPaidAmount: 400, confirmedPendingIds: ['orig-a'], consumed: false },
+      [dk2]: { price: 400, confirmedPaidAmount: 400, confirmedPendingIds: ['orig-b'], consumed: false },
+    },
+  });
+  const { stayKey } = seeded;
+  const ledger = w.st.lodging;
+  const upgradedVal = { ...ledger.value, tier: 'luxury', roomTypeId: 'scenic_suite', price: 600, kind: '特色景观房' };
+  const nights = {
+    [dk1]: {
+      ...ledger.stayNights[dk1],
+      pendingDelta: { pendingId: 'up-600', delta: 200, changeVersion: 0, targetRoomTypeId: 'scenic_suite', targetPrice: 600 },
+    },
+    [dk2]: {
+      ...ledger.stayNights[dk2],
+      pendingDelta: { pendingId: 'up-600', delta: 200, changeVersion: 0, targetRoomTypeId: 'scenic_suite', targetPrice: 600 },
+    },
+  };
+  const pending = {
+    pendingId: 'up-600',
+    kind: 'travel_basic',
+    stayKey,
+    changeVersion: 0,
+    delta: 400,
+    fromLodging: { ...ledger.value },
+    toLodging: { ...upgradedVal },
+    targetRoomTypeId: 'scenic_suite',
+    targetPrice: 600,
+    nightDateKeys: [dk1, dk2],
+    requestedAtMs: Date.parse(NOW0),
+    rollbackSnapshot: {
+      lodging: JSON.parse(JSON.stringify(ledger)),
+      planLodging: JSON.parse(JSON.stringify(w.plan.lodging)),
+      spent: 800,
+      stayNights: JSON.parse(JSON.stringify(ledger.stayNights)),
+      pledgeRoomTypeId: 'comfort_king',
+      hadPledge: false,
+    },
+  };
+  w.st = {
+    ...w.st,
+    stayDateKey: dk1,
+    lodging: {
+      ...ledger,
+      changeVersion: 0,
+      value: upgradedVal,
+      stayNights: nights,
+      pendingLodgingChange: pending,
+    },
+  };
+  w.plan = { ...w.plan, dateKey: dk1, commute: { price: 0 }, extras: { price: 0 }, lodging: { ...upgradedVal } };
+  w.persist();
+  return { stayKey, dk1, dk2 };
+}
+
+function writeUpgrade600Receipt(dir, stayKey, dk1, dk2, status, reason) {
+  if (status === 'applied') {
+    writeReceipt(dir, 'up-600', {
+      kind: 'travel_basic',
+      status: 'applied',
+      stayKey,
+      changeVersion: 0,
+      nightDateKeys: [dk1, dk2],
+      nightShares: {
+        [dk1]: { ownPaid: 200, allowancePaid: 0 },
+        [dk2]: { ownPaid: 200, allowancePaid: 0 },
+      },
+      ownPaid: 400,
+      allowancePaid: 0,
+    });
+  } else {
+    writeReceipt(dir, 'up-600', {
+      kind: 'travel_basic',
+      status: 'rejected',
+      stayKey,
+      changeVersion: 0,
+      reason: reason ?? 'REJECTED',
+    });
+  }
+}
+
+test('S10 在途升房跨零点：chargeStayNight 记录待结消费日并标已消费，applied 后归家只退未住夜 600，净付 [600,0]，跨重启保持', async () => {
+  const dir = setupEnv();
+  const prevClock = clock.v;
+  try {
+    clock.v = new Date('2026-12-05T02:00:00.000Z');
+    let w = await bootWorld(dir);
+    const { stayKey, dk1, dk2 } = seedPendingUpgrade600(w);
+    // 真实跨零点 stayTick（西宁 UTC+8：12-06 00:05）
+    clock.v = new Date('2026-12-05T16:05:00.000Z');
+    await w.stayTick(clock.v);
+    assert.equal(w.st.stayDateKey, '2026-12-06', 'stayTick 跨到次日');
+    assert.equal(w.st.lodging.stayNights[dk1].consumed, true, '在途跨日已住夜必须标 consumed=true');
+    assert.ok((w.st.lodging.pendingConsumeDateKeys ?? []).includes(dk1), '必须持久记录待结消费日');
+    assert.equal(w.st.lodging.stayNights[dk2].consumed, false, '未住夜仍为未消费');
+    // 在途期跨重启：待结消费日与已住标记必须保真
+    await w.stop();
+    w = await bootWorld(dir);
+    assert.equal(w.st.lodging.stayNights[dk1].consumed, true, '在途跨重启已住夜仍为已消费');
+    assert.ok((w.st.lodging.pendingConsumeDateKeys ?? []).includes(dk1), '重载保留待结消费日 pendingConsumeDateKeys');
+    assert.ok(w.st.lodging.pendingLodgingChange, '重载保留在途换房');
+    // 升房回执 applied 结算
+    writeUpgrade600Receipt(dir, stayKey, dk1, dk2, 'applied');
+    await w.reconcileFailedPendingTickets();
+    assert.equal(w.st.lodging.pendingLodgingChange, null);
+    assert.equal(w.st.lodging.pendingConsumeDateKeys, undefined, '终态后待结消费日落定并清空');
+    assert.equal(w.st.lodging.stayNights[dk1].consumed, true);
+    assert.equal(w.st.lodging.stayNights[dk2].consumed, false);
+    assert.equal(w.st.lodging.stayNights[dk1].confirmedPaidAmount, 600);
+    assert.equal(w.st.lodging.stayNights[dk2].confirmedPaidAmount, 600);
+    assert.equal(w.st.lodging.stayNights[dk1].price, 600);
+    // 跨重启保持已消费事实
+    await w.stop();
+    const w2 = await bootWorld(dir);
+    assert.equal(w2.st.lodging.stayNights[dk1].consumed, true, '重载后已住夜仍不可退');
+    assert.equal(w2.st.lodging.stayNights[dk2].consumed, false);
+    assert.equal(w2.st.lodging.pendingConsumeDateKeys, undefined);
+    // 归家：只退未住的夜 2（600），夜 1 已住不退
+    await w2.settleHome(clock.v, w2.cityOrNull('xining'), 'done', 1);
+    const refunds = refundTickets(dir);
+    assert.equal(refunds.length, 1, '应只发 1 张未住夜退差票');
+    const t = refunds[0];
+    assert.equal(t.amount, 600, '只退夜 2 的 600，不得多退夜 1 的 600');
+    assert.deepEqual(t.nightDateKeys, [dk2], '排除已消费的夜 1');
+    assert.equal(w2.st.lodging.stayNights[dk1].pendingDelta, null);
+    assert.equal(w2.st.lodging.stayNights[dk2].pendingDelta.delta, -600);
+    writeLeaveRefundReceipt(dir, t, 'applied', { stayKey, nightKey: dk2, amount: 600, version: t.changeVersion });
+    await w2.reconcileFailedPendingTickets();
+    assert.equal(netOf(w2.st.lodging.stayNights[dk1]), 600, '夜 1 已住净付保留 600');
+    assert.equal(netOf(w2.st.lodging.stayNights[dk2]), 0, '夜 2 未住退清');
+    assert.equal(w2.st.lodging.stayNights[dk1].refundedAmount, 0);
+    assert.equal(w2.st.lodging.needsLeaveRefund, false);
+    await w2.stop();
+  } finally {
+    clock.v = prevClock;
+    cleanup(dir);
+  }
+});
+
+test('S11 在途升房跨零点回执 rejected：夜 1 已住不可回退成未消费/不可退，仅夜 2 按原价 400 退', async () => {
+  const dir = setupEnv();
+  const prevClock = clock.v;
+  try {
+    clock.v = new Date('2026-12-05T02:00:00.000Z');
+    const w = await bootWorld(dir);
+    const { stayKey, dk1, dk2 } = seedPendingUpgrade600(w);
+    clock.v = new Date('2026-12-05T16:05:00.000Z');
+    await w.stayTick(clock.v);
+    assert.equal(w.st.lodging.stayNights[dk1].consumed, true);
+    assert.ok((w.st.lodging.pendingConsumeDateKeys ?? []).includes(dk1));
+    // 拒绝升房回执：回滚价格到 400，但已住事实必须保留
+    writeUpgrade600Receipt(dir, stayKey, dk1, dk2, 'rejected', 'INSUFFICIENT_OWN_CASH');
+    await w.reconcileFailedPendingTickets();
+    assert.equal(w.st.lodging.pendingLodgingChange, null);
+    assert.equal(w.st.lodging.pendingConsumeDateKeys, undefined, '终态后清空待结消费日');
+    assert.equal(w.st.lodging.stayNights[dk1].consumed, true, 'rejected 回滚不得把已住夜回退成未消费');
+    assert.equal(w.st.lodging.stayNights[dk2].consumed, false);
+    assert.equal(w.st.lodging.stayNights[dk1].price, 400);
+    assert.equal(w.st.lodging.stayNights[dk2].price, 400);
+    assert.equal(w.st.lodging.stayNights[dk1].confirmedPaidAmount, 400);
+    assert.equal(w.st.lodging.stayNights[dk2].confirmedPaidAmount, 400);
+    assert.equal(w.st.lodging.stayNights[dk1].pendingDelta, null);
+    // 归家：夜 1 已住不退，仅夜 2 按原价 400 退
+    await w.settleHome(clock.v, w.cityOrNull('xining'), 'done', 1);
+    const refunds = refundTickets(dir);
+    assert.equal(refunds.length, 1);
+    const t = refunds[0];
+    assert.equal(t.amount, 400, '仅退夜 2 原价 400，不得多退夜 1');
+    assert.deepEqual(t.nightDateKeys, [dk2]);
+    writeLeaveRefundReceipt(dir, t, 'applied', { stayKey, nightKey: dk2, amount: 400, version: t.changeVersion });
+    await w.reconcileFailedPendingTickets();
+    assert.equal(netOf(w.st.lodging.stayNights[dk1]), 400, '夜 1 已住保留原价净付 400');
+    assert.equal(netOf(w.st.lodging.stayNights[dk2]), 0);
+    assert.equal(w.st.lodging.stayNights[dk1].refundedAmount, 0);
+    assert.equal(w.st.lodging.needsLeaveRefund, false);
+    await w.stop();
+  } finally {
+    clock.v = prevClock;
+    cleanup(dir);
+  }
+});

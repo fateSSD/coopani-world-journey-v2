@@ -449,6 +449,8 @@ export interface StayLodging {
   readonly needsLeaveRefund?: boolean;
   /** 单 37 复验返修：离店退差票被拒累计尝试次数（永久错或达上限后置 needsLeaveRefund=false 停止重发）。 */
   readonly leaveRefundAttempts?: number;
+  /** 单 37 后续返修：在途换房跨日时已住夜的待结消费日（终态回执落地补标 consumed=true；退差入口视同已消费不可退）。 */
+  readonly pendingConsumeDateKeys?: readonly string[];
   readonly value: {
     readonly tier: string;
     readonly roomTypeId?: string;
@@ -1094,6 +1096,11 @@ function normalizeStayLodging(raw: unknown, depth = 0): StayLodging | null {
     : 0;
   const stayNights = normalizeStayNights((o as { stayNights?: unknown }).stayNights, roomTypeId);
   const pendingLodgingChange = depth > 0 ? null : normalizePendingLodgingChange((o as { pendingLodgingChange?: unknown }).pendingLodgingChange);
+  const pendingConsumeDateKeys = Array.isArray(o.pendingConsumeDateKeys)
+    ? [...new Set((o.pendingConsumeDateKeys as unknown[])
+        .filter((x): x is string => typeof x === 'string' && !!x.trim())
+        .map((x) => x.trim().slice(0, 40)))]
+    : [];
   return {
     cityId: o.cityId,
     stayKey: o.stayKey,
@@ -1105,6 +1112,7 @@ function normalizeStayLodging(raw: unknown, depth = 0): StayLodging | null {
     ...(Number.isFinite(Number(o.leaveRefundAttempts)) && Number(o.leaveRefundAttempts) > 0
       ? { leaveRefundAttempts: Math.floor(Number(o.leaveRefundAttempts)) }
       : {}),
+    ...(pendingConsumeDateKeys.length ? { pendingConsumeDateKeys } : {}),
     value: {
       tier,
       roomTypeId,
