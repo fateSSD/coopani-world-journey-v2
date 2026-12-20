@@ -133,7 +133,7 @@ test('advanceBeats 在独行普通/互动景点及有旅伴（pledge）时均按
   const city = cityById('jiayuguan');
   const nowDate = new Date('2026-11-20T08:00:00Z');
 
-  // 1. 独行普通景点 -> fun +14, social +3
+  // 1. 独行普通景点（无中段）-> fun +14, social +6
   {
     const dir = mkdtempSync(join(tmpdir(), 'jr-beat-solo-'));
     try {
@@ -143,13 +143,13 @@ test('advanceBeats 在独行普通/互动景点及有旅伴（pledge）时均按
       const tickets = readSpendTickets(dir);
       assert.equal(tickets.length, 1);
       assert.equal(tickets[0].vitalsDelta.fun, 14);
-      assert.equal(tickets[0].vitalsDelta.social, 3);
+      assert.equal(tickets[0].vitalsDelta.social, 6);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   }
 
-  // 2. 独行互动/讲解景点 -> social +6
+  // 2. 独行互动/讲解景点 -> social +8
   {
     const dir = mkdtempSync(join(tmpdir(), 'jr-beat-talk-'));
     try {
@@ -158,7 +158,7 @@ test('advanceBeats 在独行普通/互动景点及有旅伴（pledge）时均按
       await stub.advanceBeats(nowDate, city, 15.2, '2026-11-20');
       const tickets = readSpendTickets(dir);
       assert.equal(tickets.length, 1);
-      assert.equal(tickets[0].vitalsDelta.social, 6);
+      assert.equal(tickets[0].vitalsDelta.social, 8);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -413,7 +413,7 @@ test('酒店夜间自动节拍（冲热水澡/泡澡/健身房/纯回酒店）�
         ...makePlanStub(dir, city, beat),
         plan: { lodging: { tier: 'budget' }, weather: null, beats: [beat] },
       };
-      await stub.advanceBeats(nowDate, city, 21.0, '2026-12-03');
+      await stub.advanceBeats(nowDate, city, 22.0, '2026-12-03');
       const tickets = readSpendTickets(dir);
       assert.equal(tickets.length, 1);
       assert.equal(tickets[0].note, '酒店冲热水澡');
@@ -442,7 +442,7 @@ test('酒店夜间自动节拍（冲热水澡/泡澡/健身房/纯回酒店）�
           ],
         },
       };
-      await stub.advanceBeats(nowDate, city, 21.0, '2026-12-03');
+      await stub.advanceBeats(nowDate, city, 22.0, '2026-12-03');
       const tickets = readSpendTickets(dir);
       assert.equal(tickets.length, 2);
       const backTicket = tickets.find((t) => t.note === '回酒店落脚歇息');
@@ -497,7 +497,7 @@ test('酒店夜间自动节拍（冲热水澡/泡澡/健身房/纯回酒店）�
       };
       await stub.advanceBeats(nowDate, city, 23.0, '2026-12-03');
       const tickets = readSpendTickets(dir);
-      assert.equal(tickets.length, 2, `跨过 dinner+bath 进入 sleep 应补发 2 张条子，实际 ${JSON.stringify(tickets)}`);
+      assert.equal(tickets.length, 3, `跨过 activity+dinner+bath 进入 sleep 应补发 3 张条子，实际 ${JSON.stringify(tickets)}`);
       assert.ok(tickets.some((t) => t.note === '旅途正餐' && t.vitalsDelta.food === 30));
       assert.ok(tickets.some((t) => t.note === '酒店冲热水澡' && t.vitalsDelta.clean === 50));
     } finally {
@@ -535,8 +535,9 @@ test('酒店夜间自动节拍（冲热水澡/泡澡/健身房/纯回酒店）�
       assert.equal(Boolean(res.isError), false);
       const tickets = readSpendTickets(dir);
       assert.equal(tickets.length, 1);
-      assert.ok((tickets[0].vitalsDelta.clean ?? 0) >= 50);
-      assert.equal(tickets[0].moodlet?.kind, 'good');
+      assert.equal(tickets[0].act, 'wash');
+      assert.equal(tickets[0].amount, 0);
+      assert.match(res.text, /30 分钟/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

@@ -88,6 +88,7 @@ import {
 } from './photo-facts.ts';
 import { spotLook } from './geo/cities.ts';
 import { scalePng } from './png-crop.ts';
+import { queueLifeEffectOnce } from './world-plan.ts';
 import { shootComfy, parseSize, probeComfyNegative } from './comfy.ts';
 import { resolveImageBackend, presetDefaults } from './image-backend.ts';
 import { readLifeStyleTags, tagsOfAxis, outfitStyleHint } from './style-tags.ts';
@@ -3110,6 +3111,12 @@ export const photoMethods: Record<string, any> = {
 
     if (res.ok) {
       if (useBackfill) this.pendingBackfillPhoto = null;
+      /* 单 33 回归：成功出图按日补一点娱乐/社交，每日最多两次，走账本幂等。 */
+      for (let n = 1; n <= 2; n++) {
+        if (queueLifeEffectOnce(this, `photo-fun:${scene.dateKey}|${scene.city.id}|${n}`, '旅途拍照', {
+          vitalsDelta: { fun: 6, social: 4 },
+        })) break;
+      }
       const hour = Math.floor(shootHour);
       const seesImage = Boolean(this.host?.modelFacts?.accepts?.('image/png'));
       const noHallucinate = seesImage

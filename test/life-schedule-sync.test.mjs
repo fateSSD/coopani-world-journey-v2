@@ -224,10 +224,11 @@ test('advanceBeats：生活层已吃饱（food >= 88）时，旅途正餐不再�
 
     const spendDir = join(dir, 'life-spend');
     const files = (await import('node:fs')).readdirSync(spendDir).filter((n) => n.endsWith('.json'));
-    assert.equal(files.length, 1);
-    const ticket = JSON.parse(readFileSync(join(spendDir, files[0]), 'utf8'));
-    assert.equal(ticket.vitalsDelta.food, undefined, '已吃饱时不该重复叠 food');
-    assert.ok(ticket.vitalsDelta.social > 0, '社交反哺仍保留');
+    const tickets = files.map((n) => JSON.parse(readFileSync(join(spendDir, n), 'utf8')));
+    const meal = tickets.find((t) => t.note === '旅途正餐');
+    assert.ok(meal, '应有正餐反哺');
+    assert.equal(meal.vitalsDelta.food, undefined, '已吃饱时不该重复叠 food');
+    assert.ok(meal.vitalsDelta.social > 0, '社交反哺仍保留');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

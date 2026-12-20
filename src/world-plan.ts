@@ -137,8 +137,8 @@ export interface MealFeedCtx {
   queueLifeEffect?: (
     note: string,
     effect: {
-      /** 单 26：向 life 递 `{ amount: 0, act: 'nap' }` 让小憩一会真正启动 60 分钟读条。 */
-      act?: 'nap';
+      /** 单 26：向 life 递 `{ amount: 0, act: 'nap' | 'wash' }` 让小憩/洗浴真正启动读条。 */
+      act?: 'nap' | 'wash';
       vitalsDelta?: Partial<Record<'food' | 'energy' | 'clean' | 'fun' | 'social', number>>;
       fitnessDelta?: number;
       moodlet?: { text: string; kind: 'good' | 'bad'; hours: number };
@@ -1423,11 +1423,27 @@ export const planMethods: Record<string, any> = {
     const r = this.st.rest;
     const resting = r && r.dateKey === dateKey;
     const allDue = plan.beats.filter((b) => b.at <= localNow && !(resting && b.kind === 'activity' && b.at >= r.from));
+    const hasMate = Boolean(this.cfg.withUser || (this.st.pledge?.arrivedAt && this.st.pledge.cityId === city.id));
     /* 单 33：带 spot 的 activity 节拍越过当前当地时刻即记进景点级访问账本（幂等；重复结算不重复）。 */
     for (const b of allDue) {
-      if (b.kind === 'activity' && typeof b.spot === 'string' && b.spot.trim()) {
-        this.recordSpotVisit(city.id, b.spot.trim(), dateKey);
-      }
+      if (b.kind !== 'activity') continue;
+      const spot = typeof b.spot === 'string' ? b.spot.trim() : '';
+      if (spot) this.recordSpotVisit(city.id, spot, dateKey);
+      /*
+       * 单 33 回归修：兜底景点曾被 `fallback` 过滤连带吞掉五维 —— 这里独立结算
+       * 全部到期 activity（含 fallback），按 spot 稳定键幂等，不依赖 journey.beat 推送。
+       */
+      const socialBeat = /讲解|导游|搭话|集市|夜市|茶馆|拼桌|老板|聊|民俗|演出|剧场/.test(b.what ?? '');
+      const midCompanion = plan.beats.some(
+        (x) => x.kind === 'activity' && x.spot === b.spot && x.until === undefined && x.at !== b.at,
+      );
+      const singleShot = b.until !== undefined && !midCompanion;
+      const social = singleShot
+        ? (hasMate ? 20 : (socialBeat ? 14 : 10))
+        : (hasMate ? 16 : (socialBeat ? 8 : 6));
+      queueLifeEffectOnce(this, `spot:${dateKey}|${city.id}|${b.at}|${spot || (b.what ?? '').slice(0, 24)}`, '逛景点', {
+        vitalsDelta: { fun: singleShot ? 26 : 14, social },
+      });
     }
     /* 单 33：超时兜底节拍只更新 plan/摘要，不主动推 journey.beat。 */
     const due = allDue.filter((b) => b.fallback !== true);
@@ -1531,8 +1547,8 @@ export const planMethods: Record<string, any> = {
      * 否则跨过晚饭、洗澡直接进入睡点时会把前面的真实生理恢复全部吞掉。
      */
     const tier = plan.lodging?.tier ?? 'budget';
-    const hasMate = Boolean(this.st.pledge && this.st.pledge.arrivedAt && this.st.pledge.cityId === city.id);
     const lifeSch = lifeSchEarly;
+    const washingNow = lifeSch?.activity?.id === 'wash';
     const skipFood = Boolean(
       (lifeSch?.vitals?.food !== null && lifeSch?.vitals?.food !== undefined && lifeSch.vitals.food >= 88)
       || (lifeSch?.activity && ['eat', 'feast', 'cook', 'supper'].includes(lifeSch.activity.id)),
@@ -1579,7 +1595,7 @@ export const planMethods: Record<string, any> = {
         const bathAct = inferHotelActionFromText(b.what ?? '', { mode: 'user-beat' });
         if (bathAct && isMainBathAction(bathAct.what)) {
           const bathKey = `${dateKey}|${city.id}|free-bath|${b.at}`;
-          if (!bathDone(this, dateKey, city.id) && !hasLifeEffectSent(this, bathKey)) {
+          if (!washingNow && !bathDone(this, dateKey, city.id) && !hasLifeEffectSent(this, bathKey)) {
             const eff = hotelNightLifeEffect(bathAct.what, bathAct.label, tier);
             if (queueLifeEffectOnce(this, bathKey, eff.note, {
               vitalsDelta: eff.vitalsDelta,
@@ -1599,12 +1615,6 @@ export const planMethods: Record<string, any> = {
             vitalsDelta: { energy: 12, fun: 2 },
           })) this.markBeatSent?.(b);
         }
-      } else if (b.kind === 'activity') {
-        const socialBeat = /讲解|导游|搭话|集市|夜市|茶馆|拼桌|老板|聊|民俗|演出|剧场/.test(b.what ?? '');
-        const activitySocial = hasMate ? 16 : (socialBeat ? 6 : 3);
-        this.queueLifeEffect?.('逛景点', {
-          vitalsDelta: { fun: 14, social: activitySocial },
-        });
       } else if (b.kind === 'hotel') {
         /* 单 28：life 读条中先不递酒店洗漱/落脚票；等读条结束后下一拍统一重算结算一次。 */
         if (lifeBusyEarly) continue;
@@ -1613,13 +1623,18 @@ export const planMethods: Record<string, any> = {
           ? { what: b.hotelAction, label: b.hotelLabel ?? '' }
           : inferHotelActionFromText(b.what ?? '', { mode: 'hotel-legacy' });
         if (act && isMainBathAction(act.what)) {
-          if (!bathDone(this, dateKey, city.id)) {
+          if (!washingNow && !bathDone(this, dateKey, city.id)) {
             const eff = hotelNightLifeEffect(act.what, act.label, tier);
-            if (queueLifeEffectOnce(this, `bath:${dateKey}|${city.id}|${b.at}`, eff.note, {
-              vitalsDelta: eff.vitalsDelta,
-              ...(eff.fitnessDelta ? { fitnessDelta: eff.fitnessDelta } : {}),
-              ...(eff.moodlet ? { moodlet: eff.moodlet } : {}),
-            })) {
+            /* 专属 bath 格在线实时发读条票；离线补记保留 vitalsDelta，避免次日滞后拉读条。 */
+            const realtimeBath = act.what === 'bath' && localNow - b.at <= 0.5 && !lifeBusyEarly;
+            const effect: LifeEffect = realtimeBath
+              ? { act: 'wash' }
+              : {
+                vitalsDelta: eff.vitalsDelta,
+                ...(eff.fitnessDelta ? { fitnessDelta: eff.fitnessDelta } : {}),
+                ...(eff.moodlet ? { moodlet: eff.moodlet } : {}),
+              };
+            if (queueLifeEffectOnce(this, `bath:${dateKey}|${city.id}|${b.at}`, eff.note, effect)) {
               markBathDone(this, dateKey, city.id);
               this.markBeatSent?.(b);
             }
@@ -1634,7 +1649,8 @@ export const planMethods: Record<string, any> = {
         } else {
           const cleanNow = lifeSch?.vitals?.clean;
           const needClean = typeof cleanNow !== 'number' || cleanNow < 85;
-          const fallbackOk = !bathDone(this, dateKey, city.id)
+          const fallbackOk = !washingNow
+            && !bathDone(this, dateKey, city.id)
             && !planHasMainBath(plan.beats)
             && localNow >= 21
             && needClean;
@@ -3151,10 +3167,29 @@ export const planMethods: Record<string, any> = {
       this.persist();
       return { text: hit.text + '（今天已经泡过一次了，五维就不重复加了。）' };
     }
+    /* 单 26 联动：仅 bath 走 life 30 分钟读条；前置查正忙/正睡，不叠票（复刻 restOnRoad）。 */
+    let washViaLife = false;
+    if (hit.what === 'bath') {
+      const nowMs = (this.realNow?.() ?? new Date()).getTime();
+      const sch = this.readLifeSchedule?.();
+      const asleepUntil = sch && sch.asleepUntilMs > nowMs ? sch.asleepUntilMs : 0;
+      const actUntil = sch?.activity && sch.activity.untilMs > nowMs ? sch.activity.untilMs : 0;
+      if (asleepUntil > 0 || actUntil > 0) {
+        const mins = Math.max(1, Math.ceil((Math.max(asleepUntil, actUntil) - nowMs) / 60_000));
+        if (asleepUntil >= actUntil) {
+          return { text: `她这会儿正在睡，还有约 ${mins} 分钟醒 —— 等醒了再泡，别叠着来。`, isError: true };
+        }
+        const label = sch?.activity?.label || sch?.activity?.id || '忙着';
+        return { text: `她正在忙（「${label}」），还有约 ${mins} 分钟才收尾 —— 等忙完再泡，别叠着来。`, isError: true };
+      }
+      washViaLife = existsSync(join(this.opts.dataDir, 'life-state.json'));
+    }
     this.pushBeat(Math.min(now + 0.1, 23), hit.text);
     const eff = hotelNightLifeEffect(hit.what, hit.label, lod.tier);
     const key = mainBath ? `bath:${dateKey}|${here.id}|manual` : `hotel:${dateKey}|${here.id}|manual|${hit.what}`;
-    if (queueLifeEffectOnce(this, key, eff.note, {
+    if (washViaLife) {
+      if (queueLifeEffectOnce(this, key, eff.note, { act: 'wash' })) markBathDone(this, dateKey, here.id);
+    } else if (queueLifeEffectOnce(this, key, eff.note, {
       vitalsDelta: eff.vitalsDelta,
       ...(eff.fitnessDelta ? { fitnessDelta: eff.fitnessDelta } : {}),
       ...(eff.moodlet ? { moodlet: eff.moodlet } : {}),
@@ -3162,7 +3197,11 @@ export const planMethods: Record<string, any> = {
       markBathDone(this, dateKey, here.id);
     }
     this.persist();
-    return { text: hit.text + (hit.price > 0 ? `（花了 ${hit.price} 块）` : '') };
+    return {
+      text: hit.text + (washViaLife
+        ? '（已开始 30 分钟洗浴，清爽和精力会慢慢补回来）'
+        : (hit.price > 0 ? `（花了 ${hit.price} 块）` : '')),
+    };
   },
 
 
