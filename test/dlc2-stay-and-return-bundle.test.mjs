@@ -1226,3 +1226,209 @@ test('37-15 回执消费 persist 失败：不归档回执、内存回滚，恢�
     cleanup(dir);
   }
 });
+
+/* ------------------------------------------------------------------ */
+/* 6. rejected 回执 + 旧 failed 双写按 pendingId 去重                   */
+/* ------------------------------------------------------------------ */
+
+function writeRejectedDual(dir, t, { receipt = true, failed = true } = {}) {
+  const rc = {
+    pendingId: t.id,
+    kind: t.kind || 'travel_refund',
+    status: 'rejected',
+    stayKey: t.stayKey,
+    changeVersion: t.changeVersion,
+    reason: 'UNKNOWN_PAYMENT_REF',
+    rollbackRoomTypeId: t.rollbackRoomTypeId,
+    settledAtMs: 1796572800000,
+  };
+  if (receipt) {
+    mkdirSync(join(dir, 'life-pending', 'receipts'), { recursive: true });
+    writeFileSync(join(dir, 'life-pending', 'receipts', `${t.id}.json`), JSON.stringify(rc, null, 2), 'utf8');
+  }
+  if (failed) {
+    mkdirSync(join(dir, 'life-pending', 'failed'), { recursive: true });
+    writeFileSync(join(dir, 'life-pending', 'failed', `${t.id}.json`), JSON.stringify({
+      id: t.id,
+      kind: t.kind || 'travel_refund',
+      failedReason: 'UNKNOWN_PAYMENT_REF',
+      note: t.note,
+      stayKey: t.stayKey,
+      changeVersion: t.changeVersion,
+      rollbackRoomTypeId: t.rollbackRoomTypeId,
+      failedAt: NOW0,
+    }, null, 2), 'utf8');
+  }
+}
+
+async function makePendingRejectedChange(dir, events, { changeVersion = 0, spent = 1234, price = 400 } = {}) {
+  const { w } = await bootWorld(dir, {}, events);
+  seedStaying(w, {
+    price,
+    tier: 'view',
+    kind: '山景房',
+    name: '山景客栈',
+    spent,
+    changeVersion,
+    stayNights: {
+      '2026-12-06': {
+        price,
+        confirmedPaidAmount: price,
+        confirmedPendingIds: ['missing-local-pay'],
+        refundedAmount: 0,
+        consumed: false,
+      },
+    },
+  });
+  w.purseLeft = () => 50000;
+  w.st = {
+    ...w.st,
+    pledge: { cityId: 'xian', days: 3, withPet: '小满', inviteId: 'inv-1', acceptedAt: '2026-12-01T00:00:00.000Z', arrivedAt: null, roomTypeId: 'comfort_king' },
+  };
+  const oracle = Math.random;
+  Math.random = () => 0;
+  try {
+    const res = await w.changeLodging('cheaper', '降房');
+    assert.match(res.text, /省/);
+  } finally {
+    Math.random = oracle;
+  }
+  const t = pendingTickets(dir).find((x) => x.kind === 'travel_refund');
+  assert.ok(t, '应发出 travel_refund 待回执票');
+  return { w, t };
+}
+
+const legacyNotifyCount = (events) => events.filter((e) => e.type === 'journey.road' && /^pending-failed-/.test(String(e.senderKey ?? ''))).length;
+
+test('37-17 rejected 回执 + 旧 failed 副本同时存在（双写）只回滚处理一次，不额外发旧版 failed 通知', async () => {
+  const dir = setupEnv();
+  try {
+    const events = [];
+    const { w, t } = await makePendingRejectedChange(dir, events, { spent: 1234 });
+    assert.ok(w.st.lodging.pendingLodgingChange, '换房应挂起');
+    // 同一 pendingId 的 rejected 终态回执 + 旧版 failed 副本双写
+    writeRejectedDual(dir, t, { receipt: true, failed: true });
+    await w.reconcileFailedPendingTickets();
+    assert.equal(w.st.lodging.pendingLodgingChange, null, '应回滚并解锁');
+    assert.equal(w.plan.lodging.price, 400, '复式回滚只发生一次且结果正确');
+    assert.equal(w.st.spent, 1234);
+    assert.equal(legacyNotifyCount(events), 0, '明确 rejected 回执优先，不再额外发旧版 failed 通知');
+    assert.equal(existsSync(join(dir, 'life-pending', 'receipts', `${t.id}.json`)), false, 'rejected 回执应归档');
+    assert.equal(existsSync(join(dir, 'life-pending', 'failed', `${t.id}.json`)), false, '旧 failed 副本应一并静默清理');
+    assert.equal(w.st.handledPendingReceiptIds.includes(t.id), true);
+    const stateSnapshot = { ...w.st, handledPendingReceiptIds: [...w.st.handledPendingReceiptIds] };
+
+    // 同 pendingId 重投/重放（rejected + failed 再次出现）→ 不重复通知、不重复副作用
+    writeRejectedDual(dir, t, { receipt: true, failed: true });
+    await w.reconcileFailedPendingTickets();
+    await w.reconcileFailedPendingTickets();
+    assert.equal(legacyNotifyCount(events), 0, '重放不得再次通知');
+    assert.deepEqual(w.st.lodging.stayNights, stateSnapshot.lodging.stayNights);
+    assert.equal(w.st.spent, 1234);
+    assert.equal(w.plan.lodging.price, 400);
+    assert.equal(existsSync(join(dir, 'life-pending', 'receipts', `${t.id}.json`)), false);
+    assert.equal(existsSync(join(dir, 'life-pending', 'failed', `${t.id}.json`)), false);
+
+    // 跨重启重放幂等
+    await w.stop();
+    const events2 = [];
+    const { w: w2 } = await bootWorld(dir, {}, events2);
+    writeRejectedDual(dir, t, { receipt: true, failed: true });
+    await w2.reconcileFailedPendingTickets();
+    assert.equal(legacyNotifyCount(events2), 0, '重启后同 pendingId 重放仍不重复通知');
+    assert.equal(w2.st.lodging.pendingLodgingChange, null);
+    assert.equal(w2.st.lodging.stayNights['2026-12-06'].confirmedPaidAmount, 400);
+    assert.equal(w2.st.lodging.stayNights['2026-12-06'].refundedAmount, 0);
+    await w2.stop();
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test('37-18 rejected/failed 双写乱序到达（先 rejected 后 failed、先 failed 后 rejected）均只处理一次', async () => {
+  // 顺序 A：先 rejected 回执，后补旧 failed 副本
+  const dirA = setupEnv();
+  try {
+    const eventsA = [];
+    const { w, t } = await makePendingRejectedChange(dirA, eventsA);
+    writeRejectedDual(dirA, t, { receipt: true, failed: false });
+    await w.reconcileFailedPendingTickets();
+    assert.equal(w.st.lodging.pendingLodgingChange, null);
+    assert.equal(legacyNotifyCount(eventsA), 0);
+    writeRejectedDual(dirA, t, { receipt: false, failed: true });
+    await w.reconcileFailedPendingTickets();
+    assert.equal(legacyNotifyCount(eventsA), 0, '后到的 failed 副本不得补发旧版通知');
+    assert.equal(existsSync(join(dirA, 'life-pending', 'failed', `${t.id}.json`)), false);
+    await w.stop();
+  } finally {
+    cleanup(dirA);
+  }
+
+  // 顺序 B：先 failed 副本，后补 rejected 回执
+  const dirB = setupEnv();
+  try {
+    const eventsB = [];
+    const { w, t } = await makePendingRejectedChange(dirB, eventsB);
+    writeRejectedDual(dirB, t, { receipt: false, failed: true });
+    await w.reconcileFailedPendingTickets();
+    assert.equal(w.st.lodging.pendingLodgingChange, null, 'failed 副本命中当前挂起换房时同样只回滚一次');
+    assert.equal(legacyNotifyCount(eventsB), 0);
+    const snapshotNights = JSON.stringify(w.st.lodging.stayNights);
+    writeRejectedDual(dirB, t, { receipt: true, failed: false });
+    await w.reconcileFailedPendingTickets();
+    assert.equal(legacyNotifyCount(eventsB), 0, '后到的 rejected 回执不得二次处理/通知');
+    assert.equal(JSON.stringify(w.st.lodging.stayNights), snapshotNights);
+    assert.equal(w.st.spent, 1234);
+    assert.equal(existsSync(join(dirB, 'life-pending', 'receipts', `${t.id}.json`)), false);
+    assert.equal(w.st.handledPendingReceiptIds.includes(t.id), true);
+    await w.stop();
+  } finally {
+    cleanup(dirB);
+  }
+});
+
+test('37-19 旧版仅 failed 单写：保持既有通知/回滚行为一次，重放与重启不重复通知', async () => {
+  const dir = setupEnv();
+  try {
+    const events = [];
+    const { w } = await bootWorld(dir, {}, events);
+    const failedDir = join(dir, 'life-pending', 'failed');
+    mkdirSync(failedDir, { recursive: true });
+    const file = join(failedDir, 'legacy-fail-1.json');
+    const payload = {
+      id: 'legacy-fail-1',
+      kind: 'hotel_upgrade',
+      amount: 500,
+      itemName: '豪华套房',
+      rollbackRoomTypeId: 'standard',
+      failedReason: 'INSUFFICIENT_OWN_CASH',
+    };
+    writeFileSync(file, JSON.stringify(payload), 'utf8');
+    const active = { roomTypeId: 'suite' };
+    const r1 = await w.reconcileFailedPendingTickets(active);
+    assert.equal(active.roomTypeId, 'standard', '旧 failed 单独仍回滚 activeStay');
+    assert.equal(r1.processed, 1);
+    assert.equal(legacyNotifyCount(events), 1, '旧版仅 failed 仍按既有行为通知一次');
+    assert.equal(existsSync(file), false);
+
+    // 同一 pendingId 的旧 failed 再次出现（重放）→ 不再通知
+    writeFileSync(file, JSON.stringify(payload), 'utf8');
+    const r2 = await w.reconcileFailedPendingTickets(active);
+    assert.equal(r2.processed, 0);
+    assert.equal(legacyNotifyCount(events), 1, '重放不得重复通知');
+    assert.equal(existsSync(file), false);
+    await w.stop();
+
+    // 重启后再次出现同 pendingId failed → 仍不通知（持久化去重）
+    const events2 = [];
+    const { w: w2 } = await bootWorld(dir, {}, events2);
+    writeFileSync(file, JSON.stringify(payload), 'utf8');
+    const r3 = await w2.reconcileFailedPendingTickets(active);
+    assert.equal(r3.processed, 0);
+    assert.equal(legacyNotifyCount(events2), 0, '跨重启同 pendingId 不再通知');
+    assert.equal(existsSync(file), false);
+    await w2.stop();
+  } finally {
+    cleanup(dir);
+  }
+});

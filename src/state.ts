@@ -811,6 +811,8 @@ export interface TripState {
   pendingReturnBundles: readonly ReturnBundle[];
   /** 单 37：P1 旅行睡眠切片（固定起点 14h TTL，后续 tick 绝不顺延滑动）。 */
   travelSleepSlice: TravelSleepSlice | null;
+  /** 单 37 对齐补丁：已处理/已通知过的终态回执 pendingId（按 pendingId 去重 rejected 终态回执与旧 failed 双写，跨重启持久）。 */
+  handledPendingReceiptIds?: readonly string[];
   /**
    * 上一段的行进方向（度，0 = 正北）。
    *
@@ -1020,6 +1022,7 @@ export function initialState(homeId: string): TripState {
     lodging: null,
     pendingReturnBundles: [],
     travelSleepSlice: null,
+    handledPendingReceiptIds: [],
     roadMarks: [],
     ateKeys: [],
     lifeEffectLedger: { sentKeys: [], bathDoneDays: [], scheduledMeals: [] },
@@ -1634,6 +1637,11 @@ export class StateStore {
       /* 单 37：多趟离线归途队列与 P1 旅行睡眠切片。 */
       pendingReturnBundles: normalizeReturnBundles(r.pendingReturnBundles),
       travelSleepSlice: normalizeTravelSleepSlice(r.travelSleepSlice),
+      handledPendingReceiptIds: Array.isArray(r.handledPendingReceiptIds)
+        ? [...new Set((r.handledPendingReceiptIds as unknown[])
+            .filter((x): x is string => typeof x === 'string' && !!x.trim())
+            .map((x) => x.trim().slice(0, 120)))].slice(-1000)
+        : [],
       planPatches: Array.isArray(r.planPatches)
         ? (r.planPatches as unknown[]).filter((x): x is PlanPatch => {
             const o = x as Partial<PlanPatch> | null;

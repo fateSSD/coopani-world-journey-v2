@@ -172,58 +172,115 @@ export const dlc2Methods: Record<string, any> = {
     this.st = { ...this.st, lodging: { ...ledger, stayNights: nights } };
   },
 
+  isPendingReceiptHandled(id: string): boolean {
+    return Boolean(id) && (this.st.handledPendingReceiptIds ?? []).includes(id);
+  },
+
+  markPendingReceiptHandled(id: string): void {
+    if (!id) return;
+    const cur = this.st.handledPendingReceiptIds ?? [];
+    if (cur.includes(id)) return;
+    this.st = { ...this.st, handledPendingReceiptIds: [...cur, id].slice(-1000) };
+  },
+
   /**
    * 消费 Life 写出的终态回执（receipts/*.json + 旧 failed/*.json 兼容）。
    * 严格按 stayKey + changeVersion + pendingId 匹配；先 persist 成功再归档/清理回执。
+   * 对齐补丁：Life 对 rejected 终态同时写 receipts/<id>.json 与旧 failed/<id>.json 副本；
+   * 按 pendingId 分组去重（优先明确 rejected 终态回执，其次 failed），并用持久化
+   * handledPendingReceiptIds 保证同一 pendingId 已处理/已通知后不再重复通知或重复副作用（含乱序/跨重启）。
    */
   async reconcileFailedPendingTickets(activeStay?: { roomTypeId?: string }): Promise<{ processed: number; rolledBackRoomTypeId?: string; tickets: { id: string; reason: string; itemName?: string }[] }> {
     const locs = readTerminalReceipts(this.opts.dataDir);
     const tickets: { id: string; reason: string; itemName?: string }[] = [];
     let rolledBackRoomTypeId: string | undefined;
+    if (!locs.length) return { processed: 0, tickets };
+
+    const groups = new Map<string, LocatedReceipt[]>();
     for (const loc of locs) {
-      const rc = loc.receipt;
+      const pid = String(loc.receipt.pendingId || loc.file.replace(/\.json$/, ''));
+      if (!pid) continue;
+      const arr = groups.get(pid);
+      if (arr) arr.push(loc);
+      else groups.set(pid, [loc]);
+    }
+
+    const archiveLoc = (loc: LocatedReceipt): void => {
+      archiveConsumedReceipt(this.opts.dataDir, loc.filePath, loc.source);
+    };
+
+    for (const [pid, group] of groups) {
+      // 优先 receipts/ 的明确终态（尤其 rejected 回执）；failed 仅作为无回执时的旧入口。
+      const primary = group.find((l) => l.source === 'receipts') ?? group[0]!;
+      const extras = group.filter((l) => l !== primary);
+
+      // 该 pendingId 已处理/已通知过：后续同 pendingId 回执/旧 failed 副本只清文件，零通知零副作用。
+      if (this.isPendingReceiptHandled(pid)) {
+        for (const l of [primary, ...extras]) archiveLoc(l);
+        continue;
+      }
+
+      const rc = primary.receipt;
       const ledger = this.st.lodging;
-      let handled = false;
 
       if (ledger) {
         const pending = ledger.pendingLodgingChange;
-        if (pending && pending.pendingId === rc.pendingId) {
+        if (pending && pending.pendingId === pid) {
           const keyOk = (!rc.stayKey || rc.stayKey === pending.stayKey)
             && (rc.changeVersion === undefined || rc.changeVersion === pending.changeVersion);
           if (keyOk) {
             // 无论是否本次成功（persist 失败时返回 false），都不能落入「未知回执」分支被清掉；
             // 保留回执供下一拍重试。
-            await this.applyPendingChangeReceipt(loc);
+            const ok = await this.applyPendingChangeReceipt(primary);
+            if (ok) { for (const ex of extras) archiveLoc(ex); }
             continue;
           } else {
-            // 旧版本/非当前住宿回执：隔离，不动当前住宿与 pledge。
-            archiveConsumedReceipt(this.opts.dataDir, loc.filePath, loc.source);
+            // 旧版本/非当前住宿回执：隔离，不动当前住宿与 pledge；同 pendingId 副本一并清理。
+            const oldState = this.st;
+            this.markPendingReceiptHandled(pid);
+            if (this.persist()) {
+              for (const l of [primary, ...extras]) archiveLoc(l);
+            } else {
+              this.st = oldState;
+            }
             continue;
           }
         }
         const nightHit = Object.entries(ledger.stayNights ?? {}).find(([, n]) =>
-          Boolean((n.pendingChargeIds ?? []).includes(rc.pendingId) || n.pendingCharges?.[rc.pendingId]));
+          Boolean((n.pendingChargeIds ?? []).includes(pid) || n.pendingCharges?.[pid]));
         if (nightHit) {
           const keyOk = !rc.stayKey || rc.stayKey === ledger.stayKey;
           if (keyOk) {
-            await this.applyNightChargeReceipt(loc, nightHit[0], ledger);
+            const ok = await this.applyNightChargeReceipt(primary, nightHit[0], ledger);
+            if (ok) { for (const ex of extras) archiveLoc(ex); }
             continue;
           } else {
-            archiveConsumedReceipt(this.opts.dataDir, loc.filePath, loc.source);
+            const oldState = this.st;
+            this.markPendingReceiptHandled(pid);
+            if (this.persist()) {
+              for (const l of [primary, ...extras]) archiveLoc(l);
+            } else {
+              this.st = oldState;
+            }
             continue;
           }
         }
       }
-      if (handled) continue;
 
-      // 旧版 failed 兼容（phase12 遗留形态）：无当前台账引用时按旧行为推通知并清理。
-      if (loc.source === 'failed') {
+      // 旧版 failed 兼容（phase12 遗留形态）：无当前台账引用/仅 failed 副本时按旧行为推通知并清理。
+      if (primary.source === 'failed') {
         let raw: Record<string, unknown> = {};
-        try { raw = JSON.parse(readFileSync(loc.filePath, 'utf8')) as Record<string, unknown>; } catch { /* ignore */ }
+        try { raw = JSON.parse(readFileSync(primary.filePath, 'utf8')) as Record<string, unknown>; } catch { /* ignore */ }
         const id = typeof raw.id === 'string' && raw.id ? raw.id : rc.pendingId;
         const reason = typeof raw.failedReason === 'string' ? raw.failedReason : (rc.reason || '扣款未成');
         const itemName = typeof raw.itemName === 'string' ? raw.itemName : (typeof raw.note === 'string' ? raw.note : undefined);
         const rb = typeof raw.rollbackRoomTypeId === 'string' && raw.rollbackRoomTypeId ? raw.rollbackRoomTypeId : undefined;
+        const oldState = this.st;
+        this.markPendingReceiptHandled(pid);
+        if (!this.persist()) {
+          this.st = oldState;
+          continue;
+        }
         if (rb && activeStay) {
           activeStay.roomTypeId = rb;
           rolledBackRoomTypeId = rb;
@@ -235,11 +292,18 @@ export const dlc2Methods: Record<string, any> = {
           `刚才那笔「${itemName || id}」未能从生活账本完成扣款（${reason}），旅途状态已自动撤回处理。`,
           'flush',
         );
-        try { (await import('node:fs')).unlinkSync(loc.filePath); } catch { /* ignore */ }
+        for (const l of [primary, ...extras]) archiveLoc(l);
         continue;
       }
-      // 未知（非当前住宿/已消费后残留）回执：仅归档清理，不触当前状态。
-      archiveConsumedReceipt(this.opts.dataDir, loc.filePath, loc.source);
+
+      // 明确终态回执但当前住宿无匹配（旧住宿/已消费后残留/重复副本）：只隔离清理，不通知旧 failed 副本。
+      const oldState = this.st;
+      this.markPendingReceiptHandled(pid);
+      if (this.persist()) {
+        for (const l of [primary, ...extras]) archiveLoc(l);
+      } else {
+        this.st = oldState;
+      }
     }
     return {
       processed: tickets.length,
@@ -309,6 +373,7 @@ export const dlc2Methods: Record<string, any> = {
         ...this.st,
         lodging: { ...ledger, stayNights: nights, pendingLodgingChange: null },
       };
+      this.markPendingReceiptHandled(rc.pendingId);
       if (!this.persist()) {
         this.st = oldState;
         return false;
@@ -349,6 +414,7 @@ export const dlc2Methods: Record<string, any> = {
       this.plan = { ...this.plan, lodging: { ...(rs.planLodging as unknown as Lodging) } };
     }
     this.st = { ...this.st, lodging: restoredLodging };
+    this.markPendingReceiptHandled(rc.pendingId);
     if (!this.persist()) {
       this.st = oldState;
       return false;
@@ -392,6 +458,7 @@ export const dlc2Methods: Record<string, any> = {
       if (amount > 0) this.st = { ...this.st, spent: Math.max(0, (this.st.spent ?? 0) - amount) };
     }
     this.st = { ...this.st, lodging: { ...ledger, stayNights: nights } };
+    this.markPendingReceiptHandled(rc.pendingId);
     if (!this.persist()) {
       this.st = oldState;
       return false;
