@@ -804,6 +804,12 @@ export const planMethods: Record<string, any> = {
     if (!c) return;
     const moment = localMoment(now, c.tz);
     /*
+     * 返程中转城（单 2.21 Bug-1）：人只是暂歇等下一程，不该按观光城市排一整天景点与酒店夜游。
+     * 注意 `bare` 只让 planDay 跳过景点/夜游，**lodging 照常落地** —— 单 37 的逐夜住宿账本与
+     * `DayPlan.lodging` 非空契约绝不能破。
+     */
+    const isReturnTransit = Boolean(this.st.returning && c.id !== this.activeReturnHome().id);
+    /*
      * 住宿：**先掷档次，再查真名**。
      *
      * 两件事分开：档次是设计（六成普通、四成景观、半百分之一小破店），本地算；
@@ -1122,6 +1128,8 @@ export const planMethods: Record<string, any> = {
       spotSchedulingMode: this.cfg.spotSchedulingMode,
       /* 单 38：Life 风格标签（空/坏标签时零扰动）。 */
       styleTags: this.readLifeStyleTags(),
+      /* 单 2.21 Bug-1：返程中转城只留作息/三餐/落脚，不自动排景点与酒店夜游。 */
+      ...(isReturnTransit ? { bare: true } : {}),
     });
 
     /*
@@ -1374,11 +1382,21 @@ export const planMethods: Record<string, any> = {
       if (s.at > m.decimal + 1 / 120) continue;
       const key = `meal:${s.mealId}`;
       const before = flushed;
-      if (!hasLifeEffectSent(this, key)) {
+      /*
+       * 主餐次兜底（单 2.21 Bug-3）：同日同城同一正餐最多反哺一次饱腹。
+       * 加餐（slotKind === 'beat'）不占主餐次键，早/午/晚/夜宵各自独立。
+       */
+      const period = s.mealPeriod ?? (s.slotKind === 'breakfast' || s.slotKind === 'lunch' || s.slotKind === 'dinner'
+        ? s.slotKind : undefined);
+      const periodKey = period ? `${s.dateKey}|${s.cityId}|period:${period}` : undefined;
+      if (!hasLifeEffectSent(this, key) && !(periodKey && hasLifeEffectSent(this, periodKey))) {
         if (queueLifeEffectOnce(this, key, s.label || '预约餐到点结算', {
           vitalsDelta: { food: s.foodGain, social: s.socialGain },
           ...(s.moodText ? { moodlet: { text: s.moodText, kind: 'good' as const, hours: 3 } } : {}),
-        })) flushed++;
+        })) {
+          flushed++;
+          if (periodKey) claimLifeEffect(this, periodKey);
+        }
       }
       ledger.scheduledMeals = ledger.scheduledMeals.filter((x) => x.mealId !== s.mealId);
       /* 已发过（或没发成）也要把出账即时落盘，不能等下一次真结算才写。 */
@@ -1417,6 +1435,17 @@ export const planMethods: Record<string, any> = {
     const last = due[due.length - 1];
     const key = `${dateKey}|${last.kind}|${last.at}`;
     if (key === this.st.lastBeatKey) return;
+    /*
+     * 单 2.21 Bug-2：两道硬闸，专治「重启两次重发同一条 14:30」。
+     *
+     * ① `lastBeatKey` 只存最后一条，重建后尾项可能回落到旧时刻；`sentBeatKeys` 是落盘的一批，
+     *    同一条键永不再发。② 同日单调水位：早于已推过时刻的尾项一律不放行，**绝不回退水位**。
+     */
+    if ((this.st.sentBeatKeys ?? []).includes(key)) return;
+    /* 就地解析 lastBeatKey，不依赖 `lastPushedAt` 方法（轻量桩只带 st 不带全套原型方法）。 */
+    const prev = this.st.lastBeatKey ? String(this.st.lastBeatKey).split('|') : null;
+    const pushedAt = prev && prev[0] === dateKey && Number.isFinite(Number(prev[2])) ? Number(prev[2]) : null;
+    if (pushedAt !== null && last.at <= pushedAt + 1e-6) return;
 
     const prevKey0 = this.st.lastBeatKey;
     const lifeSchEarly = this.readLifeSchedule?.() ?? null;
@@ -1474,6 +1503,13 @@ export const planMethods: Record<string, any> = {
       if (meaningful.length) fullMissed = meaningful;
     }
     const newlyDue = fullMissed.length > 6 ? fullMissed.slice(-4) : fullMissed;
+    /* 本轮真要发的键一并落盘（单 2.21 Bug-2）：重启后内存 `pushedKeys` 清零也不重发。 */
+    const sentKeys = [...(this.st.sentBeatKeys ?? [])];
+    for (const bk of [key, ...newlyDue.map((b) => `${dateKey}|${b.kind}|${b.at}`)]) {
+      if (!sentKeys.includes(bk)) sentKeys.push(bk);
+    }
+    this.st = { ...this.st, sentBeatKeys: sentKeys.slice(-64) };
+    this.persist();
     /*
      * 离线跨了 6 拍以上时，前缀被 slice(-4) 截掉的餐饮格不能再吞掉 ——
      * 合并补发最多一次（键进 sentKeys，重启也不会再补一遍）。
@@ -1505,11 +1541,21 @@ export const planMethods: Record<string, any> = {
       /* 预约餐用稳定 mealId 判重；普通格用日期|城市|kind|at，不用易变钟点当预约唯一键。 */
       const mealKey = b.mealId ? `meal:${b.mealId}` : `${dateKey}|${city.id}|${b.kind}|${b.at}`;
       if (b.mealId && hasLifeEffectSent(this, mealKey)) continue;
+      /*
+       * 主餐次兜底（单 2.21 Bug-3）：同日同城同一正餐只反哺一次饱腹。
+       * 加餐（kind === 'beat'）不占这个键，早/午/晚/夜宵各自独立生效。
+       */
+      const isMainMeal = b.kind === 'breakfast' || b.kind === 'lunch' || b.kind === 'dinner';
+      const periodKey = isMainMeal ? `${dateKey}|${city.id}|period:${b.kind}` : undefined;
+      if (periodKey && hasLifeEffectSent(this, periodKey)) continue;
       if (b.kind === 'breakfast') {
         const vitalsDelta = skipFood
           ? { social: hasMate ? 5 : 2 }
           : { food: 22, social: hasMate ? 5 : 2 };
-        if (feedMealToLife(this, mealKey, '旅途早饭', { vitalsDelta })) this.markBeatSent?.(b);
+        if (feedMealToLife(this, mealKey, '旅途早饭', { vitalsDelta })) {
+          if (periodKey) claimLifeEffect(this, periodKey);
+          this.markBeatSent?.(b);
+        }
       } else if (b.kind === 'lunch' || b.kind === 'dinner') {
         const richMeal = tier === 'luxury' || this.purseRich();
         const vitalsDelta = skipFood
@@ -1518,7 +1564,10 @@ export const planMethods: Record<string, any> = {
         if (feedMealToLife(this, mealKey, '旅途正餐', {
           vitalsDelta,
           ...(richMeal ? { moodlet: { text: '在当地吃了顿顺口的好饭', kind: 'good', hours: 3 } } : {}),
-        })) this.markBeatSent?.(b);
+        })) {
+          if (periodKey) claimLifeEffect(this, periodKey);
+          this.markBeatSent?.(b);
+        }
       } else if (b.kind === 'beat') {
         /*
          * 自由格的顺序是死规矩（单 5）：洗浴动作 → 吃饭 → 小憩。
@@ -1705,7 +1754,7 @@ export const planMethods: Record<string, any> = {
       ? `（中间跨过了 ${skipped} 个点，不用一条条补。）`
       : '';
 
-    const text = planTogetherText(beatText(city, plan, last.kind, last.at, last.what, last.pilgrim) + skippedNote, Boolean(this.cfg.withUser));
+    const text = planTogetherText(beatText(city, plan, last.kind, last.at, last.what, last.pilgrim, localNow) + skippedNote, Boolean(this.cfg.withUser));
     // 两类节点不单独叫醒她：
     //   `sleep` —— 每天都会发生的沉默时刻，说了也没意思；
     //   `arrive` —— 由 `journey.arrive` 事件负责，再推一遍就是同一件事说两遍。
@@ -1752,10 +1801,10 @@ export const planMethods: Record<string, any> = {
           clearPending();
           return null;
         }
-        const baseText = planTogetherText(beatText(liveCity, this.plan, liveBeat.kind, liveBeat.at, liveBeat.what, liveBeat.pilgrim) + skippedNote, Boolean(this.cfg.withUser));
+        const liveMoment = localMoment(this.worldNow(), liveCity.tz);
+        const baseText = planTogetherText(beatText(liveCity, this.plan, liveBeat.kind, liveBeat.at, liveBeat.what, liveBeat.pilgrim, liveMoment.decimal) + skippedNote, Boolean(this.cfg.withUser));
         if (liveBeat.kind !== 'activity' || typeof this.autoPhotoOfferLine !== 'function') return baseText;
         const liveSpot = liveBeat.spot ?? spotFromBeat(liveBeat.what);
-        const liveMoment = localMoment(this.worldNow(), liveCity.tz);
         const liveOffer = this.autoPhotoOfferLine(
           liveCity,
           Math.round(liveMoment.decimal * 60) / 60,
@@ -2869,6 +2918,27 @@ export const planMethods: Record<string, any> = {
       beats = beats.filter((b) => !remove.has(b));
     }
 
+    /*
+     * 单 2.21 Bug-3：正餐是「一餐一格」。把 12:30 午饭改到 11:30 时补丁写在新时刻，
+     * 只按 `at+kind` 对齐会放过原生那格，重排后 11:30 + 12:30 双格并存、同一顿反哺两次。
+     * 同 kind 的原生格存在就原地改时（复用 mealId / lifeEffectSent），保证时间轴只有一格。
+     */
+    for (const x of effective) {
+      const kind = x.kind ?? 'activity';
+      if (kind !== 'breakfast' && kind !== 'lunch' && kind !== 'dinner') continue;
+      if (beats.some((b) => b.kind === kind && Math.abs(b.at - x.at) < 1e-9)) continue;
+      const idx = beats.findIndex((b) => b.kind === kind);
+      if (idx < 0) continue;
+      beats[idx] = {
+        ...beats[idx]!,
+        at: x.at,
+        what: x.what,
+        ...(x.mealId ? { mealId: x.mealId } : {}),
+        ...(x.lifeEffectSent ? { lifeEffectSent: true } : {}),
+      };
+      beats.sort((a, b) => a.at - b.at);
+    }
+
     beats = beats.map((b) => {
       const act = effective.find((x) => x.at === b.at && (x.kind ?? 'activity') === b.kind);
       if (act) {
@@ -3171,6 +3241,19 @@ export const planMethods: Record<string, any> = {
     }
     const here = this.cityOrNull(this.st.hereId);
     if (!here) return { text: '她现在不在城里，改不了今天的行程。', isError: true };
+    /*
+     * 返程中转城没有观光行程可换（单 2.21 Bug-1）。
+     * 原来这里只认 `here.slots` 官方景点，用户手写的中转临时安排（去机场、落地吃晚饭）
+     * 会被强拉回景点清单，和当天自动排的滨海路同屏打架。中转就该说清是暂歇。
+     */
+    if (this.st.returning && here.id !== this.activeReturnHome().id) {
+      return {
+        text: `当前在返程中转的${here.name}，今天不排观光行程，没有景点可换。`
+          + '改中转临时安排用 journey_set_slot（比如约定几点去机场）；'
+          + '立刻启程回家用 journey_return_home（mode="travel" 发车直返，mode="instant" 一步到家）。',
+        isError: true,
+      };
+    }
     /* 在家也要能改：本地一日游的入口就是这里（见 `ensureHomeDayPlan`）。 */
     this.ensureHomeDayPlan(now);
     if (!this.plan) return { text: '今天的日程还没排出来。等一下再问。', isError: true };
@@ -3587,6 +3670,8 @@ export const planMethods: Record<string, any> = {
    */
   async tickFreeSpotScheduling(now: Date): Promise<void> {
     if (this.cfg.spotSchedulingMode !== 'free') return;
+    /* 返程中转城不排景点：连提醒与兜底活动都别发（单 2.21 Bug-1）。 */
+    if (this.st.returning) return;
     if (this.st.phase !== 'staying' || !this.plan) return;
     const here = this.cityOrNull(this.st.hereId);
     if (!here) return;
@@ -4281,52 +4366,104 @@ export const planMethods: Record<string, any> = {
      * （`journey_photo` 的 `subject=food` 也是这么分的），
      * 不然照片写「午饭」、日程写「晚饭」，两个人对不上。
      */
-    const hourNow = localMoment(this.worldNow(), here.tz).decimal;
+    const nowM = localMoment(this.worldNow(), here.tz);
+    const dateKey = nowM.dateKey;
+    const hourNow = nowM.decimal;
     const fallback = hourNow < 10.5 ? '早饭' : hourNow < 15 ? '午饭' : '晚饭';
     const time = timeRaw.trim() || fallback;
+
+    /*
+     * 先认「这是哪一顿、几点吃」，再决定改哪格（单 2.21 Bug-3）。
+     * 正餐窗取 ±1.5h（默认午饭 12:30 → 11:00–14:00）；15:30 下午茶、22:00 夜宵落在窗外，
+     * 归为加餐（mealPeriod 为空），绝不误杀早/午/晚/加餐各自独立生效。
+     */
+    const sched = resolveDaySchedule(this.cfg);
+    const parsedKind = parseSlotKind(time);
+    const parsedAt = parseClock(time);
+    const mealPeriod: 'breakfast' | 'lunch' | 'dinner' | undefined =
+      parsedKind === 'breakfast' || parsedKind === 'lunch' || parsedKind === 'dinner'
+        ? parsedKind
+        : parsedAt === null ? undefined
+          : Math.abs(parsedAt - sched.breakfastHour) <= 1.5 ? 'breakfast'
+            : Math.abs(parsedAt - sched.lunchHour) <= 1.5 ? 'lunch'
+              : Math.abs(parsedAt - sched.dinnerHour) <= 1.5 ? 'dinner' : undefined;
+    const targetAt = parsedAt !== null ? parsedAt
+      : mealPeriod === 'breakfast' ? sched.breakfastHour
+        : mealPeriod === 'lunch' ? sched.lunchHour
+          : mealPeriod === 'dinner' ? sched.dinnerHour : null;
 
     const list = await this.eateries.find(here, want);
     const top = list?.[0];
     const what = top ? `${time}，在「${top.name}」吃的${want}` : `${time}，${want}`;
+    const moodText = top ? `在「${top.name}」吃到合口味的一顿` : undefined;
 
-    const r = this.setSlot(time, what, '', { allowNow: true });
-    if (r.isError) return r;
+    /*
+     * 同一顿饭再次调用（换菜 / 改点）：按「同 dish 或同正餐餐次」认出旧预约，
+     * 复用原 mealId 原地改点，绝不追加第二条预约（单 2.21 Bug-3）。
+     */
+    const ledger = this.st.lifeEffectLedger;
+    const old = ledger?.scheduledMeals?.find((s) => s.dateKey === dateKey && s.cityId === here.id
+      && (s.dish === want || (mealPeriod !== undefined && s.mealPeriod === mealPeriod)));
+    const oldMealId = old?.mealId;
+    if (oldMealId) this.cancelScheduledMeal(oldMealId);
+    const mealId = oldMealId ?? newMealId(dateKey, here.id);
+    /* 旧预约是自由格且改了时刻：撤掉那一格（挂 mealId 的补丁已由 cancelScheduledMeal 清掉），别留重影。 */
+    if (old && old.slotKind === 'beat' && targetAt !== null && Math.abs(old.at - targetAt) >= 1e-9) {
+      this.plan = { ...this.plan, beats: this.plan.beats.filter((b) =>
+        !(b.kind === 'beat' && Math.abs(b.at - old.at) < 1e-9)) };
+    }
+
+    let r: { text: string; isError?: boolean; slot?: { at: number; kind: string } };
+    const nativeMeal = mealPeriod && targetAt !== null
+      ? this.plan.beats.find((b) => b.kind === mealPeriod && b.at > hourNow + 1 / 120)
+      : null;
+    if (nativeMeal) {
+      /*
+       * 正餐整格挪时：时间轴上只留一格（原 12:30 午饭直接变成 11:30），
+       * 补丁也写新时刻 —— 重启重建后 applyPlanPatches 把原生格原地改时，不会复活双格。
+       */
+      const finalAt = targetAt!;
+      const beats = this.plan.beats
+        .map((b) => b === nativeMeal ? { ...b, at: finalAt, what, mealId } : b)
+        .sort((a, b) => a.at - b.at);
+      this.plan = { ...this.plan, beats };
+      const patches = (this.st.planPatches ?? []).filter(
+        (x) => !(x.dateKey === dateKey && x.cityId === here.id && x.kind === mealPeriod),
+      );
+      patches.push({ dateKey, cityId: here.id, at: finalAt, what, spot: '', kind: mealPeriod, mealId });
+      this.st = { ...this.st, planPatches: patches };
+      this.persist();
+      r = { text: `好，${slotClock(finalAt)} 改成「${what}」。`, slot: { at: finalAt, kind: mealPeriod } };
+    } else {
+      r = this.setSlot(time, what, '', { allowNow: true });
+      if (r.isError) return r;
+      this.bindMealToSlot(r.slot!, mealId, here.id);
+    }
 
     /*
      * 这顿得**当场记给「模拟鱼生」**（2026-12-11 Mr.Q：「journey 吃了饭，life 却没有吃饭，
      * 饱食度也没回复」）。
      *
-     * 这条工具的名字就是「现在就吃」，可原来它只改了日程那行字：life 那边饱腹一点没动，
-     * 她嘴上说吃过了、面板上却还饿着。
-     *
-     * 一个例外：落点还是**今天没到点的三餐格**时先不喂 —— 等节拍走到由
-     * `advanceBeats` 那一支反哺（同样的 +30/22），两边只算一次。
+     * 落点还是今天没到点的格时先不喂 —— 等节拍走到由 `advanceBeats` / `flushDueScheduledMeals`
+     * 反哺（同样的 +30/22），两边只算一次。
      */
-    let bookedNote = '';
+    let bookedNote = old ? `\n（同一顿改点：原预约已撤回，只留 ${slotClock(r.slot!.at)} 这一格。）` : '';
     if (r.slot) {
-      const m2 = localMoment(this.worldNow(), here.tz);
-      const mealId = newMealId(m2.dateKey, here.id);
-      const stillAhead = r.slot.at > m2.decimal + 1 / 120;
+      const stillAhead = r.slot.at > hourNow + 1 / 120;
       const sch = this.readLifeSchedule?.() ?? null;
       const foodNow = sch?.vitals?.food;
       const alreadyFull = typeof foodNow === 'number' && foodNow >= 88;
       const slotKind = r.slot.kind === 'breakfast' || r.slot.kind === 'lunch' || r.slot.kind === 'dinner'
         ? r.slot.kind
         : 'beat';
-      const moodText = top ? `在「${top.name}」吃到合口味的一顿` : undefined;
-      this.bindMealToSlot(r.slot, mealId, here.id);
       if (stillAhead) {
-        /*
-         * 未来格（无论三餐格还是自由格、有无店名）只预约不结算：
-         * 发 0 张条子，记进账本，到点由 `flushDueScheduledMeals` / `advanceBeats` 发一次。
-         */
-        const ledger = this.st.lifeEffectLedger;
+        /* 未来格只预约不结算：发 0 张条子，记进账本，到点由结算层发一次。 */
         if (ledger) {
           ledger.scheduledMeals = [
             ...ledger.scheduledMeals.filter((x) => x.mealId !== mealId),
             {
               mealId,
-              dateKey: m2.dateKey,
+              dateKey,
               cityId: here.id,
               at: r.slot.at,
               slotKind,
@@ -4334,11 +4471,13 @@ export const planMethods: Record<string, any> = {
               foodGain: alreadyFull ? 0 : 30,
               socialGain: 2,
               ...(moodText ? { moodText } : {}),
+              dish: want,
+              ...(mealPeriod ? { mealPeriod } : {}),
             },
           ];
         }
         this.persist();
-        bookedNote = `\n已排在 ${slotClock(r.slot.at)}，到点再结算饱腹。`;
+        bookedNote += `\n已排在 ${slotClock(r.slot.at)}，到点再结算饱腹。`;
       } else {
         /* 当下就吃：立刻发一张，键是 meal:${mealId}，节拍走过也不会再发第二张。 */
         const beat = this.plan?.beats?.find((b: Beat) => b.mealId === mealId);
@@ -4348,6 +4487,8 @@ export const planMethods: Record<string, any> = {
         }) && beat) {
           this.markBeatSent(beat);
         }
+        /* 正餐当场吃也占住主餐次键，防同一顿再被原生格反哺一次（加餐不占）。 */
+        if (mealPeriod) claimLifeEffect(this, `${dateKey}|${here.id}|period:${mealPeriod}`);
       }
     }
 

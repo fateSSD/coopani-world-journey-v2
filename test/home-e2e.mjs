@@ -759,19 +759,53 @@ test('叫她回来：当场飞回，钱不够也照飞（2026-11-15 改）', asy
   assert.match(r.text, /回兰州/, `回执不对：${r.text}`);
 });
 
-test('叫她回来：已经在家、已经在路上，都不许重复触发', async () => {
+test('叫她回来：直返路上不重复发车，返程中转停留态放行进 instant / travel', async () => {
   const home = makeWorld(seed({ phase: 'home', hereId: 'lanzhou', homeId: 'lanzhou' }), {});
   await home.start(fakeHost());
   const t1 = home.tools().find((t) => t.name === 'journey_return_home');
   assert.match((await t1.handler({})).text, /已经在家/);
 
-  const back = makeWorld(seed({
-    phase: 'staying', hereId: 'chengdu', homeId: 'lanzhou',
-    stayStartedAt: '2026-11-01T07:00:00Z', returning: true,
+  // 已经在直返家的那一段路上：travel 不许再发一趟车，但 instant 仍然能一步到家。
+  const direct = makeWorld(seed({
+    phase: 'traveling', hereId: 'chengdu', homeId: 'lanzhou', returning: true,
+    leg: {
+      id: 'leg-home', fromId: 'chengdu', toId: 'lanzhou', modeId: 'train',
+      km: 900, durationWorldHours: 8,
+      departedAt: '2026-10-31T00:00:00Z', arriveAt: '2026-10-31T08:00:00Z',
+      speed: 1, viaIds: [], createdAt: '2026-10-31T00:00:00Z',
+    },
   }), {});
-  await back.start(fakeHost());
-  const t2 = back.tools().find((t) => t.name === 'journey_return_home');
-  assert.match((await t2.handler({})).text, /已经在往回走/, '已经在返程了还让她再动一次');
+  await direct.start(fakeHost());
+  const t2 = direct.tools().find((t) => t.name === 'journey_return_home');
+  assert.match((await t2.handler({ mode: 'travel' })).text, /已经在往回走/, '直返路上还让再发一趟车');
+
+  // 返程中转城停留（leg === null，尚未上车）：三种 mode 都不能再报「已经在往回走了」。
+  const transit = makeWorld(seed({
+    phase: 'staying', hereId: 'chengdu', homeId: 'lanzhou',
+    stayStartedAt: '2026-10-31T02:00:00Z', returning: true,
+  }), {});
+  await transit.start(fakeHost());
+  const t3 = transit.tools().find((t) => t.name === 'journey_return_home');
+  const ask = await t3.handler({});
+  assert.match(ask.text, /返程中转城成都/, `中转 ask 回执不对：${ask.text}`);
+  assert.doesNotMatch(ask.text, /已经在往回走/);
+
+  const travel = await t3.handler({ mode: 'travel' });
+  assert.match(travel.text, /往回走/, `中转 travel 回执不对：${travel.text}`);
+  assert.equal(transit.st.phase, 'traveling', '中转城没发车直返');
+  assert.equal(transit.st.leg?.toId, 'lanzhou', '发车没直达家，又去绕中转城了');
+
+  // instant 另造一个中转态：一步到家。
+  const instant = makeWorld(seed({
+    phase: 'staying', hereId: 'chengdu', homeId: 'lanzhou',
+    stayStartedAt: '2026-10-31T02:00:00Z', returning: true,
+  }), {});
+  await instant.start(fakeHost());
+  const t4 = instant.tools().find((t) => t.name === 'journey_return_home');
+  const r = await t4.handler({ mode: 'instant' });
+  assert.equal(instant.st.phase, 'home', '中转城 instant 没一步到家');
+  assert.equal(instant.st.returning, false, '到家还挂着回程状态');
+  assert.match(r.text, /回兰州/);
 });
 
 test('叫她回来：正在打工就先收工，工钱不扣', async () => {

@@ -349,6 +349,9 @@ export interface LifeEffectLedger {
     foodGain: number;
     socialGain: number;
     moodText?: string;
+    /** 单 2.21 Bug-3：菜名与正餐归属，改餐次时据此认出「同一顿」原地改点（旧存档缺字段即向后兼容）。 */
+    dish?: string;
+    mealPeriod?: 'breakfast' | 'lunch' | 'dinner';
   }>;
 }
 
@@ -777,6 +780,13 @@ export interface TripState {
    */
   lastBeatKey: string | null;
   /**
+   * 当日已推过的 `journey.beat` 键（单 2.21 Bug-2），格式 `${dateKey}|${kind}|${at}`。
+   *
+   * `lastBeatKey` 只记最后一条，重排/重启把尾项回落到旧时刻时挡不住重发；
+   * 这里记一批（上限 64 条），跨日 / 换城 / 回家 / 校准时随 `lastBeatKey` 同口径清空。
+   */
+  sentBeatKeys: string[];
+  /**
    * **上一次巡检的真实时刻**（2026-11-11）。
    *
    * 只有一个用途：开机时算「他多久没在了」，好在第一条事件里带一段汇总 ——
@@ -1063,6 +1073,7 @@ export function initialState(homeId: string): TripState {
     homeReason: null,
     returnReason: null,
     lastBeatKey: null,
+    sentBeatKeys: [],
     lastTickAt: null,
     lastSeenAt: null,
     planPatches: [],
@@ -1777,6 +1788,9 @@ export class StateStore {
       homeReason: isHomeReason(r.homeReason) ? r.homeReason : null,
       returnReason: isHomeReason(r.returnReason) ? r.returnReason : null,
       lastBeatKey: typeof r.lastBeatKey === 'string' ? r.lastBeatKey : null,
+      sentBeatKeys: Array.isArray(r.sentBeatKeys)
+        ? (r.sentBeatKeys as unknown[]).filter((x): x is string => typeof x === 'string' && x.length <= 120).slice(-64)
+        : [],
       /*
        * 老状态里没有这个字段 → null = 第一次运行，不算「他离开了很久」。
        * **这一行必须加**：load 是逐字段构造的，只改类型和默认值不顶用 ——
@@ -1909,6 +1923,9 @@ export class StateStore {
                 foodGain: Number.isFinite(Number(m.foodGain)) ? Number(m.foodGain) : 0,
                 socialGain: Number.isFinite(Number(m.socialGain)) ? Number(m.socialGain) : 0,
                 ...(typeof m.moodText === 'string' ? { moodText: m.moodText.slice(0, 140) } : {}),
+                ...(typeof m.dish === 'string' ? { dish: m.dish.slice(0, 20) } : {}),
+                ...(m.mealPeriod === 'breakfast' || m.mealPeriod === 'lunch' || m.mealPeriod === 'dinner'
+                  ? { mealPeriod: m.mealPeriod } : {}),
               }];
             }).slice(-60)
           : [];

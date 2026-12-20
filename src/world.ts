@@ -949,7 +949,7 @@ export class JourneyWorld implements World {
       coreSpotDayKey: shiftedCoreSpotKey ?? null,
       stayDateKey: st.stayDateKey === null ? null : (todayKey ?? st.stayDateKey),
       decidedOn: st.decidedOn === null ? null : (todayKey ?? st.decidedOn),
-      lastBeatKey: null,   // 日期变了，去重键要跟着作废
+      lastBeatKey: null, sentBeatKeys: [],   // 日期变了，去重键要跟着作废
     };
     this.persist();
     const hours = Math.round(Math.abs(driftMs) / 3_600_000);
@@ -1152,7 +1152,18 @@ export class JourneyWorld implements World {
           this.archiveDayDigest(null, bootCity, bootNow, this.st.lastDayDigest);
           this.persist();
         }
-        await this.rebuildPlan(bootNow);
+        /*
+         * 到达日当天重启（单 2.21 Bug-2）：必须沿用 `arrive()` 那次的 `shape='arrival'` 与到达小数时，
+         * 否则冷启动默认 `('full', 0)` 会凭空多出上午/换景点节拍，把同一条 beat 再推一遍。
+         */
+        const arrivalMoment = bootCity && this.st.stayStartedAt
+          ? localMoment(new Date(this.st.stayStartedAt), bootCity.tz)
+          : null;
+        if (arrivalMoment && arrivalMoment.dateKey === bootKey) {
+          await this.rebuildPlan(bootNow, 'arrival', arrivalMoment.decimal);
+        } else {
+          await this.rebuildPlan(bootNow);
+        }
       }
     } finally {
       await this.reportHere();
@@ -2213,7 +2224,7 @@ export class JourneyWorld implements World {
         ? (this.st.tripId ?? newTripId(now.getTime()))
         : newTripId(now.getTime()),
       tripVisited,
-      lastBeatKey: null,
+      lastBeatKey: null, sentBeatKeys: [],
       roadMarks: [],
       stayDateKey: null,
       stayStartedAt: null,
@@ -2572,7 +2583,7 @@ export class JourneyWorld implements World {
         : newTripId(startMs),
       tripVisited,
       ...(wasHome ? { restingUntil: null, homeAt: null, homeReason: null, returning: false, returnReason: null } : {}),
-      lastBeatKey: null,
+      lastBeatKey: null, sentBeatKeys: [],
       roadMarks: [],
       stayDateKey: null,
       stayStartedAt: null,
@@ -3011,7 +3022,7 @@ export class JourneyWorld implements World {
       ...(leg.modeId !== 'car' && this.st.car?.camper ? { car: null } : {}),
       stayStartedAt: arrivedAt.toISOString(),
       stayDateKey: arriveMoment.dateKey,
-      lastBeatKey: null,
+      lastBeatKey: null, sentBeatKeys: [],
       spotDaysConsumed: 0,
       coreSpotDayKey: null,
       announceDepartOn: null,
@@ -3077,6 +3088,8 @@ export class JourneyWorld implements World {
     } else {
       await this.rebuildPlan(arrivedAt, 'arrival', arriveMoment.decimal, to);
     }
+    /* 返程中转城（单 2.21 Bug-1）：到站文案要说「暂歇待继续回」，不是「今晚住…按当地时间过日子」。 */
+    const isReturnTransit = Boolean(this.st.returning && to.id !== this.activeReturnHome().id);
     /*
      * 票钱**在出发时已经付了**（`buyTicket`，2026-11-16）。
      *
@@ -3169,7 +3182,9 @@ export class JourneyWorld implements World {
       + (this.cfg.withUser
           ? `\n这一趟是他跟你一块走的（聊天和日记里自然说「我们」）。\n${withUserTogetherNote(true)}`
           : withUserTogetherNote(false))
-      + `\n今晚住：${this.plan ? lodgingLabel(this.plan.lodging) : '还没定'}。`
+      + (isReturnTransit
+        ? `\n返程途中经停${to.name}，暂歇待继续回${this.cityName(this.activeReturnHome().id)}。`
+        : `\n今晚住：${this.plan ? lodgingLabel(this.plan.lodging) : '还没定'}。`)
       /*
        * 一起住店：同一家店，但不是同一间房。
        *
@@ -3179,7 +3194,9 @@ export class JourneyWorld implements World {
       + (atDest ? stayWith(this.whoOfPledge(atDest), seedOf(`${leg.id}|stay`), this.warmthOf(atDest)) : '')
       + weatherLine(this.plan?.weather ?? null)
       + (social ? `\n${social}` : '')
-      + `\n（倍速 ${speed}x，接下来按当地时间过日子。）`,
+      + (isReturnTransit
+        ? `\n（倍速 ${speed}x，返程中转暂歇，随时可以 journey_return_home 传 mode="travel" 发车直返或 mode="instant" 到家。）`
+        : `\n（倍速 ${speed}x，接下来按当地时间过日子。）`),
       'flush',
     );
 
@@ -3302,7 +3319,7 @@ export class JourneyWorld implements World {
       this.st = {
         ...this.st,
         stayDateKey: moment.dateKey,
-        lastBeatKey: null,
+        lastBeatKey: null, sentBeatKeys: [],
         eveningStayCheckedKey: null,
         decidedOn: lockToday ? moment.dateKey : null,
       };
@@ -3396,7 +3413,13 @@ export class JourneyWorld implements World {
       // 按周算：一周七天，和设置项的单位对上（2026-11-04 由「月」改成「周」）。
       const overWeeks = this.cfg.maxTripWeeks > 0 && startedDaysAgo / 7 >= this.cfg.maxTripWeeks;
       const stayDays = this.cfg.waitMode ? this.effectiveStayDays(now) : this.stayDaysSoFar(now);
-      const nightsHere = this.stayDaysSoFar(now);
+      /*
+       * 回程中转过夜判据按**当地日历自然日**算，不按满 24 小时算（单 2.21 Bug-1）。
+       * 白天落地中转城，次日 08:00 只过了十几个小时，`stayDaysSoFar` 仍是 0 ——
+       * 原来那一档会再占掉一天的 `decidedOn` 却不发车，一路拖到第三天才走。
+       * `stayDayIndex` 是现成的「第几个当地自然日」，睡过一夜次日即 >= 1。
+       */
+      const returnNightsHere = this.stayDayIndex(now);
 
       /*
        * 打工期间：今天不走。到点了才收工。
@@ -3425,7 +3448,7 @@ export class JourneyWorld implements World {
          * 走到家这一刻手上已经没有这个信息，不留这一笔就一律算成「待够了」。
          */
         await this.flushPendingStayReview(now, here, moment.decimal, moment.dateKey, lifeSch);
-        if (nightsHere >= 1) await this.goHome(now, here, this.st.returnReason ?? 'done');
+        if (returnNightsHere >= 1) await this.goHome(now, here, this.st.returnReason ?? 'done');
         return;
       }
 
@@ -3802,26 +3825,51 @@ export class JourneyWorld implements World {
     if (this.st.phase === 'home') return { ok: false, text: '她已经在家了' };
     // 叫回也回「本趟出发时的家」：旅行中搬了家，不能把她叫去新家。
     const home = this.activeReturnHome();
-    if (this.st.returning || (this.st.phase === 'traveling' && this.st.leg?.toId === home.id)) {
-      return { ok: false, text: '她已经在往回走了' };
-    }
     const km = Math.round(distanceKm(here, home));
     const cfgMode = this.cfg.returnHomeMode ?? 'ask';
     const effectiveMode: 'ask' | 'travel' | 'instant' = opts.mode
       ?? (opts.respectAsk ? cfgMode : (cfgMode === 'travel' ? 'travel' : 'instant'));
-
-    if (effectiveMode === 'ask') {
-      return {
-        ok: false,
-        text: `她现在在${here.name}，离${home.name}约 ${km} 公里。当前回家方式为「先问用户」，还没有动身，也没有结算或扣票。`
-          + `\n请先询问用户希望怎么回家，等他选定后再带 \`mode\` 调用 \`journey_return_home\`：`
-          + `\n- \`mode="travel"\`：真实在途走回程（坐高铁/飞机或沿途往回赶，按真实路程耗时，不会 0 秒瞬移）；`
-          + `\n- \`mode="instant"\`：立刻飞回（一步到家并结算本趟行程）。`
-          + `\n（若是我自己想回家传 \`reason="done"\`，若是他开口叫我回去传 \`reason="called"\`。）`,
-      };
-    }
-
     const reason: 'done' | 'called' = opts.reason ?? (opts.respectAsk ? 'done' : 'called');
+
+    /*
+     * 重发判定放在 `effectiveMode` 解析之后（单 2.21 Bug-1）。
+     *
+     * 原来一刀切 `if (this.st.returning || ...) return '她已经在往回走了'`，
+     * 连 `returning && staying && leg === null`（人滞留在返程中转城、还没上车）也救不了 ——
+     * 那句话与实际滞留自相矛盾。现在只拦「已经在直返家的那一段路上」：
+     * 任何 mode 都不再发一趟车、不再买一张票；中转停留态在下面放行 instant / travel。
+     */
+    if (this.st.phase === 'traveling' && this.st.leg?.toId === home.id) {
+      return { ok: false, text: '她已经在往回走了（正往家的路上，不用再叫第二次）。' };
+    }
+    if (effectiveMode !== 'instant') {
+      if (this.st.returning && this.st.phase === 'staying') {
+        /* 中转停留态：还没上车，travel 就是「现在发车直返」，不能报「已经在往回走」。 */
+        if (effectiveMode === 'ask') {
+          return {
+            ok: false,
+            text: `当前停留在返程中转城${here.name}（尚未上车）。`
+              + '可传 `mode="travel"` 立刻发车直返家，或 `mode="instant"` 立刻到家。',
+          };
+        }
+      } else if (effectiveMode === 'ask') {
+        return {
+          ok: false,
+          text: `她现在在${here.name}，离${home.name}约 ${km} 公里。当前回家方式为「先问用户」，还没有动身，也没有结算或扣票。`
+            + `\n请先询问用户希望怎么回家，等他选定后再带 \`mode\` 调用 \`journey_return_home\`：`
+            + `\n- \`mode="travel"\`：真实在途走回程（坐高铁/飞机或沿途往回赶，按真实路程耗时，不会 0 秒瞬移）；`
+            + `\n- \`mode="instant"\`：立刻飞回（一步到家并结算本趟行程）。`
+            + `\n（若是我自己想回家传 \`reason="done"\`，若是他开口叫我回去传 \`reason="called"\`。）`,
+        };
+      }
+      /* 返程在途、但还没到中转城：travel 只记下「落地后直返」，不重复买票。 */
+      if (this.st.returning && this.st.phase === 'traveling' && this.st.leg && this.st.leg.toId !== home.id) {
+        return {
+          ok: true,
+          text: `好，记下了：现在正赶往${this.cityName(this.st.leg.toId)}，落地后直返家（若想立刻到家可传 \`mode="instant"\`）。`,
+        };
+      }
+    }
 
     if (this.st.work) this.st = { ...this.st, work: null };
     /*
@@ -3852,7 +3900,7 @@ export class JourneyWorld implements World {
     }
 
     this.st = { ...this.st, returnReason: reason };
-    await this.goHome(now, here, reason, { travelMode: effectiveMode });
+    await this.goHome(now, here, reason, { travelMode: effectiveMode, ...(effectiveMode === 'travel' ? { direct: true } : {}) });
     /*
      * 两种结果，回执要分开说。
      */
@@ -3875,7 +3923,7 @@ export class JourneyWorld implements World {
     now: Date,
     from: City,
     reason: HomeReason,
-    opts: { travelMode?: 'travel' | 'instant' } = {},
+    opts: { travelMode?: 'travel' | 'instant'; direct?: boolean } = {},
   ): Promise<void> {
     // 回程目的地冻结在本趟出发时的家（tripHomeId），不是每次重算当前家乡。
     const home = this.activeReturnHome();
@@ -3930,16 +3978,29 @@ export class JourneyWorld implements World {
     this.persist();
     this.log?.info(`决定回家了，还差 ${Math.round(km)} 公里，一路往回走。`);
 
-    if (reason === 'called') {
+    /*
+     * 直达优先（单 2.21 Bug-1）：`called`、显式 `journey_return_home(mode="travel")`
+     * 或返程中转城二次发车，能直达就直接把目的地钉成家，别再按距离档随机拆站 ——
+     * 原来深圳→北京会被 `pickDestination` 掷到渤海对岸的大连，绕一大圈。
+     * 只有「确实无直达路」或「直达票买不起」才回退到沿途一站站往回赶。
+     */
+    if (reason === 'called' || opts.direct) {
       const fast = this.fastHomeLeg(from, home, km);
-      if (fast) {
-        await this.moveOn(now, from, {
-          toward: home,
-          to: home,
-          mode: fast.mode,
-          modeWord: fast.label,
-        });
-        return;
+      if (fast && canTravel(from, home)) {
+        const afford = this.affordMode(km, 0.5, from.country !== home.country, { from, to: home });
+        /*
+         * 被叫回沿用原口径 —— 有人在等，票钱不够也照走（到家那一趟才放宽上限）。
+         * 只有显式 `mode="travel"` 才要求直达票买得起，买不起才回退一站站往回赶。
+         */
+        if (reason === 'called' || !afford || afford(fast.mode)) {
+          await this.moveOn(now, from, {
+            toward: home,
+            to: home,
+            mode: fast.mode,
+            modeWord: fast.label,
+          });
+          return;
+        }
       }
     }
 
@@ -4011,6 +4072,13 @@ export class JourneyWorld implements World {
       (this as any).finalizeLodgingOnLeave(now, from);
     }
     /*
+     * 单 37 睡眠仲裁：在途睡眠切片以「到家」收口时，**先记一段有效睡眠**再置 active:false，
+     * 口径与 `updateTravelSleepSlice` 完全一致（该函数按 sessionId+时刻幂等，重复调用不重复记）。
+     */
+    if (this.st.travelSleepSlice?.active && typeof (this as any).recordValidSleepSegment === 'function') {
+      (this as any).recordValidSleepSegment(this.st.travelSleepSlice, this.realNow().getTime(), 'home');
+    }
+    /*
      * 本趟到访城市快照要在清空 tripVisited **之前**截下来 ——
      * 回家后 `journey-public.json` 仍要能告诉模拟鱼生「上一趟去过哪些城」，
      * 归途赠礼合照按 `lastTripId / lastTripCities` 找回本趟带回的纪念品。
@@ -4074,7 +4142,7 @@ export class JourneyWorld implements World {
       // 到家的时刻。休息期是从这一格**算**出来的（`restEndsAt`），
       // 所以改配置能立刻生效，不用重写上面那条戳。
       homeAt: now.toISOString(),
-      lastBeatKey: null,
+      lastBeatKey: null, sentBeatKeys: [],
       roadMarks: [],
       stayDateKey: null,
       stayStartedAt: null,
@@ -4551,7 +4619,7 @@ export class JourneyWorld implements World {
       phase: 'traveling',
       leg,
       car: nextCar,
-      tripVisited: this.st.tripVisited.includes(to.id) ? this.st.tripVisited : [...this.st.tripVisited, to.id],      lastBeatKey: null,
+      tripVisited: this.st.tripVisited.includes(to.id) ? this.st.tripVisited : [...this.st.tripVisited, to.id],      lastBeatKey: null, sentBeatKeys: [],
       roadMarks: [],
       stayDateKey: null,
       stayStartedAt: null,

@@ -2059,6 +2059,8 @@ export const purseMethods: Record<string, any> = {
 
     const moment = localMoment(now, here.tz);
     const plan = this.plan;
+    /* 返程中转城（单 2.21 Bug-1）：暂歇待继续回，不按观光城市那套向她开放景点候选池。 */
+    const isReturnTransit = Boolean(this.st.returning && this.st.phase === 'staying' && here.id !== this.activeReturnHome().id);
     /* 单 28：life 读条中（独占场所活动未结束）时，避免现状里同时出现「正在忙」与「该睡了/回酒店后写」。 */
     const lifeSchNow = this.readLifeSchedule?.() ?? null;
     const realNowMs = (this.realNow ? this.realNow() : new Date()).getTime();
@@ -2154,6 +2156,10 @@ export const purseMethods: Record<string, any> = {
     /* 和面板同一个判断，见 `onWayNow`。已经在一个活动里就不算「在路上」。 */
     const onWay = nowAt ? null : this.onWayNow();
     return [
+      isReturnTransit
+        ? `返程中转：在${here.name}暂歇（${this.st.leg === null ? '还没上车' : '在途'}），等下一程继续回${this.cityName(this.activeReturnHome().id)}。`
+          + '想立刻发车直返用 journey_return_home 传 mode="travel"，想一步到家传 mode="instant"。'
+        : '',
       `在 ${here.name}，当地 ${moment.dateKey} ${fmtHour(moment.decimal)}（${partWord(moment.part)}）。`,
       // 体感以「家」为参照：她是从兰州出来的鱼，到湿热的南方和回西北，
       // 身体的第一反应不是一回事。这句话让她随时说得出「受不受得了」。
@@ -2169,7 +2175,11 @@ export const purseMethods: Record<string, any> = {
        *
        * `lodgingLabel` 就是面板用的那个函数，两边从此同一句话。
        */
-      plan ? `今晚住：${lodgingLabel(plan.lodging)}，${plan.lodging.price} 块左右。${plan.lodging.feel}${lifeBusy ? '等手头的事忙完再回去。' : ''}` : '',
+      plan
+        ? isReturnTransit
+          ? `中转落脚：${lodgingLabel(plan.lodging)}，${plan.lodging.price} 块左右。${plan.lodging.feel}${lifeBusy ? '等手头的事忙完再走。' : ''}`
+          : `今晚住：${lodgingLabel(plan.lodging)}，${plan.lodging.price} 块左右。${plan.lodging.feel}${lifeBusy ? '等手头的事忙完再回去。' : ''}`
+        : '',
       /*
        * **今天日记写了没**（2026-11-07）。
        *
@@ -2201,6 +2211,7 @@ export const purseMethods: Record<string, any> = {
       ),
       /* 单 33：free 模式向鱼展示本城当日开放候选池（最多 8 项 + 简短特色提示）。 */
       (() => {
+        if (isReturnTransit) return '';
         if (this.cfg.spotSchedulingMode === 'auto') return '';
         const pool: readonly { spot: string; hint?: string; tag?: string }[] =
           typeof this.openSpotPoolToday === 'function' ? this.openSpotPoolToday(now, here) : [];
@@ -2484,15 +2495,18 @@ export const purseMethods: Record<string, any> = {
      */
     const beforeTrip = Boolean(tripStart) && y < tripStart;
     const gap = !beforeTrip && !this.diary.read(y) ? `；${y.slice(5)} 那天也空着` : '';
+    /* 返程中转只是暂歇，不能硬写「晚上回酒店再写」—— 她下一程还要赶路（单 2.21 Bug-1）。 */
+    const isReturnTransit = Boolean(this.st.returning && this.st.phase === 'staying' && here.id !== this.activeReturnHome().id);
+    const writeWhen = isReturnTransit ? '返程中转歇脚时' : '回酒店后';
 
     if (lifeBusy) {
       return moment.decimal >= 20
-        ? `日记：今天还没写${gap} —— 手头的事还没忙完，歇下来再写一条。`
-        : `日记：今天还没写${gap}（晚上歇下来再写）。`;
+        ? `日记：今天还没写${gap} —— ${isReturnTransit ? '返程中转歇脚时' : '手头的事还没忙完，歇下来'}再写一条。`
+        : `日记：今天还没写${gap}（${isReturnTransit ? '返程中转歇脚时' : '晚上歇下来'}再写）。`;
     }
     return moment.decimal >= 20
-      ? `日记：今天还没写${gap} —— 回酒店后写一条。`
-      : `日记：今天还没写${gap}（晚上回酒店再写）。`;
+      ? `日记：今天还没写${gap} —— ${writeWhen}写一条。`
+      : `日记：今天还没写${gap}（${isReturnTransit ? '返程中转歇脚时' : '晚上回酒店再写'}）。`;
   },
 
 

@@ -700,8 +700,12 @@ export function withUserTogetherNote(withUser: boolean): string {
 
 export function beatText(
   city: City, plan: DayPlan, kind: string, at: number, what: string, pilgrim?: Pilgrim,
+  /** 单 2.21 Bug-2：补发时报**实际当地时刻**，避免 16:09 还说「十四点半」；滞后 ≥15 分钟括注原定时刻。 */
+  actualLocalHour?: number,
 ): string {
-  const head = `${city.name}，当地 ${fmtHour(at)}。`;
+  const head = typeof actualLocalHour === 'number' && Number.isFinite(actualLocalHour)
+    ? `${city.name}，当地 ${fmtHour(actualLocalHour)}。${actualLocalHour - at >= 0.25 ? `（原定 ${fmtHour(at)}）` : ''}`
+    : `${city.name}，当地 ${fmtHour(at)}。`;
   /*
    * 正文里自带的钟点跟这一格对不上，先剥掉（2026-11-17）。
    *

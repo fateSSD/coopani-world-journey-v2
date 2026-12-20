@@ -2276,8 +2276,13 @@ function shapeWord(city: City): string {
 
 /** 3.5 → 「三点半」。用在事实描述里，避免出现「03:30」这种机器读数。 */
 export function fmtHour(h: number): string {
-  const whole = Math.floor(h);
-  const m = Math.round((h - whole) * 60);
+  let whole = Math.floor(h);
+  let m = Math.round((h - whole) * 60);
+  /* 16.995 这类浮点会四舍五入成「60 分」—— 进位到下一小时再显示，杜绝「十六点六十分」。 */
+  if (m >= 60) {
+    whole = (whole + 1) % 24;
+    m = 0;
+  }
   const hourText = `${cnNum(whole)}点`;
   if (m === 0) return hourText;
   if (m === 30) return `${hourText}半`;

@@ -348,7 +348,12 @@ export function pickDestination(args: {
      * 乘 0.55 之后，回访要先过方向与气候两道关才可能被挑到。仍然只是降权：
      * 半年在外面，回访本身正常，她要能回去 —— 只是得有个由头。
      */
-    else if (visited.has(x.c.id)) w *= 0.55;
+    /*
+     * 回程直达的目标城**不吃「无理由回访」降权**（单 2.21 Bug-1）。
+     * 它通常早就去过，原来 ×0.55 反而让没去过的绕路中转城（×3）挤掉直达路 ——
+     * 深圳→北京被随机拆到大连就是这么来的。直达优先，不必硬塞一晚中转。
+     */
+    else if (visited.has(x.c.id) && !(args.toward && x.c.id === args.toward.id)) w *= 0.55;
     const overlap = x.c.tags.filter((t) => from.tags.includes(t)).length;
     w *= 1 + Math.max(0, 2 - overlap) * 0.3;
     // 国外要过境，概率压低但保留 —— 半年里总该出去一趟。
