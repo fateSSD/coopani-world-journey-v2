@@ -21,6 +21,20 @@ import {
 } from './sleep-arbitration.ts';
 import type { StayLodging, StayNightRecord, PendingLodgingChange, ReturnBundle, ReturnBundleItem } from './state.ts';
 
+/** 单 37 复验返修：离店退差被 Life 永久拒退的错误码（命中立即终止重发，杜绝无限发票）。 */
+const LEAVE_REFUND_PERMANENT_CODES: readonly string[] = [
+  'PENDING_PAYMENT_NOT_FOUND',
+  'NO_REFUNDABLE_AMOUNT',
+  'DUPLICATE_REFUND_KEY',
+  'MISSING_REF_PAYMENT',
+  'NIGHT_SHARE_NOT_FOUND',
+  'REFUND_EXCEEDS_AVAILABLE',
+  'INVALID_PAYMENT_REF',
+  'PAYMENT_REF_CONFLICT',
+  'MISSING_REF_PAYMENT_ID',
+];
+const LEAVE_REFUND_MAX_ATTEMPTS = 3;
+
 function clone<T>(v: T): T {
   return JSON.parse(JSON.stringify(v)) as T;
 }
@@ -606,17 +620,32 @@ export const dlc2Methods: Record<string, any> = {
     // 若仍有未消费预付夜净付 > 0，立即基于最新 confirmedPendingIds 补发离店退差票。
     const isLeft = Boolean(nextLodging.leftAtMs) || nextLodging.needsLeaveRefund === true
       || this.st.phase !== 'staying';
+    let preparedLodging: StayLodging = nextLodging;
+    if (rc.status !== 'applied' && this._isLeaveRefundPending(pending)) {
+      // 单 37 复验返修：离店退差被拒计数；永久错或达上限即终止重发，避免无限发票/回执膨胀。
+      const attempts = Number(nextLodging.leaveRefundAttempts ?? ledger.leaveRefundAttempts ?? 0) + 1;
+      const reasonText = this._leaveRefundRejectReason(rc);
+      const terminate = attempts >= LEAVE_REFUND_MAX_ATTEMPTS || this._isPermanentLeaveRefundError(reasonText);
+      preparedLodging = {
+        ...nextLodging,
+        leaveRefundAttempts: attempts,
+        ...(terminate ? { needsLeaveRefund: false } : {}),
+      };
+      if (terminate) {
+        this.log?.warn?.(`离店退差票被拒（${reasonText || 'UNKNOWN'}），已终止重试（第 ${attempts} 次）：${rc.pendingId}`);
+      }
+    }
     let leaveTicket: PendingTicket | null = null;
     let leaveRefundTotal = 0;
-    let preLeaveLodging = nextLodging;
+    let preLeaveLodging = preparedLodging;
     let preLeaveSpent = nextSpent;
     if (isLeft) {
       const markedLeft: StayLodging = {
-        ...nextLodging,
-        leftAtMs: Number.isFinite(Number(nextLodging.leftAtMs)) && Number(nextLodging.leftAtMs) > 0
-          ? Number(nextLodging.leftAtMs)
+        ...preparedLodging,
+        leftAtMs: Number.isFinite(Number(preparedLodging.leftAtMs)) && Number(preparedLodging.leftAtMs) > 0
+          ? Number(preparedLodging.leftAtMs)
           : this.realNow().getTime(),
-        needsLeaveRefund: true,
+        ...(preparedLodging.needsLeaveRefund === false ? { needsLeaveRefund: false } : { needsLeaveRefund: true }),
       };
       const settled = this.settleLeftLedger(markedLeft);
       preLeaveLodging = markedLeft;
@@ -751,9 +780,28 @@ export const dlc2Methods: Record<string, any> = {
         value: restoredValue,
       };
     }
+    // 单 37 复验返修：离店退差被拒计数；永久错或达上限即终止重发并清理保留项（绝不再发新票）。
+    let prepared: StayLodging = updated;
+    if (rc.status !== 'applied' && this._isLeaveRefundPending(pending)) {
+      const attempts = Number(updated.leaveRefundAttempts ?? ledger.leaveRefundAttempts ?? 0) + 1;
+      const reasonText = this._leaveRefundRejectReason(rc);
+      const terminate = attempts >= LEAVE_REFUND_MAX_ATTEMPTS || this._isPermanentLeaveRefundError(reasonText);
+      prepared = {
+        ...updated,
+        leaveRefundAttempts: attempts,
+        ...(terminate ? { needsLeaveRefund: false } : {}),
+      };
+      if (terminate) {
+        this.log?.warn?.(`保留账本离店退差票被拒（${reasonText || 'UNKNOWN'}），已终止重试（第 ${attempts} 次）：${rc.pendingId}`);
+      }
+    }
     // 单 37 复验返修：保留账本已离店；上一笔在途落地后立即补发未住夜退差，
     // 仅当未消费预付夜净付全归 0 且无在途票据时才清理 preserved[stayKey]。
-    const marked: StayLodging = { ...updated, leftAtMs, needsLeaveRefund: true };
+    const marked: StayLodging = {
+      ...prepared,
+      leftAtMs,
+      ...(prepared.needsLeaveRefund === false ? { needsLeaveRefund: false } : { needsLeaveRefund: true }),
+    };
     const settled = this.settleLeftLedger(marked);
     const nextLedger = settled.ledger;
     const leaveTicket = settled.ticket ?? null;
@@ -857,7 +905,26 @@ export const dlc2Methods: Record<string, any> = {
       .sort(([a], [b]) => a.localeCompare(b));
   },
 
-  /** 纯计算：为已离店账本构造未住夜退差 pending + ticket（不写盘/不改 this.st）。 */
+  /** 单 37 复验返修：待拒票是否为离店退差票（lp-leave-* 或 :leave-refund）。 */
+  _isLeaveRefundPending(pending: PendingLodgingChange | null | undefined): boolean {
+    if (!pending) return false;
+    return pending.kind === 'travel_refund'
+      && (String(pending.pendingId ?? '').startsWith('lp-leave-')
+        || String(pending.refundKey ?? '').endsWith(':leave-refund'));
+  },
+
+  _leaveRefundRejectReason(rc: any): string {
+    return [rc?.reason, rc?.failedReason, rc?.error, rc?.code, rc?.message]
+      .filter((x) => typeof x === 'string' && x)
+      .join(' ')
+      .toUpperCase();
+  },
+
+  _isPermanentLeaveRefundError(reasonText: string): boolean {
+    return LEAVE_REFUND_PERMANENT_CODES.some((code) => reasonText.includes(code));
+  },
+
+  /** 纯计算：为已离店账本构造未住夜退差 pending + ticket（不写盘/不改 this.st）；无远端原支付引用返回 null。 */
   buildLeaveRefund(ledger: StayLodging, entries: Array<[string, StayNightRecord]>): { ledger: StayLodging; ticket: PendingTicket; totalRefund: number } | null {
     if (!entries.length) return null;
     const nights: Record<string, StayNightRecord> = { ...(ledger.stayNights ?? {}) };
@@ -894,7 +961,9 @@ export const dlc2Methods: Record<string, any> = {
         paymentRefs.push({ pendingId: pid, dateKey: dk });
       }
     }
-    const refs = paymentRefs.length ? paymentRefs : undefined;
+    // 单 37 复验返修：过滤 local-* 后没有任何远端原支付引用时，绝不向 Life 发必被 MISSING_REF_PAYMENT 拒的无引用票。
+    if (!paymentRefs.length) return null;
+    const refs = paymentRefs;
     const refundKey = `${ledger.stayKey}:${changeVersion}:leave-refund`;
     const value = clone(ledger.value) as Record<string, unknown>;
     const rollbackSnapshot = {
@@ -958,6 +1027,8 @@ export const dlc2Methods: Record<string, any> = {
    */
   settleLeftLedger(ledger: StayLodging): { ledger: StayLodging; ticket?: PendingTicket; totalRefund?: number; settled: boolean } {
     if (this._ledgerHasInFlight(ledger)) return { ledger, settled: false };
+    // 单 37 复验返修：已显式终止或无需向 Life 退差（needsLeaveRefund === false）绝不复活重发。
+    if (ledger.needsLeaveRefund === false) return { ledger, settled: true };
     const entries = this._remainingUnconsumedNights(ledger);
     if (!entries.length) {
       return {
@@ -965,8 +1036,7 @@ export const dlc2Methods: Record<string, any> = {
         settled: true,
       };
     }
-    const usePending = this.shouldUseLifePending();
-    if (!usePending) {
+    const localSettle = (): { ledger: StayLodging; totalRefund?: number; settled: boolean } => {
       const nights: Record<string, StayNightRecord> = { ...(ledger.stayNights ?? {}) };
       let totalRefund = 0;
       for (const [dk] of entries) {
@@ -986,9 +1056,17 @@ export const dlc2Methods: Record<string, any> = {
         totalRefund,
         settled: true,
       };
+    };
+    if (!this.shouldUseLifePending()) return localSettle();
+    // 仅含 local-* 本地支付引用（无远端原支付 ID）：改走本地退账，不向 Life 发无引用票、不产生拒票/回执。
+    const hasRemotePaymentRef = entries.some(([, n]) =>
+      (n.confirmedPendingIds ?? []).some((pid) => typeof pid === 'string' && pid.length > 0 && !pid.startsWith('local-')));
+    if (!hasRemotePaymentRef) {
+      this.log?.warn?.('离店退差缺少远端原支付引用，转为本地退账（不向 Life 发无引用退款票）');
+      return localSettle();
     }
     const built = this.buildLeaveRefund(ledger, entries);
-    if (!built) return { ledger, settled: false };
+    if (!built) return localSettle();
     return { ledger: built.ledger, ticket: built.ticket, totalRefund: built.totalRefund, settled: false };
   },
 

@@ -445,8 +445,10 @@ export interface StayLodging {
   readonly pendingLodgingChange?: PendingLodgingChange | null;
   /** 单 37 复验返修：离店（归家/换城归档）时刻；在途换房期间离店也保留账本直到退差结清。 */
   readonly leftAtMs?: number | null;
-  /** 单 37 复验返修：离店后仍有未住预付夜待退（含 lp-leave 被拒后待重试）。 */
+  /** 单 37 复验返修：离店后仍有未住预付夜待退（含 lp-leave 被拒后待重试）；显式 false = 已终止/无需向 Life 退差。 */
   readonly needsLeaveRefund?: boolean;
+  /** 单 37 复验返修：离店退差票被拒累计尝试次数（永久错或达上限后置 needsLeaveRefund=false 停止重发）。 */
+  readonly leaveRefundAttempts?: number;
   readonly value: {
     readonly tier: string;
     readonly roomTypeId?: string;
@@ -1099,7 +1101,10 @@ function normalizeStayLodging(raw: unknown, depth = 0): StayLodging | null {
     stayNights,
     pendingLodgingChange,
     ...(Number.isFinite(Number(o.leftAtMs)) && Number(o.leftAtMs) > 0 ? { leftAtMs: Math.round(Number(o.leftAtMs)) } : {}),
-    ...(o.needsLeaveRefund === true ? { needsLeaveRefund: true } : {}),
+    ...(o.needsLeaveRefund === true ? { needsLeaveRefund: true } : o.needsLeaveRefund === false ? { needsLeaveRefund: false } : {}),
+    ...(Number.isFinite(Number(o.leaveRefundAttempts)) && Number(o.leaveRefundAttempts) > 0
+      ? { leaveRefundAttempts: Math.floor(Number(o.leaveRefundAttempts)) }
+      : {}),
     value: {
       tier,
       roomTypeId,

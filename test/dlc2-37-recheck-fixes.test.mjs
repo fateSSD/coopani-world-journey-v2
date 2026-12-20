@@ -677,3 +677,161 @@ test('S6 跨城包车从在住切入在途：与 moveOn 一致结算未住夜离
     await w.stop();
   } finally { cleanup(dir); }
 });
+
+
+/* ------------------------------------------------------------------ */
+/* S7 [P1 复验] lp-leave-* 永久拒退/达上限终止重发，不再无限发票         */
+/* ------------------------------------------------------------------ */
+
+async function setupOpenLeaveRefund(dir, events = []) {
+  const w = await bootWorld(dir, events);
+  const { stayKey, pendingId } = seedInFlightUpgrade(w);
+  await w.settleHome(clock.v, w.cityOrNull('chengdu'), 'done', 1);
+  writeUpgradeApplied(dir, stayKey, pendingId);
+  await w.reconcileFailedPendingTickets();
+  const leave = w.st.lodging.pendingLodgingChange;
+  assert.ok(leave && leave.kind === 'travel_refund' && String(leave.pendingId).startsWith('lp-leave-'), '前提：已挂起 lp-leave 离店退款票');
+  return { w, leave: refundTickets(dir).find((t) => t.id === leave.pendingId) };
+}
+
+test('S7 lp-leave 永久拒退立即终止；瞬时错最多重试至 3 次；重载保真不复活、不无限发票/回执', async () => {
+  // A. 永久错误码 PENDING_PAYMENT_NOT_FOUND：首拒即终止
+  const dirA = setupEnv();
+  try {
+    const { w } = await setupOpenLeaveRefund(dirA);
+    const beforeTickets = ticketFiles(dirA).length;
+    assert.equal(beforeTickets, 1, '首张 lp-leave 已发');
+    for (let round = 0; round < 6; round++) {
+      const pending = w.st.lodging.pendingLodgingChange;
+      if (!pending) break;
+      writeReceipt(dirA, pending.pendingId, {
+        kind: 'travel_refund', status: 'rejected', stayKey: pending.stayKey,
+        changeVersion: pending.changeVersion, reason: 'PENDING_PAYMENT_NOT_FOUND',
+      });
+      await w.reconcileFailedPendingTickets();
+    }
+    assert.equal(refundTickets(dirA).length, 1, '永久拒退后不得再发新 lp-leave 票');
+    assert.equal(ticketFiles(dirA).length, 1);
+    assert.equal(w.st.lodging.pendingLodgingChange, null, '不得继续挂起离店退款票');
+    assert.equal(w.st.lodging.needsLeaveRefund, false, '永久拒退必须置 needsLeaveRefund=false 终止重发');
+    assert.equal(w.st.lodging.leaveRefundAttempts, 1);
+    // 后续多轮巡检不再复活、不产生新票/新回执
+    const receiptsDoneDir = join(dirA, 'life-pending', 'receipts', 'done');
+    const doneBefore = existsSync(receiptsDoneDir) ? readdirSync(receiptsDoneDir).length : 0;
+    for (let i = 0; i < 6; i++) await w.reconcilePendingLodgingReceipts();
+    assert.equal(ticketFiles(dirA).length, 1, '终止后巡检不得复活离店退款票');
+    assert.equal(existsSync(receiptsDoneDir) ? readdirSync(receiptsDoneDir).length : 0, doneBefore, '不再产生新回执归档');
+    assert.equal(w.st.lodging.needsLeaveRefund, false);
+    assert.equal(w.st.lodging.pendingLodgingChange, null);
+    // 重载保真：needsLeaveRefund=false 与 attempts 持久，重启不复活
+    await w.stop();
+    const w2 = await bootWorld(dirA);
+    assert.equal(w2.st.lodging.needsLeaveRefund, false, '重载后显式 false 不得被省略成 undefined');
+    assert.equal(w2.st.lodging.leaveRefundAttempts, 1, '重载后尝试次数保持');
+    for (let i = 0; i < 4; i++) await w2.reconcilePendingLodgingReceipts();
+    assert.equal(ticketFiles(dirA).length, 1, '重启巡检不复活');
+    assert.equal(w2.st.lodging.pendingLodgingChange, null);
+    await w2.stop();
+  } finally { cleanup(dirA); }
+
+  // B. 瞬时错：最多重试到尝试上限（3 次拒票，共 3 张票）后终止
+  const dirB = setupEnv();
+  try {
+    const { w } = await setupOpenLeaveRefund(dirB);
+    for (let round = 0; round < 8; round++) {
+      const pending = w.st.lodging.pendingLodgingChange;
+      if (!pending) break;
+      writeReceipt(dirB, pending.pendingId, {
+        kind: 'travel_refund', status: 'rejected', stayKey: pending.stayKey,
+        changeVersion: pending.changeVersion, reason: 'TEMPORARY_LEDGER_BUSY',
+      });
+      await w.reconcileFailedPendingTickets();
+    }
+    assert.equal(refundTickets(dirB).length, 3, '瞬时拒退仅允许重试至上限：共发 3 张（初始 1 + 重试 2）');
+    assert.equal(w.st.lodging.leaveRefundAttempts, 3);
+    assert.equal(w.st.lodging.needsLeaveRefund, false, '达上限后终止重发');
+    assert.equal(w.st.lodging.pendingLodgingChange, null);
+    for (let i = 0; i < 5; i++) await w.reconcilePendingLodgingReceipts();
+    assert.equal(refundTickets(dirB).length, 3, '达上限后不再发新票');
+    await w.stop();
+  } finally { cleanup(dirB); }
+});
+
+/* ------------------------------------------------------------------ */
+/* S8 [P1 复验] 仅 local-night:* 引用：不发无引用票，走本地退账并置 false */
+/* ------------------------------------------------------------------ */
+
+test('S8 未住夜仅 local-night 引用：buildLeaveRefund 拒绝无引用票，本地退账并置 needsLeaveRefund=false 且重载保真', async () => {
+  const dir = setupEnv();
+  try {
+    const w = await bootWorld(dir);
+    const consumedDk = '2026-12-04';
+    const dk = '2026-12-05';
+    seedStaying(w, {
+      price: 400, spent: 800, dateKey: dk,
+      stayNights: {
+        [consumedDk]: { price: 400, confirmedPaidAmount: 400, confirmedPendingIds: ['orig-consumed'], consumed: true },
+        [dk]: { price: 400, confirmedPaidAmount: 400, confirmedPendingIds: ['local-night:2026-12-05'], consumed: false },
+      },
+    });
+    const ledgerBefore = w.st.lodging;
+    // buildLeaveRefund 本身禁止生成无远端 paymentRefs 的 travel_refund
+    assert.equal(w.buildLeaveRefund(ledgerBefore, w._remainingUnconsumedNights(ledgerBefore)), null, '无远端原支付引用不得构造 travel_refund 票');
+    // 离店结算：走本地退账，不发无引用票、不挂 pending
+    w.finalizeLodgingOnLeave(clock.v, w.cityOrNull('chengdu'));
+    assert.equal(refundTickets(dir).length, 0, '不得向 Life 发无引用 travel_refund 票');
+    assert.equal(ticketFiles(dir).length, 0, '不得产生任何待 Life 票据');
+    assert.equal(w.st.lodging.pendingLodgingChange, null, '不挂无引用 pending');
+    assert.equal(w.st.lodging.needsLeaveRefund, false, '本地退账后置 needsLeaveRefund=false');
+    assert.equal(w.st.lodging.stayNights[dk].refundedAmount, 400, '本地退账口径：refundedAmount 补记应退净额');
+    assert.equal(netOf(w.st.lodging.stayNights[dk]), 0);
+    assert.equal(w.st.spent, 400, '本地退账同步扣减 spent（与既有本地模式一致）');
+    // 多轮巡检不复活、不产生待票/回执
+    for (let i = 0; i < 6; i++) await w.reconcilePendingLodgingReceipts();
+    assert.equal(ticketFiles(dir).length, 0, '巡检不得复活无引用票');
+    assert.equal(existsSync(join(dir, 'life-pending', 'receipts')) ? readdirSync(join(dir, 'life-pending', 'receipts')).filter((n) => n.endsWith('.json')).length : 0, 0, '不产生拒票/回执记录');
+    assert.equal(w.st.lodging.needsLeaveRefund, false);
+    // 重载保真：显式 false 不被省略，不复活
+    await w.stop();
+    const w2 = await bootWorld(dir);
+    assert.equal(w2.st.lodging.needsLeaveRefund, false, '重载后 needsLeaveRefund=false 保持');
+    assert.equal(w2.st.lodging.stayNights[dk].refundedAmount, 400);
+    await w2.reconcilePendingLodgingReceipts();
+    assert.equal(ticketFiles(dir).length, 0, '重启后仍不发无引用票');
+    await w2.stop();
+
+    // 保留账本同样仅 local-* 引用：巡检本地冲账并清理，不发无引用票
+    const dirP = setupEnv();
+    try {
+      const wp = await bootWorld(dirP);
+      const oldKey = 'chengdu|local-old';
+      const pk = 'chongqing|new';
+      wp.st = {
+        ...wp.st, phase: 'staying', hereId: 'chongqing',
+        preservedStayLedgers: {
+          [oldKey]: {
+            cityId: 'chengdu', stayKey: oldKey, changeVersion: 0, pendingLodgingChange: null,
+            leftAtMs: Date.parse(NOW0), needsLeaveRefund: true,
+            value: { tier: 'view', roomTypeId: 'comfort_king', priceQuality: 'unverified', kind: '山景房', price: 400, feel: '旧店' },
+            stayNights: {
+              '2026-12-05': {
+                roomTypeId: 'comfort_king', price: 400, confirmedPaidAmount: 400,
+                confirmedPendingIds: ['local-night:2026-12-05'], refundedAmount: 0, pendingDelta: null, consumed: false,
+              },
+            },
+          },
+        },
+        lodging: {
+          cityId: 'chongqing', stayKey: pk, changeVersion: 0, pendingLodgingChange: null,
+          value: { tier: 'budget', roomTypeId: 'budget_std', priceQuality: 'unverified', kind: '快捷', price: 180, feel: '新店' },
+          stayNights: { '2026-12-06': { roomTypeId: 'budget_std', price: 180, confirmedPaidAmount: 0, confirmedPendingIds: [], refundedAmount: 0, pendingDelta: null, consumed: false } },
+        },
+      };
+      wp.persist();
+      await wp.reconcilePendingLodgingReceipts();
+      assert.equal(refundTickets(dirP).filter((t) => t.stayKey === oldKey).length, 0, '保留账本仅本地引用不得发无引用票');
+      assert.equal(wp.st.preservedStayLedgers?.[oldKey], undefined, '保留账本已本地结清后清理');
+      await wp.stop();
+    } finally { cleanup(dirP); }
+  } finally { cleanup(dir); }
+});
