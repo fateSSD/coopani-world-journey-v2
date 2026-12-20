@@ -25,6 +25,9 @@ import { pickSpotExtra, beachPlay, hotelEvening, idleSpots, spotRideOptions, typ
 import { dineWith, midWith, nightWith, warmthStep } from '../mate-talk.ts';
 import { resolveDaySchedule, type ResolvedDaySchedule, type DayScheduleConfig } from '../config.ts';
 export { resolveDaySchedule, type ResolvedDaySchedule, type DayScheduleConfig } from '../config.ts';
+import {
+  tagsOfAxis, travelStyleWeight, tasteStyleWeight, pickWeightedDeterministic,
+} from '../style-tags.ts';
 
 export type BeatKind =
   | 'arrive' | 'wake' | 'sunrise' | 'breakfast' | 'activity'
@@ -137,6 +140,8 @@ export interface OpenSpotPoolOptions {
   } | null;
   /** 最多返回数（默认 8）。 */
   readonly limit?: number;
+  /** 二期 DLC 单 38：Life 广播的风格标签（只消费 travel 轴；空/坏标签保持原顺序）。 */
+  readonly styleTags?: readonly string[];
 }
 
 function isoWeekdayOfDateKey(dateKey: string): number {
@@ -195,7 +200,20 @@ export function buildOpenSpotPool(
     seen.add(s);
     out.push({ spot: s, hint: spotHintOf(city, s), tag: '同行约定' });
   }
-  for (const s of source) {
+  const travelStyleTags = tagsOfAxis(opts.styleTags, 'travel');
+  const styleScoreOf = (s: string): number => (
+    travelStyleTags.length
+      ? travelStyleWeight(`${s} ${spotKindLine(s)}`, travelStyleTags, 0.75)
+      : 1
+  );
+  /* 只在有有效 travel 标签时按软权重稳定排序；空标签走原顺序，逐项不变。 */
+  const orderedSource = travelStyleTags.length
+    ? source
+      .map((s, i) => ({ s, i, w: styleScoreOf(s) }))
+      .sort((a, b) => (b.w - a.w) || (a.i - b.i))
+      .map((x) => x.s)
+    : source;
+  for (const s of orderedSource) {
     if (out.length >= limit) break;
     if (seen.has(s) || !available(s)) continue;
     seen.add(s);
@@ -434,7 +452,8 @@ export function pickFood(
   city: City,
   meal: 0 | 1 | 2,
   seed = '',
-  taste?: { readonly like?: readonly string[]; readonly dislike?: readonly string[] },
+  taste?: { readonly like?: readonly string[]; readonly dislike?: readonly string[]; readonly styleTags?: readonly string[] },
+  styleTags?: readonly string[],
 ): string {
   /*
    * **她的口味要能改结果，不只是记下来**（2026-11-08 Mr.Q：「鱼的口味系统」）。
@@ -449,6 +468,8 @@ export function pickFood(
    */
   const dislike = new Set((taste?.dislike ?? []).map((x) => String(x).trim()).filter(Boolean));
   const liked = (taste?.like ?? []).map((x) => String(x).trim()).filter(Boolean);
+  /* 单 38：味型软权重只消费 taste 轴；空/坏标签严格走原路径，不改任何取菜结果。 */
+  const tasteStyleTags = tagsOfAxis(styleTags ?? taste?.styleTags, 'taste');
   /*
    * **招牌菜先入池**（2026-11-13，Discussion #586）。
    *
@@ -498,7 +519,7 @@ export function pickFood(
    * 早饭最后算 —— 它要知道「这城这趟会吃到哪十样」，才不会把晚饭那碗面
    * 原样端到第二天早上（银川：晚饭牛肉面，次日早饭还是牛肉面）。
    */
-  const breakfast = breakfastOf(city, seed, dislike, table);
+  const breakfast = breakfastOf(city, seed, dislike, table, tasteStyleTags);
   if (meal === 0) return breakfast;
   /*
    * **午饭晚饭抽签，不再按固定顺序。**（2026-11-07 Mr.Q）
@@ -599,18 +620,45 @@ export function pickFood(
    */
   const noonPool = line.filter((x) => x !== breakfast && !(famB && hard(x) === famB));
   const pool = noonPool.length ? noonPool : line;
-  const li = (hash(`${city.id}|lunch`) + day) % pool.length;
   /*
    * 「喜欢」的加成：四成概率从她记过「好吃」的那几样里起手，位置按日序挪 ——
    * 不做成「永远只吃这个」（在外面跑的人不会天天点同一道），
    * 也**不改变池子**（改池子就等于把十样缩水）。
    */
   const wish = pool.filter((x) => liked.includes(x));
-  const lunch = wish.length && hash(`${city.id}|like|${seed}`) % 100 < 40
-    ? wish[((day % wish.length) + wish.length) % wish.length]!
-    : pool[li]!;
+  let lunch: string;
+  if (wish.length && hash(`${city.id}|like|${seed}`) % 100 < 40) {
+    lunch = wish[((day % wish.length) + wish.length) % wish.length]!;
+  } else if (tasteStyleTags.length) {
+    /*
+     * 单 38：忌口过滤已经在 `afterTaste` 完成；这里只对通过筛选的池子做软权重，
+     * 且回退到 `merged` 时被拉黑的菜仍不给任何加成（`dislike` 优先）。
+     */
+    lunch = pickWeightedDeterministic(
+      pool,
+      (dish) => (dislike.has(dish) ? 1 : tasteStyleWeight(dish, tasteStyleTags)),
+      `${city.id}|style-lunch|${seed}`,
+    );
+  } else {
+    const li = (hash(`${city.id}|lunch`) + day) % pool.length;
+    lunch = pool[li]!;
+  }
   if (meal === 1) return lunch;
 
+  if (tasteStyleTags.length) {
+    const dinnerCandidates = line.filter(
+      (x) => x !== breakfast && x !== lunch && !(hard(lunch) && hard(x) === hard(lunch)),
+    );
+    const dinnerPool = dinnerCandidates.length
+      ? dinnerCandidates
+      : line.filter((x) => x !== breakfast && x !== lunch);
+    const dinnerFinal = dinnerPool.length ? dinnerPool : line;
+    return pickWeightedDeterministic(
+      dinnerFinal,
+      (dish) => (dislike.has(dish) ? 1 : tasteStyleWeight(dish, tasteStyleTags)),
+      `${city.id}|style-dinner|${seed}`,
+    );
+  }
   /* 晚饭取这一列里的**下一格**：交织过的列里，下一格必然换形态。 */
   let di = line.indexOf(lunch) + 1;
   if (at(di) === breakfast) di += 1;
@@ -896,6 +944,7 @@ function breakfastOf(
   seed: string,
   avoid?: ReadonlySet<string>,
   mains?: readonly string[],
+  tasteStyleTags: readonly string[] = [],
 ): string {
   /*
    * `mains` = 这城这趟会吃到的那十样。**早饭池里跟主菜同名的一律剔掉** ——
@@ -920,12 +969,26 @@ function breakfastOf(
     const raw = BREAKFAST_BY_COUNTRY[city.country] ?? BREAKFAST.west!;
     const kept = raw.filter((x) => !skip(x));
     const pool = kept.length ? kept : raw;
+    if (tasteStyleTags.length) {
+      return pickWeightedDeterministic(
+        pool,
+        (dish) => (avoid?.has(dish) ? 1 : tasteStyleWeight(dish, tasteStyleTags)),
+        `${city.id}|style-breakfast|${seed}`,
+      );
+    }
     return pool[(hash(`${city.id}|breakfast`) + dayOrdinal(seed)) % pool.length]!;
   }
   const key = BREAKFAST_REGION[city.region] ?? 'west';
   const raw = BREAKFAST[key] ?? BREAKFAST.west!;
   const kept = raw.filter((x) => !skip(x));
   const pool = kept.length ? kept : raw;
+  if (tasteStyleTags.length) {
+    return pickWeightedDeterministic(
+      pool,
+      (dish) => (avoid?.has(dish) ? 1 : tasteStyleWeight(dish, tasteStyleTags)),
+      `${city.id}|style-breakfast|${seed}`,
+    );
+  }
   return pool[(hash(`${city.id}|breakfast`) + dayOrdinal(seed)) % pool.length]!;
 }
 
@@ -946,7 +1009,12 @@ const roundMin = (h: number): number => Math.round(h * 60) / 60;
  * 上一版这里是「${city.name}城里的一处地方」这种占位，等于没给素材。
  * 结果她写日记时景是空的、吃是实的，整篇就塌成吃播。素材决定内容，不是文采。
  */
-export function spotText(city: City, index: number, dayIndex = 0): string {
+export function spotText(
+  city: City,
+  index: number,
+  dayIndex = 0,
+  styleTags?: readonly string[],
+): string {
   /*
    * **`dayIndex` 是「在这个城市的第几天」，不传就是第一天。**
    *
@@ -978,6 +1046,22 @@ export function spotText(city: City, index: number, dayIndex = 0): string {
    * 吃归 `foodHint()` 和 `night`，不归 spots。
    */
   const seq = dayIndex * 2 + index;
+  const travelStyleTags = tagsOfAxis(styleTags, 'travel');
+  if (travelStyleTags.length) {
+    const named = [...new Set([...city.slots, ...city.spots].filter((x) => typeof x === 'string' && x.trim()))];
+    const styledPool = named.length ? named : genericSpots(city);
+    if (styledPool.length) {
+      return pickWeightedDeterministic(
+        styledPool,
+        (candidate) => travelStyleWeight(
+          `${candidate} ${spotKindLine(candidate)}`,
+          travelStyleTags,
+          0.75,
+        ),
+        `${city.id}|style-spot|${seq}`,
+      );
+    }
+  }
   // 按 `slots` 取，不按 `spots` 取 —— 标了（2 天）的地点在这里占四格。
   const spot = city.slots[seq];
   if (spot) return spot;
@@ -1128,6 +1212,8 @@ export function planDay(args: {
    * 现在两件事：`dislike` 里的东西**不会再被排到**，`like` 里的更常出现。
    */
   readonly taste?: { readonly like?: readonly string[]; readonly dislike?: readonly string[] };
+  /** 二期 DLC 单 38：Life 广播的风格标签（travel 影响景点软权重，taste 影响餐食软权重；空/坏标签零扰动）。 */
+  readonly styleTags?: readonly string[];
   /**
    * 一起待着的人（2026-11-08）。
    *
@@ -1164,6 +1250,7 @@ export function planDay(args: {
   const freeMode = (args.spotSchedulingMode ?? 'auto') === 'free';
   const rnd = args.rnd ?? Math.random;
   const dayIdx = args.dayIndex ?? 0;
+  const travelStyleTags = tagsOfAxis(args.styleTags, 'travel');
   /** 全路径统一用的作息表（单 30）：起床/三餐/睡觉与回酒店基线。 */
   const sched = resolveDaySchedule(args.schedule);
   /** 回酒店基线：无夜游 min(sleep-1, max(dinner+1.5, 20))，有夜游 min(sleep-0.5, max(dinner+2.5, 21.5))。 */
@@ -1190,6 +1277,25 @@ export function planDay(args: {
     if (args.casualSpotsOnly) {
       const pool = genericSpots(city);
       return pool[(Math.abs(dayNum) * 2 + slotOffset) % pool.length] as string;
+    }
+    if (travelStyleTags.length) {
+      const named = [...new Set([...city.slots, ...city.spots].filter((x) => typeof x === 'string' && x.trim()))];
+      const pool = named.length ? named : genericSpots(city);
+      const open = pool.filter((x) => resolveSpotAvailability(x, isoWeekday).status !== 'closed' && !pickedSpotsToday.has(x));
+      const usable = open.length ? open : pool.filter((x) => !pickedSpotsToday.has(x));
+      if (usable.length) {
+        const chosen = pickWeightedDeterministic(
+          usable,
+          (candidate) => travelStyleWeight(
+            `${candidate} ${spotKindLine(candidate)}`,
+            travelStyleTags,
+            0.75,
+          ),
+          `${city.id}|style-plan-spot|${dateKey}|${dayIdx}|${slotOffset}`,
+        );
+        pickedSpotsToday.add(chosen);
+        return chosen;
+      }
     }
     const base = spotText(city, slotOffset, dayIdx);
     const prevBase = slotOffset > 0 ? spotText(city, slotOffset - 1, dayIdx) : '';
@@ -1449,7 +1555,7 @@ export function planDay(args: {
     mateCall ? `${text.replace(/。$/, '')}。${mateCall}也在。` : text;
 
   const foodOf = (meal: 0 | 1 | 2): string => {
-    const dish = pickFood(city, meal, dateKey, args.taste);
+    const dish = pickFood(city, meal, dateKey, args.taste, args.styleTags);
     if (!mateCall) return dish;
     const seed = hashOf(`${city.id}${dateKey}|meal${meal}`);
     /*

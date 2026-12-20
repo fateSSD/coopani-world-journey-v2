@@ -788,6 +788,8 @@ export const planMethods: Record<string, any> = {
       schedule: resolveDaySchedule(this.cfg),
       /* 单 33：暴露纯函数入参；bare 语义保持原样。 */
       spotSchedulingMode: this.cfg.spotSchedulingMode,
+      /* 单 38：Life 风格标签（空/坏标签时零扰动）。 */
+      styleTags: this.readLifeStyleTags(),
     });
   },
 
@@ -1115,6 +1117,8 @@ export const planMethods: Record<string, any> = {
       lowEnergy: (this.effectiveLifeEnergy() ?? 100) < 40,
       /* 单 33：运行时按配置决定自由留白或自动排满（默认 free）。 */
       spotSchedulingMode: this.cfg.spotSchedulingMode,
+      /* 单 38：Life 风格标签（空/坏标签时零扰动）。 */
+      styleTags: this.readLifeStyleTags(),
     });
 
     /*
@@ -3566,6 +3570,7 @@ export const planMethods: Record<string, any> = {
       plan: this.plan && this.plan.dateKey === dateKey ? this.plan : null,
       planPatches: this.st.planPatches ?? [],
       duoBridge: this.st.duoBridge ?? null,
+      styleTags: this.readLifeStyleTags(),
     });
   },
 
@@ -3632,6 +3637,7 @@ export const planMethods: Record<string, any> = {
         plan: this.plan,
         planPatches: this.st.planPatches ?? [],
         duoBridge: this.st.duoBridge ?? null,
+        styleTags: this.readLifeStyleTags(),
       });
       /* 轻提醒：只在 [提醒点, 兜底点) 内发一次；先写 marker + persist 再 push。 */
       if (!marker?.reminderSentAt && nowLocal >= h.remindAt && nowLocal < h.fallbackAt) {
@@ -3909,6 +3915,7 @@ export const planMethods: Record<string, any> = {
       plan: this.plan,
       planPatches: this.st.planPatches ?? [],
       duoBridge: this.st.duoBridge ?? null,
+      styleTags: this.readLifeStyleTags(),
     });
     if (!matched) {
       const cands = pool.slice(0, 4).map((x) => x.spot);

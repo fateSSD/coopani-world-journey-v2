@@ -90,6 +90,8 @@ import { spotLook } from './geo/cities.ts';
 import { scalePng } from './png-crop.ts';
 import { shootComfy, parseSize, probeComfyNegative } from './comfy.ts';
 import { resolveImageBackend, presetDefaults } from './image-backend.ts';
+import { readLifeStyleTags, tagsOfAxis, outfitStyleHint } from './style-tags.ts';
+export { readLifeStyleTags };
 import { cropBottom, WATERMARK_CROP_RATIO } from './png-crop.ts';
 import { PhotoBook, type PhotoRecord } from './photo-book.ts';
 import { PartyLog } from './party-log.ts';
@@ -1229,6 +1231,10 @@ export const photoMethods: Record<string, any> = {
             doing: doingNow,
             castHint: String(this.cfg.imageCast ?? ''),
             clothingHint: clothingHintNow,
+            direction: [override?.prompt, authoredPrompt, describe, focus]
+              .map((x) => String(x ?? '').trim())
+              .filter(Boolean)
+              .join(' '),
           })
         : { hint: String(explicitOutfit || '').trim(), promptText: String(explicitOutfit || '').trim() || clothingHintNow || '出门便装', source: explicitOutfit ? 'explicit' : 'fallback' };
       const refPick = (() => {
@@ -1268,10 +1274,14 @@ export const photoMethods: Record<string, any> = {
       const shootStyle = castOn && this.cfg.imageStyleCast ? this.cfg.imageStyleCast : this.cfg.imageStyle;
       const dishNow = subject === 'food'
         ? pickFood(city, hour < 10 ? 0 : hour < 15 ? 1 : 2,
-          localMoment(this.worldNow(), city.tz).dateKey, typeof this.tasteForPlan === 'function' ? this.tasteForPlan() : undefined)
+          localMoment(this.worldNow(), city.tz).dateKey,
+          typeof this.tasteForPlan === 'function' ? this.tasteForPlan() : undefined,
+          typeof this.readLifeStyleTags === 'function' ? this.readLifeStyleTags() : readLifeStyleTags(this.opts.dataDir))
         : undefined;
       const destCity = onRoad && this.st.leg ? this.cityOrNull(this.st.leg.toId)?.name : undefined;
-      const classicOutfit = castOn && resolvedOutfit.source !== 'fallback' ? resolvedOutfit.promptText : '';
+      const classicOutfit = castOn && (resolvedOutfit.source !== 'fallback' || Boolean(resolvedOutfit.styleTag))
+        ? resolvedOutfit.promptText
+        : '';
       const libHintNow = typeof this.readLifeLibraryHint === 'function'
         ? this.readLifeLibraryHint(
           subject,
@@ -2246,7 +2256,9 @@ export const photoMethods: Record<string, any> = {
     doing?: string;
     castHint?: string;
     clothingHint?: string;
-  }): { hint: string; promptText: string; source: 'explicit' | 'manual' | 'life' | 'fallback' } {
+    /** 显式镜头方向（主会话自写 prompt / focus / describe / center direction）：跳过风格标签软参考。 */
+    direction?: string;
+  }): { hint: string; promptText: string; source: 'explicit' | 'manual' | 'life' | 'fallback'; styleTag?: string } {
     const explicit = String(opts.explicitOutfit ?? '').trim();
     if (explicit) {
       return { hint: explicit, promptText: this.formatOutfitWithLibrary(explicit), source: 'explicit' };
@@ -2292,6 +2304,30 @@ export const photoMethods: Record<string, any> = {
       return { hint: usableLife.hint, promptText: this.formatOutfitWithLibrary(usableLife.hint), source: 'life' };
     }
     const fb = String(opts.clothingHint ?? '').trim() || '出门便装';
+    /*
+     * 单 38：仅在彻底 fallback（无显式/手动/活跃生活穿搭）且没有显式 direction 时，
+     * 温和参考 Life 广播的 outfit 风格标签；空/缺失/坏标签时 promptText 与旧版逐字一致。
+     */
+    if (!String(opts.direction ?? '').trim()) {
+      let rawTags: readonly string[] = [];
+      try {
+        rawTags = typeof this.readLifeStyleTags === 'function'
+          ? this.readLifeStyleTags()
+          : readLifeStyleTags(this.opts.dataDir);
+      } catch {
+        rawTags = [];
+      }
+      const outfitTag = tagsOfAxis(rawTags, 'outfit')[0];
+      const styleNote = outfitTag ? outfitStyleHint(outfitTag) : '';
+      if (outfitTag && styleNote) {
+        return {
+          hint: '',
+          promptText: `${fb}；风格软参考：${styleNote}`,
+          source: 'fallback',
+          styleTag: outfitTag,
+        };
+      }
+    }
     return { hint: '', promptText: fb, source: 'fallback' };
   },
 
@@ -2786,6 +2822,7 @@ export const photoMethods: Record<string, any> = {
           doing,
           castHint: String(this.cfg.imageCast ?? ''),
           clothingHint: clothingHintPrev,
+          direction: String(raw?.direction ?? ''),
         })
       : { hint: explicitOutfitPrev.trim(), promptText: explicitOutfitPrev.trim() || clothingHintPrev || '出门便装', source: explicitOutfitPrev.trim() ? 'explicit' : 'fallback' };
     const refPick = this.cfg.imageUseRefs
@@ -2802,7 +2839,9 @@ export const photoMethods: Record<string, any> = {
         castOn ? this.cfg.imageCast : '', doing, personRefActive, false, resolvedOutfitPrev.hint,
       )
       : '';
-    const classicOutfitPrev = castOn && resolvedOutfitPrev.source !== 'fallback' ? resolvedOutfitPrev.promptText : '';
+    const classicOutfitPrev = castOn && (resolvedOutfitPrev.source !== 'fallback' || Boolean((resolvedOutfitPrev as { styleTag?: string }).styleTag))
+      ? resolvedOutfitPrev.promptText
+      : '';
     const facts = this.buildSceneFacts({
       city: scene.city,
       hour: scene.hour,

@@ -19,6 +19,7 @@ import { CITIES, cityById, isForeign, terrainOf } from '../geo/cities.ts';
 import { distanceKm, waypoints, haulOf, bearingDeg, angleBetween } from '../geo/distance.ts';
 import { climateOf, affinity } from '../geo/climate.ts';
 import { MODES, modeById, hoursFor, reachable, shipGrades, type ModeId, type TravelMode, type SeatGrade } from '../geo/modes.ts';
+import { tagsOfAxis, travelStyleWeight } from '../style-tags.ts';
 
 export interface Journey {
   readonly id: string;
@@ -185,9 +186,12 @@ export function pickDestination(args: {
    * 注意它只管距离，不管交通方式；能不能坐飞机由调用方另外决定。
    */
   maxKm?: number;
+  /** 二期 DLC 单 38：Life 广播的风格标签（只消费 travel 轴；空/损坏时不扰动任何权重与随机序列）。 */
+  styleTags?: readonly string[];
   rnd?: () => number;
 }): { city: City; km: number; band: string } | null {
   const rnd = args.rnd ?? Math.random;
+  const travelStyleTags = tagsOfAxis(args.styleTags, 'travel');
   const from = args.from;
   const visited = new Set(args.visited ?? []);
   const festivalNow = new Set(args.festivalIds ?? []);
@@ -349,6 +353,9 @@ export function pickDestination(args: {
     w *= 1 + Math.max(0, 2 - overlap) * 0.3;
     // 国外要过境，概率压低但保留 —— 半年里总该出去一趟。
     if (isForeign(x.c)) w *= 0.35;
+    if (travelStyleTags.length) {
+      w *= travelStyleWeight(x.c.tags.join(' '), travelStyleTags);
+    }
     return { ...x, w };
   });
   const total = scored.reduce((s2, x) => s2 + x.w, 0);

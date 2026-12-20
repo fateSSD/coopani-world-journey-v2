@@ -102,6 +102,8 @@ import {
   type LifeScheduleView,
 } from './helpers.ts';
 export * from './helpers.ts';
+import { readLifeStyleTags } from './style-tags.ts';
+export { readLifeStyleTags };
 
 /** 读取生活层公开广播的睡眠、正在进行的动作与五条需求（30 分钟内有效）。 */
 export function readLifeScheduleFromDir(dataDir: string, nowMs: number): LifeScheduleView | null {
@@ -320,6 +322,11 @@ export const purseMethods: Record<string, any> = {
     const sch = readLifeScheduleFromDir(this.opts.dataDir, nowMs);
     if (!sch?.vitals) return null;
     return { energy: sch.vitals.energy, fitness: sch.vitals.fitness };
+  },
+
+  /** 只读 Life 广播的风格标签（白名单过滤 + 截断 <= 4，缺失/坏数据零抛错返回 []）。 */
+  readLifeStyleTags(): string[] {
+    return readLifeStyleTags(this.opts.dataDir);
   },
 
   /** 读模拟鱼生完整实时状态（30 分钟内有效）：睡眠截止、正在做的动作、五条与体质。 */

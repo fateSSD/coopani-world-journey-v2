@@ -2500,6 +2500,7 @@ export class JourneyWorld implements World {
       // 「再来一次」的两个理由：这一个月的节，和上回没逛完。
       unfinishedIds: this.st.unfinished,
       festivalIds: festivalCities(Number(localMoment(this.worldNow(), from.tz).dateKey.slice(5, 7))),
+      styleTags: this.readLifeStyleTags(),
     });
   }
 
@@ -4400,6 +4401,7 @@ export class JourneyWorld implements World {
         maxKm: this.st.returning
           ? undefined
           : this.nearOnly() ? Math.min(LOW_KM, this.purseRangeKm()) : this.purseRangeKm(),
+        styleTags: this.readLifeStyleTags(),
       });
       if (!picked) {
         /*
