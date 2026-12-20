@@ -1434,8 +1434,8 @@ export const planMethods: Record<string, any> = {
        * 全部到期 activity（含 fallback），按 spot 稳定键幂等，不依赖 journey.beat 推送。
        */
       const socialBeat = /讲解|导游|搭话|集市|夜市|茶馆|拼桌|老板|聊|民俗|演出|剧场/.test(b.what ?? '');
-      const midCompanion = plan.beats.some(
-        (x) => x.kind === 'activity' && x.spot === b.spot && x.until === undefined && x.at !== b.at,
+      const midCompanion = Boolean(spot) && b.until !== undefined && plan.beats.some(
+        (x: Beat) => x.kind === 'activity' && (x.spot ?? '').trim() === spot && x.until === undefined && x.at > b.at && x.at < b.until!,
       );
       const singleShot = b.until !== undefined && !midCompanion;
       const social = singleShot
@@ -1467,6 +1467,8 @@ export const planMethods: Record<string, any> = {
     const lifeSchEarly = this.readLifeSchedule?.() ?? null;
     const realNowMsEarly = (this.realNow ? this.realNow() : new Date()).getTime();
     const lifeBusyEarly = lifeBusyUntilFromView(lifeSchEarly, realNowMsEarly) > realNowMsEarly;
+    /* chat/rest 等非占场所活动不触发延迟，但 life 侧 isBusy 仍会拒收 wash 票 —— 单独记下。 */
+    const lifeHasAnyAct = Boolean(lifeSchEarly?.activity && lifeSchEarly.activity.untilMs > realNowMsEarly);
     if (lifeBusyEarly) {
       const deferThis = shouldDeferBeatOnLifeBusy(last);
       let pendingDeferred = false;
@@ -1626,7 +1628,7 @@ export const planMethods: Record<string, any> = {
           if (!washingNow && !bathDone(this, dateKey, city.id)) {
             const eff = hotelNightLifeEffect(act.what, act.label, tier);
             /* 专属 bath 格在线实时发读条票；离线补记保留 vitalsDelta，避免次日滞后拉读条。 */
-            const realtimeBath = act.what === 'bath' && localNow - b.at <= 0.5 && !lifeBusyEarly;
+            const realtimeBath = act.what === 'bath' && localNow - b.at <= 0.5 && !lifeBusyEarly && !lifeHasAnyAct;
             const effect: LifeEffect = realtimeBath
               ? { act: 'wash' }
               : {

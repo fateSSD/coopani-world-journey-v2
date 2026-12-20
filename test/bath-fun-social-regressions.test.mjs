@@ -55,7 +55,8 @@ function hotelStub(dir, { withLife = true, schedule } = {}) {
   };
 }
 
-function beatStub(dir, city, beats, { cfg = {}, push } = {}) {
+function beatStub(dir, city, beats, { cfg = {}, push, schedule } = {}) {
+  if (schedule) writeFileSync(join(dir, 'life-public.json'), JSON.stringify(schedule), 'utf8');
   return {
     opts: { dataDir: dir },
     cfg: { moneyEnabled: true, budget: 0, ...cfg },
@@ -73,6 +74,7 @@ function beatStub(dir, city, beats, { cfg = {}, push } = {}) {
     cleanupSpendTickets() {},
     queueLifeSpend: purseMethods.queueLifeSpend,
     queueLifeEffect: purseMethods.queueLifeEffect,
+    readLifeSchedule: schedule ? () => readLifeScheduleFromDir(dir, NOW.getTime()) : undefined,
     advanceBeats: planMethods.advanceBeats,
   };
 }
@@ -214,5 +216,50 @@ test('补：自动 bath 格在线实时发 wash 读条票，离线补记保留 v
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  }
+});
+
+test('补2：life 正做非占场所活动 chat/rest 时自动 bath 回落 vitalsDelta，不发必被拒的 wash 票', async () => {
+  const city = cityById('jiayuguan');
+  const until = new Date(NOW.getTime() + 20 * 60_000).toISOString();
+  for (const id of ['chat', 'rest']) {
+    const dir = mkdtempSync(join(tmpdir(), 'jr-bath-nonocc-'));
+    try {
+      writeFileSync(join(dir, 'life-state.json'), '{}', 'utf8');
+      const beat = { kind: 'hotel', at: 20.75, what: '冲了个热水澡', hotelAction: 'bath', hotelLabel: '冲个澡' };
+      const stub = beatStub(dir, city, [beat], {
+        schedule: idleSchedule({
+          activity: { id, label: id === 'chat' ? '聊天' : '歇会儿', kind: 'act', occupiesPlace: false, until },
+        }),
+      });
+      await stub.advanceBeats(NOW, city, 21.0, DATE_KEY);
+      const bath = tickets(dir).find((t) => t.note === '酒店冲热水澡');
+      assert.ok(bath, `应有洗浴票：${JSON.stringify(tickets(dir))}`);
+      assert.equal(bath.act, undefined, `${id} 读条中不得发必被拒的 wash 票`);
+      assert.equal(bath.vitalsDelta.clean, 50, `${id} 读条中应回落 vitalsDelta`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test('补3：两条无 spot 的无关 activity 不互为中段，带 until 的单景点按 fun26 结算', async () => {
+  const city = cityById('jiayuguan');
+  const dir = mkdtempSync(join(tmpdir(), 'jr-nospot-spots-'));
+  try {
+    writeFileSync(join(dir, 'life-state.json'), '{}', 'utf8');
+    const beats = [
+      { at: 10, kind: 'activity', what: '城墙上走了一圈' },
+      { at: 14, kind: 'activity', what: '下午逛江边', until: 17 },
+    ];
+    const stub = beatStub(dir, city, beats);
+    await stub.advanceBeats(NOW, city, 17.5, DATE_KEY);
+    const spots = tickets(dir).filter((t) => t.note === '逛景点');
+    assert.equal(spots.length, 2, `两条都不该丢：${JSON.stringify(spots)}`);
+    const late = spots.find((t) => t.vitalsDelta.fun === 26);
+    assert.ok(late, `带 until 的单景点不该腰斩为 14/6：${JSON.stringify(spots)}`);
+    assert.equal(late.vitalsDelta.social, 10);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
