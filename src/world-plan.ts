@@ -4398,45 +4398,74 @@ export const planMethods: Record<string, any> = {
     const moodText = top ? `在「${top.name}」吃到合口味的一顿` : undefined;
 
     /*
-     * 同一顿饭再次调用（换菜 / 改点）：按「同 dish 或同正餐餐次」认出旧预约，
-     * 复用原 mealId 原地改点，绝不追加第二条预约（单 2.21 Bug-3）。
+     * 同一顿饭再次调用（换菜 / 改点）：只认「同一有效餐次」或「同为加餐且同菜」，
+     * 复用原 mealId 原地改点；早饭与晚饭即便同菜也互不误删（P1-3）。
+     * 旧存档缺 mealPeriod 时按 slotKind 回推，和 `flushDueScheduledMeals` 同口径。
      */
     const ledger = this.st.lifeEffectLedger;
-    const old = ledger?.scheduledMeals?.find((s) => s.dateKey === dateKey && s.cityId === here.id
-      && (s.dish === want || (mealPeriod !== undefined && s.mealPeriod === mealPeriod)));
+    const effectivePeriod = (p: string | undefined, kind: string): 'breakfast' | 'lunch' | 'dinner' | undefined =>
+      p === 'breakfast' || p === 'lunch' || p === 'dinner' ? p
+        : kind === 'breakfast' || kind === 'lunch' || kind === 'dinner' ? kind : undefined;
+    const old = ledger?.scheduledMeals?.find((s) => {
+      if (s.dateKey !== dateKey || s.cityId !== here.id) return false;
+      const oldPeriod = effectivePeriod(s.mealPeriod, s.slotKind);
+      return (mealPeriod !== undefined && oldPeriod === mealPeriod)
+        || (mealPeriod === undefined && oldPeriod === undefined && s.dish === want);
+    });
     const oldMealId = old?.mealId;
-    if (oldMealId) this.cancelScheduledMeal(oldMealId);
     const mealId = oldMealId ?? newMealId(dateKey, here.id);
-    /* 旧预约是自由格且改了时刻：撤掉那一格（挂 mealId 的补丁已由 cancelScheduledMeal 清掉），别留重影。 */
-    if (old && old.slotKind === 'beat' && targetAt !== null && Math.abs(old.at - targetAt) >= 1e-9) {
-      this.plan = { ...this.plan, beats: this.plan.beats.filter((b) =>
-        !(b.kind === 'beat' && Math.abs(b.at - old.at) < 1e-9)) };
-    }
 
     let r: { text: string; isError?: boolean; slot?: { at: number; kind: string } };
     const nativeMeal = mealPeriod && targetAt !== null
       ? this.plan.beats.find((b) => b.kind === mealPeriod && b.at > hourNow + 1 / 120)
       : null;
-    if (nativeMeal) {
+    /*
+     * 过去时刻不许借 nativeMeal 倒拨（P1-2）：显式钟点已过 → 落回 setSlot 正常报错；
+     * 只给餐次名（parsedAt === null）→ finalAt 取原生格时刻，绝不把 19:30 晚饭拽到 18:30 当场喂饱。
+     */
+    const canUseNative = Boolean(nativeMeal)
+      && mealPeriod !== undefined
+      && (parsedAt === null || parsedAt >= hourNow - 1 / 120);
+    const finalAt = canUseNative
+      ? (parsedAt === null ? nativeMeal!.at : parsedAt)
+      : null;
+
+    if (canUseNative && mealPeriod && finalAt !== null) {
+      r = { text: `好，${slotClock(finalAt)} 改成「${what}」。`, slot: { at: finalAt, kind: mealPeriod } };
+    } else {
+      r = this.setSlot(time, what, '', { allowNow: true });
+      if (r.isError) return r;   // 报错零副作用：旧预约与旧格一律不动。
+    }
+
+    /* 目标时刻校验/写入成功之后才清理旧预约与旧格 —— 报错路径零副作用（P1-3）。 */
+    if (oldMealId) this.cancelScheduledMeal(oldMealId);
+    if (old && old.slotKind === 'beat' && r.slot && Math.abs(old.at - r.slot.at) >= 1e-9) {
+      this.plan = { ...this.plan, beats: this.plan.beats.filter((b) =>
+        !(b.kind === 'beat' && Math.abs(b.at - old.at) < 1e-9)) };
+    }
+
+    if (canUseNative && mealPeriod && finalAt !== null) {
       /*
        * 正餐整格挪时：时间轴上只留一格（原 12:30 午饭直接变成 11:30），
        * 补丁也写新时刻 —— 重启重建后 applyPlanPatches 把原生格原地改时，不会复活双格。
        */
-      const finalAt = targetAt!;
       const beats = this.plan.beats
         .map((b) => b === nativeMeal ? { ...b, at: finalAt, what, mealId } : b)
         .sort((a, b) => a.at - b.at);
       this.plan = { ...this.plan, beats };
       const patches = (this.st.planPatches ?? []).filter(
-        (x) => !(x.dateKey === dateKey && x.cityId === here.id && x.kind === mealPeriod),
+        (x) => x.dateKey === dateKey
+          && !(x.cityId === here.id && x.kind === mealPeriod),
       );
       patches.push({ dateKey, cityId: here.id, at: finalAt, what, spot: '', kind: mealPeriod, mealId });
       this.st = { ...this.st, planPatches: patches };
       this.persist();
-      r = { text: `好，${slotClock(finalAt)} 改成「${what}」。`, slot: { at: finalAt, kind: mealPeriod } };
+      const nativeDigest = this.buildDayDigest(this.plan, here, this.worldNow());
+      if (nativeDigest) {
+        this.st = { ...this.st, lastDayDigest: nativeDigest };
+        this.persist();
+      }
     } else {
-      r = this.setSlot(time, what, '', { allowNow: true });
-      if (r.isError) return r;
       this.bindMealToSlot(r.slot!, mealId, here.id);
     }
 

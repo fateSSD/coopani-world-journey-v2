@@ -280,9 +280,9 @@ test('判据1c：journey_return_home({ mode: "travel", reason: "called" }) 建�
     );
     assert.equal(pushed.some((e) => e.type === 'journey.home'), false, '抵达前不可提前 settleHome');
 
-    // 在途再调 journey_return_home 不重复扣票
+    // 在途再调 journey_return_home 不重复扣票：travel 被拦（instant 是明确的逃生口，见 home-e2e）。
     const spentDuring = world.st.spent;
-    const dup = await tool.handler({ mode: 'instant', reason: 'called' });
+    const dup = await tool.handler({ mode: 'travel', reason: 'called' });
     assert.match(dup.text, /已经在往回走/);
     assert.equal(world.st.spent, spentDuring);
 

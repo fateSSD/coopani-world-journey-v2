@@ -778,6 +778,11 @@ test('叫她回来：直返路上不重复发车，返程中转停留态放行�
   await direct.start(fakeHost());
   const t2 = direct.tools().find((t) => t.name === 'journey_return_home');
   assert.match((await t2.handler({ mode: 'travel' })).text, /已经在往回走/, '直返路上还让再发一趟车');
+  // 直返在途传 instant 仍要一步到家（审计 P0-1）；拒绝文案也要给出这个逃生口。
+  const instantDirect = await t2.handler({ mode: 'instant' });
+  assert.equal(direct.st.phase, 'home', '直返在途 instant 没一步到家');
+  assert.equal(direct.st.returning, false, '直返在途 instant 到家还挂着回程状态');
+  assert.match(instantDirect.text, /回兰州/, `instant 回执不对：${instantDirect.text}`);
 
   // 返程中转城停留（leg === null，尚未上车）：三种 mode 都不能再报「已经在往回走了」。
   const transit = makeWorld(seed({

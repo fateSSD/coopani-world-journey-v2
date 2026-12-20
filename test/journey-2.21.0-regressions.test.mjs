@@ -106,7 +106,7 @@ test('Bug-1 白天抵中转城，睡过一夜次日 08:05 立刻发车（不再�
   // Day2 08:05 当地，仅过 18 小时：stayDaysSoFar 仍为 0，但 stayDayIndex 已是 1。
   await w.stayTick(new Date('2026-11-10T00:05:00Z'));
   assert.equal(w.st.phase, 'traveling', `次日 08:05 还在中转城滞留（stayDayIndex=${w.stayDayIndex(new Date('2026-11-10T00:05:00Z'))}）`);
-  assert.notEqual(w.st.leg?.toId, undefined, '发车了却没有在途段');
+  assert.equal(w.st.leg?.toId, 'lanzhou', `次日发车该直返家，实际去了 ${w.st.leg?.toId}`);
   await w.stop?.();
 });
 
@@ -129,6 +129,28 @@ test('Bug-1 返程中转城只排骨架日程，nowSummary 不开放景点候选
   const summary = w.nowSummary();
   assert.match(summary, /返程中转/, `nowSummary 没标返程中转：${summary}`);
   assert.doesNotMatch(summary, /开放候选池/, '中转城不该向她开放景点候选池');
+  await w.stop?.();
+});
+
+test('Bug-1 到达日中转城在 auto 模式下也不排景点/夜游（P0-2）', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'jr-2210-b1-auto-'));
+  new StateStore(dir).save({
+    ...initialState('beijing'),
+    phase: 'staying', hereId: 'dalian', homeId: 'beijing',
+    returning: true,
+    stayStartedAt: '2026-11-09T06:00:00Z', // 当地 14:00 落地
+    stayDateKey: '2026-11-09',
+  });
+  const w = new JourneyWorld({
+    cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '北京', spotSchedulingMode: 'auto' },
+    dataDir: dir, botName: '大肥鱼', now: () => new Date('2026-11-09T06:30:00Z'),
+  });
+  await w.start(fakeHost());
+  assert.equal(w.plan.shape, 'arrival', '到达日落地应是 arrival shape');
+  assert.equal(w.plan.beats.filter((b) => b.kind === 'activity').length, 0,
+    `auto 模式到达日中转城仍排了景点：${JSON.stringify(w.plan.beats.filter((b) => b.kind === 'activity').map((b) => b.what))}`);
+  assert.equal(w.plan.beats.filter((b) => b.kind === 'night').length, 0, 'auto 模式到达日中转城仍排了酒店夜游');
+  assert.ok(w.plan.lodging, 'bare 不能把 plan.lodging 置空');
   await w.stop?.();
 });
 
@@ -303,4 +325,79 @@ test('Bug-3 改点到 11:30 后冷重启，applyPlanPatches 不让 12:30 复活'
   assert.equal(lunches[0].at, 11.5, '12:30 的午饭格复活了');
   assert.equal(w2.st.lifeEffectLedger.scheduledMeals.length, 1, '重启后预约也不该复活成两条');
   await w2.stop?.();
+});
+
+test('Bug-3 过去时刻改点被拒，原生午饭不倒拨也不当场发饱腹（P1-2）', async () => {
+  // 当地 12:00（原生午饭 12:30），改到 11:30 —— 已经过去 30 分钟。
+  const { w, dir } = await seat('2026-11-09T04:00:00Z', '2026-11-09');
+  const restore = stubFetch(okPois);
+  try {
+    const r = await w.tools().find((t) => t.name === 'journey_eat').handler({ dish: '火锅', time: '11:30' });
+    assert.equal(r.isError, true, `过去时刻该被拒：${r.text}`);
+    const lunch = w.plan.beats.find((b) => b.kind === 'lunch');
+    assert.equal(lunch?.at, 12.5, `原生午饭被倒拨到 ${lunch?.at}`);
+    assert.equal(tickets(dir).filter((x) => x.note === '旅途正餐').length, 0, '不该当场发饱腹');
+    assert.equal(w.st.lifeEffectLedger.scheduledMeals.length, 0, '报错不该留下预约');
+  } finally {
+    restore();
+    await w.stop?.();
+  }
+});
+
+test('Bug-3 到达日 19:30 晚饭传「晚饭」不被倒拨到已过去的 18:30（P1-2）', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'jr-2210-b3-dinner-'));
+  writeFileSync(join(dir, 'life-state.json'), '{}', 'utf8');
+  const w = new JourneyWorld({
+    cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '兰州', amapKey: 'test-key', spotSchedulingMode: 'auto' },
+    dataDir: dir, botName: '大肥鱼', now: () => new Date('2026-11-09T10:45:00Z'), // 当地 18:45
+  });
+  w.st = { ...w.st, phase: 'staying', hereId: 'chongqing', stayStartedAt: '2026-11-09T09:30:00Z', stayDateKey: '2026-11-09' };
+  await w.rebuildPlan(new Date('2026-11-09T09:30:00Z'), 'arrival', 17.5);
+  const before = w.plan.beats.find((b) => b.kind === 'dinner')?.at;
+  const restore = stubFetch(okPois);
+  try {
+    const r = await w.tools().find((t) => t.name === 'journey_eat').handler({ dish: '火锅', time: '晚饭' });
+    const after = w.plan.beats.find((b) => b.kind === 'dinner')?.at;
+    assert.equal(after, before, `晚饭被倒拨：${before} → ${after}；回执 ${r.text}`);
+    assert.equal(tickets(dir).filter((x) => x.note === '旅途正餐').length, 0, '不该当场发饱腹');
+  } finally {
+    restore();
+    await w.stop?.();
+  }
+});
+
+test('Bug-3 报错调用不销毁原有合法预约（P1-3）', async () => {
+  const { w } = await seat('2026-11-09T03:20:00Z', '2026-11-09');
+  const restore = stubFetch(okPois);
+  try {
+    const eat = w.tools().find((t) => t.name === 'journey_eat');
+    await eat.handler({ dish: '海肠捞饭', time: '午饭' });
+    const id = w.st.lifeEffectLedger.scheduledMeals[0].mealId;
+    const rErr = await eat.handler({ dish: '海肠捞饭', time: '09:00' }); // 过去时刻 → 报错
+    assert.equal(rErr.isError, true, `09:00 在 11:20 该报错：${rErr.text}`);
+    const meals = w.st.lifeEffectLedger.scheduledMeals;
+    assert.equal(meals.length, 1, `报错把合法午饭预约清掉了：${JSON.stringify(meals)}`);
+    assert.equal(meals[0].mealId, id, '原预约的 mealId 被换了');
+    assert.equal(meals[0].at, 12.5);
+  } finally {
+    restore();
+    await w.stop?.();
+  }
+});
+
+test('Bug-3 同菜跨早餐/晚餐不互相删除（P1-3）', async () => {
+  // 当地 06:00（2026-11-08T22:00Z）—— 两顿都还没到点。
+  const { w } = await seat('2026-11-08T22:00:00Z', '2026-11-09');
+  const restore = stubFetch(okPois);
+  try {
+    const eat = w.tools().find((t) => t.name === 'journey_eat');
+    await eat.handler({ dish: '牛肉面', time: '早饭' });
+    await eat.handler({ dish: '牛肉面', time: '晚饭' });
+    const meals = w.st.lifeEffectLedger.scheduledMeals;
+    assert.equal(meals.length, 2, `同菜跨餐次不该互相删除：${JSON.stringify(meals)}`);
+    assert.deepEqual(meals.map((m) => m.mealPeriod).sort(), ['breakfast', 'dinner']);
+  } finally {
+    restore();
+    await w.stop?.();
+  }
 });

@@ -1247,7 +1247,12 @@ export function planDay(args: {
   spotSchedulingMode?: 'free' | 'auto';
 }): DayPlan {
   const { city, dateKey, shape, lodging } = args;
-  const freeMode = (args.spotSchedulingMode ?? 'auto') === 'free';
+  /*
+   * bare（返程中转城）与 free 同口径：只排作息/三餐/落脚，不自动生成景点与夜游。
+   * 原来 `shape === 'arrival'` 分支在 `if (args.bare)` 之前就 `return finish()`，
+   * 中转城落地当天（含到达日冷重启）即使传了 bare 仍照排星海广场 —— 这里从源头堵住。
+   */
+  const freeMode = (args.spotSchedulingMode ?? 'auto') === 'free' || args.bare === true;
   const rnd = args.rnd ?? Math.random;
   const dayIdx = args.dayIndex ?? 0;
   const travelStyleTags = tagsOfAxis(args.styleTags, 'travel');
@@ -1620,6 +1625,8 @@ export function planDay(args: {
 
   const stayIn = (at: number, text: string): void => {
     push(at, 'hotel', text);
+    /* bare 只留落脚这一格，绝不再按酒店设施生成夜游/健身房（同时保留 plan.lodging 非空）。 */
+    if (args.bare) return;
     /*
      * **21 点及以后到店，只写进房间和睡。**
      *

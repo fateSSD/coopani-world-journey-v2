@@ -3448,7 +3448,11 @@ export class JourneyWorld implements World {
          * 走到家这一刻手上已经没有这个信息，不留这一笔就一律算成「待够了」。
          */
         await this.flushPendingStayReview(now, here, moment.decimal, moment.dateKey, lifeSch);
-        if (returnNightsHere >= 1) await this.goHome(now, here, this.st.returnReason ?? 'done');
+        // 中转城次日发车必须直返家：不传 direct 会落回 pickDestination 按距离档随机拆站，
+        // 未访中转城（×3）还能压过已访的家（×1），大连→北京会被绕去承德/秦皇岛。
+        if (returnNightsHere >= 1) {
+          await this.goHome(now, here, this.st.returnReason ?? 'done', { direct: true });
+        }
         return;
       }
 
@@ -3836,13 +3840,13 @@ export class JourneyWorld implements World {
      *
      * 原来一刀切 `if (this.st.returning || ...) return '她已经在往回走了'`，
      * 连 `returning && staying && leg === null`（人滞留在返程中转城、还没上车）也救不了 ——
-     * 那句话与实际滞留自相矛盾。现在只拦「已经在直返家的那一段路上」：
-     * 任何 mode 都不再发一趟车、不再买一张票；中转停留态在下面放行 instant / travel。
+     * 那句话与实际滞留自相矛盾。现在只拦「已经在直返家的那一段路上」的**重复发车**：
+     * travel / ask 不放行；`mode="instant"` 仍要能一步到家（人已经决定立刻回）。
      */
-    if (this.st.phase === 'traveling' && this.st.leg?.toId === home.id) {
-      return { ok: false, text: '她已经在往回走了（正往家的路上，不用再叫第二次）。' };
-    }
     if (effectiveMode !== 'instant') {
+      if (this.st.phase === 'traveling' && this.st.leg?.toId === home.id) {
+        return { ok: false, text: '她已经在往回走了（正往家的路上，不用再发一趟车；如需立刻到家请传 `mode="instant"`）。' };
+      }
       if (this.st.returning && this.st.phase === 'staying') {
         /* 中转停留态：还没上车，travel 就是「现在发车直返」，不能报「已经在往回走」。 */
         if (effectiveMode === 'ask') {
@@ -5915,6 +5919,12 @@ export class JourneyWorld implements World {
     if (last.kind === 'arrive') return false;
     const key = `${moment.dateKey}|${last.kind}|${last.at}`;
     if (key === this.st.lastBeatKey) return false;
+    /* 与 advanceBeats 同口径：持久去重 + 同日单调水位，避免特殊重建下预判与实际投递打架。 */
+    if ((this.st.sentBeatKeys ?? []).includes(key)) return false;
+    const prevParts = this.st.lastBeatKey ? String(this.st.lastBeatKey).split('|') : null;
+    const pushedAt = prevParts && prevParts[0] === moment.dateKey && Number.isFinite(Number(prevParts[2]))
+      ? Number(prevParts[2]) : null;
+    if (pushedAt !== null && last.at <= pushedAt + 1e-6) return false;
     const prevKey = this.st.lastBeatKey;
     let fullMissed = due;
     if (prevKey && prevKey.startsWith(`${moment.dateKey}|`)) {
