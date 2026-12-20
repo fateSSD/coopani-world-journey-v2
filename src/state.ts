@@ -31,7 +31,7 @@ import {
   type PetsMap, type TasteMap,
 } from './travel-memory.ts';
 import { ROOM_TYPE_IDS, roomTypeForTier, roomTypeOf, type RoomTypeId } from './plan/lodging.ts';
-import { TRAVEL_SLEEP_TTL_MS, type TravelSleepSlice } from './sleep-arbitration.ts';
+import { TRAVEL_SLEEP_TTL_MS, type TravelSleepSlice, type ValidSleepSegment } from './sleep-arbitration.ts';
 
 export type Phase = 'home' | 'traveling' | 'staying';
 
@@ -811,6 +811,10 @@ export interface TripState {
   pendingReturnBundles: readonly ReturnBundle[];
   /** 单 37：P1 旅行睡眠切片（固定起点 14h TTL，后续 tick 绝不顺延滑动）。 */
   travelSleepSlice: TravelSleepSlice | null;
+  /** 单 37 返修：同次有效睡段历史（自然到点醒/早醒区间，醒来按历史有效区间幂等结算恢复一次）。 */
+  validSleepSegments?: readonly ValidSleepSegment[];
+  /** 单 37 返修：离开住宿/换城/归家后仍保留待回执或待退差的住宿账本（按 stayKey 索引，终态后移除）。 */
+  preservedStayLedgers?: Readonly<Record<string, StayLodging>>;
   /** 单 37 对齐补丁：已处理/已通知过的终态回执 pendingId（按 pendingId 去重 rejected 终态回执与旧 failed 双写，跨重启持久）。 */
   handledPendingReceiptIds?: readonly string[];
   /**
@@ -1022,6 +1026,8 @@ export function initialState(homeId: string): TripState {
     lodging: null,
     pendingReturnBundles: [],
     travelSleepSlice: null,
+    validSleepSegments: [],
+    preservedStayLedgers: {},
     handledPendingReceiptIds: [],
     roadMarks: [],
     ateKeys: [],
@@ -1224,7 +1230,7 @@ function normalizeTravelSleepSlice(raw: unknown): TravelSleepSlice | null {
   const startedAtMs = Number(o.startedAtMs);
   if (!Number.isFinite(startedAtMs)) return null;
   const expiresAtMs = Number.isFinite(Number(o.expiresAtMs)) ? Number(o.expiresAtMs) : startedAtMs + TRAVEL_SLEEP_TTL_MS;
-  const endReason = o.endReason === 'early_wake' || o.endReason === 'expired' || o.endReason === 'home' || o.endReason === 'session_replaced'
+  const endReason = o.endReason === 'early_wake' || o.endReason === 'natural_wake' || o.endReason === 'expired' || o.endReason === 'home' || o.endReason === 'session_replaced'
     ? o.endReason
     : null;
   return {
@@ -1233,11 +1239,56 @@ function normalizeTravelSleepSlice(raw: unknown): TravelSleepSlice | null {
     sleepTag: typeof o.sleepTag === 'string' ? o.sleepTag : '',
     roomTypeId: typeof o.roomTypeId === 'string' && o.roomTypeId ? o.roomTypeId : null,
     ...(typeof o.modeId === 'string' && o.modeId ? { modeId: o.modeId } : {}),
+    ...(typeof o.legId === 'string' && o.legId ? { legId: o.legId.slice(0, 80) } : {}),
+    ...(typeof o.rideId === 'string' && o.rideId ? { rideId: o.rideId.slice(0, 80) } : {}),
     startedAtMs: Math.round(startedAtMs),
     expiresAtMs: Math.round(expiresAtMs),
+    ...(Number.isFinite(Number(o.plannedWakeAtMs)) ? { plannedWakeAtMs: Math.round(Number(o.plannedWakeAtMs)) } : {}),
     ...(Number.isFinite(Number(o.endedAtMs)) ? { endedAtMs: Number(o.endedAtMs) } : { endedAtMs: null }),
     endReason,
   };
+}
+
+function normalizeValidSleepSegments(raw: unknown): ValidSleepSegment[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ValidSleepSegment[] = [];
+  for (const x of raw) {
+    if (!x || typeof x !== 'object' || Array.isArray(x)) continue;
+    const o = x as Record<string, unknown>;
+    if (typeof o.sleepSessionId !== 'string' || !o.sleepSessionId.trim()) continue;
+    const startedAtMs = Number(o.startedAtMs);
+    const endedAtMs = Number(o.endedAtMs);
+    if (!Number.isFinite(startedAtMs) || !Number.isFinite(endedAtMs)) continue;
+    const wakeReason = o.wakeReason === 'early_wake' || o.wakeReason === 'home' || o.wakeReason === 'expired'
+      ? o.wakeReason
+      : 'natural_wake';
+    out.push({
+      sleepSessionId: o.sleepSessionId.trim().slice(0, 120),
+      startedAtMs: Math.round(startedAtMs),
+      endedAtMs: Math.round(endedAtMs),
+      roomTypeId: typeof o.roomTypeId === 'string' && o.roomTypeId ? o.roomTypeId.slice(0, 64) : null,
+      sleepTag: typeof o.sleepTag === 'string' ? o.sleepTag.slice(0, 80) : '',
+      ...(typeof o.legId === 'string' && o.legId ? { legId: o.legId.slice(0, 80) } : {}),
+      wakeReason,
+    });
+  }
+  return out.slice(-100);
+}
+
+function normalizePreservedStayLedgers(raw: unknown): Record<string, StayLodging> {
+  const out: Record<string, StayLodging> = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  let count = 0;
+  for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
+    if (count >= 30) break;
+    const ledger = normalizeStayLodging(val, 1);
+    if (!ledger) continue;
+    const stayKey = ledger.stayKey || key;
+    if (!stayKey) continue;
+    out[stayKey] = { ...ledger, stayKey };
+    count += 1;
+  }
+  return out;
 }
 
 function normalizeReturnBundles(raw: unknown): ReturnBundle[] {
@@ -1254,15 +1305,14 @@ function normalizeReturnBundles(raw: unknown): ReturnBundle[] {
     const rec: Record<string, unknown> = { bundleItemId: id, kind };
     for (const [k, v] of Object.entries(o)) {
       if (k === 'bundleItemId' || k === 'kind') continue;
-      if (typeof v === 'string') rec[k] = v.slice(0, 300);
+      if (typeof v === 'string') rec[k] = v.slice(0, 2000);
       else if (typeof v === 'number' && Number.isFinite(v)) rec[k] = v;
       else if (typeof v === 'boolean') rec[k] = v;
-      else if (Array.isArray(v)) rec[k] = v.filter((y): y is string => typeof y === 'string').slice(0, 10);
+      else if (Array.isArray(v)) rec[k] = v.filter((y): y is string => typeof y === 'string').slice(0, 50);
     }
     return rec as ReturnBundleItem;
   };
   for (const rawBundle of raw) {
-    if (out.length >= 20) break;
     if (!rawBundle || typeof rawBundle !== 'object' || Array.isArray(rawBundle)) continue;
     const b = rawBundle as Record<string, unknown>;
     if (typeof b.tripId !== 'string' || !b.tripId.trim()) continue;
@@ -1270,7 +1320,7 @@ function normalizeReturnBundles(raw: unknown): ReturnBundle[] {
     if (out.some((x) => x.tripId === tripId)) continue;
     const list = (key: string, kind: ReturnBundleItem['kind']): ReturnBundleItem[] => {
       const arr = Array.isArray(b[key]) ? (b[key] as unknown[]) : [];
-      return arr.slice(0, 60).map((x, i) => normItem(x, kind, tripId, i)).filter((x): x is ReturnBundleItem => !!x);
+      return arr.map((x, i) => normItem(x, kind, tripId, i)).filter((x): x is ReturnBundleItem => !!x);
     };
     out.push({
       tripId,
@@ -1637,6 +1687,9 @@ export class StateStore {
       /* 单 37：多趟离线归途队列与 P1 旅行睡眠切片。 */
       pendingReturnBundles: normalizeReturnBundles(r.pendingReturnBundles),
       travelSleepSlice: normalizeTravelSleepSlice(r.travelSleepSlice),
+      validSleepSegments: normalizeValidSleepSegments(r.validSleepSegments ?? r.sleepSegments),
+      sleepSegments: normalizeValidSleepSegments(r.sleepSegments ?? r.validSleepSegments),
+      preservedStayLedgers: normalizePreservedStayLedgers(r.preservedStayLedgers),
       handledPendingReceiptIds: Array.isArray(r.handledPendingReceiptIds)
         ? [...new Set((r.handledPendingReceiptIds as unknown[])
             .filter((x): x is string => typeof x === 'string' && !!x.trim())

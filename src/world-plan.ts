@@ -886,6 +886,20 @@ export const planMethods: Record<string, any> = {
       const prevNights = prevLedger?.stayNights ?? {};
       const stayNights: Record<string, StayNightRecord> = { ...prevNights };
       if (!stayNights[nightDateKey] && !override) stayNights[nightDateKey] = seedNight();
+      // 单 37 返修：换城/新住宿覆盖旧账本前，把仍有挂起回执/在途扣费/未结退差的旧住宿账本归档保存，
+      // 终态回执到达后仍可核对与清理（跨换城/归家保留待处理账本）。
+      const oldAll = this.st.lodging;
+      if (oldAll && (oldAll.cityId !== c.id || oldAll.stayKey !== stayKey)) {
+        const oldNights = Object.values(oldAll.stayNights ?? {});
+        const needsPreserve = Boolean(oldAll.pendingLodgingChange)
+          || oldNights.some((n) => Boolean(n?.pendingDelta || n?.pendingChargeIds?.length || Object.keys(n?.pendingCharges ?? {}).length || (n?.consumed !== true && (Number(n?.confirmedPaidAmount) - Number(n?.refundedAmount)) > 0)));
+        if (needsPreserve) {
+          this.st = {
+            ...this.st,
+            preservedStayLedgers: { ...(this.st.preservedStayLedgers ?? {}), [oldAll.stayKey]: oldAll },
+          };
+        }
+      }
       this.st = {
         ...this.st,
         lodging: {
@@ -2482,7 +2496,7 @@ export const planMethods: Record<string, any> = {
           ...n,
           pendingDelta: {
             pendingId,
-            delta: shares[dk] ?? 0,
+            delta: Math.round(deltaByKey[dk] ?? shares[dk] ?? 0),
             changeVersion,
             targetRoomTypeId: nextRt,
             targetPrice: nextPrice,
@@ -2533,6 +2547,7 @@ export const planMethods: Record<string, any> = {
         stayKey,
         changeVersion,
         nightDateKeys: paidKeys,
+        nightDeltas: Object.fromEntries(paidKeys.map((dk) => [dk, Math.round(deltaByKey[dk] ?? 0)])),
         ...(this.st.tripId ? { tripId: this.st.tripId } : {}),
         ...(paymentRefs ? { paymentRefs } : {}),
         ...(refundKey ? { refundKey } : {}),
@@ -2541,15 +2556,12 @@ export const planMethods: Record<string, any> = {
       };
     } else {
       for (const dk of paidKeys) {
-        const d = deltaByKey[dk] ?? 0;
+        const d = Math.round(deltaByKey[dk] ?? 0);
         const n = newNights[dk]!;
-        newNights[dk] = {
-          ...n,
-          roomTypeId: nextRt,
-          price: nextPrice,
-          confirmedPaidAmount: Math.max(0, n.confirmedPaidAmount + d),
-          refundedAmount: d < 0 ? Math.max(0, n.refundedAmount - d) : n.refundedAmount,
-        };
+        // 单 37 返修：升价只增加 confirmedPaidAmount，降价只累加 refundedAmount（净付各只生效一次）。
+        newNights[dk] = d >= 0
+          ? { ...n, roomTypeId: nextRt, price: nextPrice, confirmedPaidAmount: Math.max(0, n.confirmedPaidAmount + d) }
+          : { ...n, roomTypeId: nextRt, price: nextPrice, refundedAmount: Math.max(0, n.refundedAmount - d) };
       }
     }
     const newLedger: StayLodging = {
@@ -2569,7 +2581,13 @@ export const planMethods: Record<string, any> = {
           ? { pledge: { ...this.st.pledge, roomTypeId: rollbackSnapshot.pledgeRoomTypeId ?? curRt } }
           : {}),
       };
-      await this.rebuildPlan(this.worldNow(), 'full', 0, here, curVal);
+      const prevSuppress = (this as any)._suppressPersist;
+      (this as any)._suppressPersist = true;
+      try {
+        await this.rebuildPlan(this.worldNow(), 'full', 0, here, curVal);
+      } finally {
+        (this as any)._suppressPersist = prevSuppress;
+      }
       this.st = { ...this.st, lodging: baselineLodging };
       this.persist();
     };
@@ -2580,7 +2598,13 @@ export const planMethods: Record<string, any> = {
       ...(this.cfg.moneyEnabled ? { spent: Math.max(0, nextSpent) } : {}),
       ...(oldPledge ? { pledge: { ...oldPledge, roomTypeId: nextRt } } : {}),
     };
-    await this.rebuildPlan(this.worldNow(), 'full', 0, here, nextVal);
+    const prevSuppress = (this as any)._suppressPersist;
+    (this as any)._suppressPersist = true;
+    try {
+      await this.rebuildPlan(this.worldNow(), 'full', 0, here, nextVal);
+    } finally {
+      (this as any)._suppressPersist = prevSuppress;
+    }
     this.st = {
       ...this.st,
       lodging: { ...newLedger, value: lodgingValueOf(nextVal) },

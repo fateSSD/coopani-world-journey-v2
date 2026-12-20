@@ -18,10 +18,32 @@ export interface TravelSleepSlice {
   readonly sleepTag: string;
   readonly roomTypeId: string | null;
   readonly modeId?: string;
+  /** 行程/车次 ID 单独存字段（睡眠会话 ID 必须与 Life 真实 sleepSessionId 一致）。 */
+  readonly legId?: string | null;
+  readonly rideId?: string | null;
+  readonly tripId?: string | null;
+  readonly stayKey?: string | null;
   readonly startedAtMs: number;
+  /** Life 已知的本次自然到点醒时刻（真实入睡起点的 planned wake）。 */
+  readonly plannedWakeAtMs?: number | null;
   readonly expiresAtMs: number;
   readonly endedAtMs?: number | null;
-  readonly endReason?: 'early_wake' | 'expired' | 'home' | 'session_replaced' | null;
+  readonly endReason?: 'early_wake' | 'natural_wake' | 'expired' | 'home' | 'session_replaced' | null;
+}
+
+/** 单 37 返修：同次有效睡段历史（醒来按历史有效区间幂等结算恢复一次，不延长实时 P1）。 */
+export interface ValidSleepSegment {
+  readonly sleepSessionId: string;
+  /** 与 Life `SleepSegmentRecord.sessionId` 对齐的别名。 */
+  readonly sessionId?: string;
+  readonly startedAtMs: number;
+  readonly endedAtMs: number;
+  readonly durationMs?: number;
+  readonly roomTypeId: string | null;
+  readonly sleepTag: string;
+  readonly legId?: string | null;
+  readonly wakeReason: 'natural_wake' | 'early_wake' | 'home' | 'expired';
+  readonly naturalWake?: boolean;
 }
 
 /** Life 侧 home-decor 卧室家具的 nightDecayRelief（只读镜像；用于 P2 与 P1 归零对照）。 */
@@ -63,6 +85,7 @@ export interface LifeSleepStateLike {
   readonly sleepSessionId?: string | null;
   readonly lastSleepWake?: { readonly sessionId?: string; readonly reason?: 'enough' | 'hungry' | 'short' | string } | null;
   readonly earlyWakeSessionId?: string | null;
+  readonly validSleepSegments?: readonly ValidSleepSegment[];
   readonly atHome?: boolean;
 }
 
@@ -147,41 +170,96 @@ export function resolveSleepArbitrationSlice(
   const asleep = lifeIsAsleep(state, nowMs);
   const slice = journeyView?.travelSleepSlice ?? null;
   const phase = String(journeyView?.phase ?? 'home');
-  const stateSession = state?.sleepSessionId ? String(state.sleepSessionId) : null;
+  const stateSession = typeof state?.sleepSessionId === 'string' && state.sleepSessionId.trim()
+    ? state.sleepSessionId.trim()
+    : null;
+  const rawSliceSession = slice && typeof slice.sleepSessionId === 'string' ? slice.sleepSessionId.trim() : '';
+  // 单 37 返修：空/缺失 Life 会话绝不命中 P1；必须同一非空 sleepSessionId；
+  // 旧档 synthetic ride:/stay: 仅在真实睡段与切片时间窗重叠时按共同规则迁移到当前真实会话与真实起点。
+  let timingStart = slice ? Number(slice.startedAtMs) : NaN;
+  let timingExpires = slice && Number.isFinite(Number(slice.expiresAtMs)) ? Number(slice.expiresAtMs) : NaN;
+  let legacySynthetic = false;
+  if (slice && stateSession && rawSliceSession) {
+    if (/^(?:ride|stay):/.test(rawSliceSession)) {
+      const realFrom = Date.parse(String(state?.asleepFrom ?? ''));
+      const sliceStart = Number(slice.startedAtMs);
+      const sliceExp = Number.isFinite(Number(slice.expiresAtMs)) ? Number(slice.expiresAtMs) : sliceStart + TRAVEL_SLEEP_TTL_MS;
+      const overlap = Number.isFinite(realFrom)
+        && (!Number.isFinite(sliceStart) || sliceStart <= realFrom + TRAVEL_SLEEP_TTL_MS)
+        && (!Number.isFinite(sliceExp) || sliceExp >= realFrom);
+      if (overlap) {
+        legacySynthetic = true;
+        timingStart = realFrom;
+        timingExpires = realFrom + TRAVEL_SLEEP_TTL_MS;
+      }
+    }
+  }
   const sameSession = Boolean(
     slice
-    && slice.sleepSessionId
-    && (!stateSession || stateSession === slice.sleepSessionId),
+    && rawSliceSession
+    && stateSession
+    && (legacySynthetic || stateSession === rawSliceSession),
   );
+  const effectiveSession = stateSession;
+  const naturalEndMs = slice && slice.endReason === 'natural_wake' && Number.isFinite(Number(slice.endedAtMs))
+    ? Number(slice.endedAtMs)
+    : null;
+  const hasNaturalHistory = Boolean(slice && naturalEndMs !== null && nowMs < naturalEndMs);
+  // 自然到点醒的历史有效区间可结算恢复；真早醒/过期/回家/换会话立即释放。
   const earlyWake = Boolean(
     slice
-    && (state?.earlyWakeSessionId === slice.sleepSessionId
-      || (state?.lastSleepWake?.sessionId === slice.sleepSessionId && state?.lastSleepWake?.reason !== 'enough')),
+    && effectiveSession
+    && (state?.earlyWakeSessionId === effectiveSession
+      || (state?.lastSleepWake?.sessionId === effectiveSession
+        && state?.lastSleepWake?.reason !== 'enough'
+        && slice.endReason !== 'natural_wake')),
+  );
+  const sliceUsable = Boolean(
+    slice
+    && (slice.active
+      || slice.endReason === 'natural_wake'
+      || slice.endReason == null)
+    && slice.endReason !== 'early_wake'
+    && slice.endReason !== 'expired'
+    && slice.endReason !== 'home'
+    && slice.endReason !== 'session_replaced',
+  );
+  const validWindowEnd = slice
+    ? Math.min(
+        Number.isFinite(timingExpires) ? timingExpires : Infinity,
+        naturalEndMs !== null ? naturalEndMs : Infinity,
+      )
+    : -Infinity;
+  const inWindow = Boolean(
+    slice
+    && Number.isFinite(timingStart)
+    && Number.isFinite(timingExpires)
+    && nowMs >= timingStart
+    && nowMs < validWindowEnd,
   );
   const base = {
     asleep,
-    sleepSessionId: slice?.sleepSessionId ?? null,
+    sleepSessionId: effectiveSession ?? slice?.sleepSessionId ?? null,
     sleepTag: slice?.sleepTag ?? null,
     roomTypeId: slice?.roomTypeId ?? null,
-    startedAtMs: slice?.startedAtMs ?? null,
-    expiresAtMs: slice?.expiresAtMs ?? null,
+    startedAtMs: Number.isFinite(timingStart) ? timingStart : (slice?.startedAtMs ?? null),
+    expiresAtMs: Number.isFinite(timingExpires) ? timingExpires : (slice?.expiresAtMs ?? null),
   };
 
   const p1 = Boolean(
     slice
-    && slice.active
+    && sliceUsable
     && sameSession
-    && asleep
-    && !earlyWake
     && phase !== 'home'
-    && Number.isFinite(slice.expiresAtMs)
-    && nowMs >= slice.startedAtMs
-    && nowMs < slice.expiresAtMs,
+    && !earlyWake
+    && inWindow
+    && (asleep || hasNaturalHistory),
   );
   if (p1 && slice) {
     const appliedIds = new Set(journeyView?.appliedSleepSessionIds ?? []);
     const recovery = nightRecoveryForRoom(slice.roomTypeId ?? journeyView?.roomTypeId);
-    const shouldApply = !appliedIds.has(slice.sleepSessionId);
+    const recoverySession = effectiveSession ?? slice.sleepSessionId;
+    const shouldApply = !appliedIds.has(recoverySession);
     return {
       level: 'P1_travel',
       ...base,
@@ -190,9 +268,11 @@ export function resolveSleepArbitrationSlice(
       nightRecovery: recovery,
       sleepLinkUnlocked: false,
       bedLayerPngSlot: null,
-      recoveryAppliedKey: shouldApply ? slice.sleepSessionId : null,
+      recoveryAppliedKey: shouldApply ? recoverySession : null,
       shouldApplyRecovery: shouldApply,
-      reason: '旅行睡眠 P1：同日 sleepSessionId、未早醒、非居家、固定起点 14h 内',
+      reason: hasNaturalHistory && !asleep
+        ? '旅行睡眠 P1（自然到点醒历史有效睡段，醒点幂等结算恢复一次）'
+        : '旅行睡眠 P1：同 sleepSessionId、未早醒、非居家、固定起点 14h 内',
     };
   }
 
@@ -246,6 +326,11 @@ export function buildTravelSleepSlice(input: {
   sleepTag: string;
   roomTypeId?: string | null;
   modeId?: string;
+  legId?: string | null;
+  rideId?: string | null;
+  tripId?: string | null;
+  stayKey?: string | null;
+  plannedWakeAtMs?: number | null;
   startedAtMs: number;
   existing?: TravelSleepSlice | null;
 }): TravelSleepSlice {
@@ -259,6 +344,11 @@ export function buildTravelSleepSlice(input: {
       sleepTag: input.sleepTag,
       roomTypeId: input.roomTypeId ?? null,
       ...(input.modeId ? { modeId: input.modeId } : {}),
+      ...(input.legId !== undefined ? { legId: input.legId ?? null } : {}),
+      ...(input.rideId !== undefined ? { rideId: input.rideId ?? null } : {}),
+      ...(input.tripId !== undefined ? { tripId: input.tripId ?? null } : {}),
+      ...(input.stayKey !== undefined ? { stayKey: input.stayKey ?? null } : {}),
+      ...(Number.isFinite(Number(input.plannedWakeAtMs)) ? { plannedWakeAtMs: Math.round(Number(input.plannedWakeAtMs)) } : {}),
       expiresAtMs: startedAtMs + TRAVEL_SLEEP_TTL_MS,
       endedAtMs: null,
       endReason: null,
@@ -270,6 +360,11 @@ export function buildTravelSleepSlice(input: {
     sleepTag: input.sleepTag,
     roomTypeId: input.roomTypeId ?? null,
     ...(input.modeId ? { modeId: input.modeId } : {}),
+    ...(input.legId !== undefined ? { legId: input.legId ?? null } : {}),
+    ...(input.rideId !== undefined ? { rideId: input.rideId ?? null } : {}),
+    ...(input.tripId !== undefined ? { tripId: input.tripId ?? null } : {}),
+    ...(input.stayKey !== undefined ? { stayKey: input.stayKey ?? null } : {}),
+    ...(Number.isFinite(Number(input.plannedWakeAtMs)) ? { plannedWakeAtMs: Math.round(Number(input.plannedWakeAtMs)) } : {}),
     startedAtMs,
     expiresAtMs: startedAtMs + TRAVEL_SLEEP_TTL_MS,
     endedAtMs: null,

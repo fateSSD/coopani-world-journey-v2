@@ -853,9 +853,11 @@ test('37-10 多趟离线归途队列：两趟保留不覆盖；Life ackedReturnT
     // Life 单写者 ACK（只写 life-public.json）：确认 trip-A + 确认 trip-B 的一条照片
     const lifePub = JSON.parse(readFileSync(join(dir, 'life-public.json'), 'utf8'));
     const photoBIds = bundleB.photos.map((x) => x.bundleItemId);
-    const photoBId = photoBIds[0];
+    const tripAItemIds = [
+      ...bundleA.souvenirs, ...bundleA.photos, ...bundleA.tasteNotes, ...bundleA.specialtyPacks,
+    ].map((x) => x.bundleItemId);
     lifePub.ackedReturnTripIds = ['trip-A'];
-    lifePub.ackedReturnItemIds = photoBIds;
+    lifePub.ackedReturnItemIds = [...tripAItemIds, ...photoBIds];
     writeFileSync(join(dir, 'life-public.json'), JSON.stringify(lifePub, null, 2), 'utf8');
     await w.syncReturnBundleAcks();
     assert.equal(w.st.pendingReturnBundles.length, 1, '只裁剪已确认的 trip-A');

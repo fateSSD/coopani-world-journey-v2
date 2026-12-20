@@ -4004,6 +4004,9 @@ export class JourneyWorld implements World {
      * 而「打了 5 次工还是没钱」这句话恰好只能说给「被迫回家」那一种听。
      */
     const stints = this.st.workStints;
+    if (this.st.phase === 'staying' && typeof (this as any).finalizeLodgingOnLeave === 'function') {
+      (this as any).finalizeLodgingOnLeave(now, from);
+    }
     /*
      * 本趟到访城市快照要在清空 tripVisited **之前**截下来 ——
      * 回家后 `journey-public.json` 仍要能告诉模拟鱼生「上一趟去过哪些城」，
@@ -4538,13 +4541,13 @@ export class JourneyWorld implements World {
       }
     }
 
+    if (this.st.phase === 'staying') (this as any).finalizeLodgingOnLeave?.(now, from);
     this.st = {
       ...this.st,
       phase: 'traveling',
       leg,
       car: nextCar,
-      tripVisited: this.st.tripVisited.includes(to.id) ? this.st.tripVisited : [...this.st.tripVisited, to.id],
-      lastBeatKey: null,
+      tripVisited: this.st.tripVisited.includes(to.id) ? this.st.tripVisited : [...this.st.tripVisited, to.id],      lastBeatKey: null,
       roadMarks: [],
       stayDateKey: null,
       stayStartedAt: null,
@@ -4694,8 +4697,16 @@ export class JourneyWorld implements World {
 
 
   private persist(): boolean {
+    if ((this as any)._suppressPersist) return true;
     const err = this.store.save(this.st);
-    if (err) this.log?.warn(err);
+    if (err) {
+      /*
+       * 单 37 返修：存盘失败时绝不写公开投影/记忆/后续状态投影 —— 成功前保持旧文件与旧内存一致。
+       * 调用方负责恢复内存对象（这一步没法替它决定）。
+       */
+      this.log?.warn(err);
+      return false;
+    }
     /*
      * 记忆单独一份文件。
      *
@@ -4714,7 +4725,7 @@ export class JourneyWorld implements World {
     if (bad) this.log?.warn(bad);
     // 公开快照跟着一起写。三个写点同一个出口，才不会出现「快照落后于状态」的窗口。
     this.writePublic();
-    return !err;
+    return true;
   }
 
 
