@@ -1504,6 +1504,8 @@ export const webUiMethods: Record<string, any> = {
           price: this.plan.lodging.price,
           name: this.plan.lodging.name ?? '',
           address: this.plan.lodging.address ?? '',
+          roomTypeId: this.plan.lodging.roomTypeId ?? '',
+          priceQuality: this.plan.lodging.priceQuality ?? 'unverified',
         }
         : null,
       sunrise: this.st.phase === 'staying'

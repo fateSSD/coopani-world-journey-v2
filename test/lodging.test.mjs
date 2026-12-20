@@ -170,7 +170,7 @@ test('换房：记账关着也能换（这就是「两种模式都打开」）',
   } finally { restore(); }
 });
 
-test('换房：记账开着时差价照实记', async () => {
+test('换房：记账开着时逐夜已付台账更新房型价，未付夜不在换房当刻重复记差价', async () => {
   const { world, restore } = await boot(staying('tianshui'), { moneyEnabled: true, budget: 5000 });
   try {
     const before = world.plan.lodging;
@@ -178,7 +178,15 @@ test('换房：记账开着时差价照实记', async () => {
     assert.match(out.text, /换到/, `没换成：${out.text}`);
     const after = world.plan.lodging;
     assert.ok(after.price > before.price, `要「住好点」，价没涨：${before.price} → ${after.price}`);
-    assert.equal(world.st.spent, after.price - before.price, '差价没记进花销');
+    assert.equal(after.priceQuality, 'unverified');
+    assert.ok(after.roomTypeId);
+    // 单 37：未付夜换房只更新未来房型与单晚房价，0 笔即时差价票；后续逐夜按新价统一结算。
+    assert.equal(world.st.spent, 0, '未付夜换房不得在当刻重复记差价');
+    const curNight = world.st.lodging.stayNights[world.plan.dateKey];
+    assert.ok(curNight);
+    assert.equal(curNight.price, after.price);
+    assert.equal(curNight.roomTypeId, after.roomTypeId);
+    assert.equal(curNight.confirmedPaidAmount, 0);
   } finally { restore(); }
 });
 

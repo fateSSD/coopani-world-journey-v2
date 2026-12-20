@@ -30,6 +30,8 @@ import {
   normalizePets, normalizeTaste, emptyTaste,
   type PetsMap, type TasteMap,
 } from './travel-memory.ts';
+import { ROOM_TYPE_IDS, roomTypeForTier, roomTypeOf, type RoomTypeId } from './plan/lodging.ts';
+import { TRAVEL_SLEEP_TTL_MS, type TravelSleepSlice } from './sleep-arbitration.ts';
 
 export type Phase = 'home' | 'traveling' | 'staying';
 
@@ -185,6 +187,8 @@ export interface Pledge {
    * **它只是偏好，不是票**：动身时若那种走法不可用或买不起，仍按 `pickMode` 挑，
    * 并在回执里说清换了什么。
    */
+  /** 单 37：同行期间当前住宿房型（换房/回滚同步刷新）。 */
+  readonly roomTypeId?: string;
   readonly modeId?: ModeId;
 }
 
@@ -362,12 +366,87 @@ export interface LifeEffectLedger {
  * 判据：**酒店是「她住进去」这个动作的结果，不是每天重算的参数。**
  * 定了就定住，只有三种情况该变：用户让她换（`journey_lodging`）、换城市、她重新入住。
  */
+/** 单 37：逐夜在途差价/退差。 */
+export interface StayNightPendingDelta {
+  readonly pendingId: string;
+  readonly delta: number;
+  readonly changeVersion: number;
+  readonly targetRoomTypeId: string;
+  readonly targetPrice: number;
+}
+
+/** 单 37：逐夜计费台账（严格区分已确认实付与在途待付）。 */
+export interface StayNightRecord {
+  roomTypeId: string;
+  price: number;
+  confirmedPaidAmount: number;
+  confirmedPendingIds: string[];
+  refundedAmount: number;
+  pendingDelta?: StayNightPendingDelta | null;
+  consumed?: boolean;
+  /** 在途的日常逐夜扣费（尚未收到 Life 终态回执）。 */
+  pendingChargeIds?: string[];
+  /** pendingChargeId → 该票原始金额与日期（回执 applied/rejected 对账用）。 */
+  pendingCharges?: Record<string, { amount: number; dateKey: string; changeVersion: number }>;
+}
+
+/** 单 37：当前住宿挂起的换房（串行门控 + 失败/拒绝回滚快照）。 */
+export interface PendingLodgingChange {
+  readonly pendingId: string;
+  readonly kind: 'travel_basic' | 'travel_refund';
+  readonly stayKey: string;
+  readonly changeVersion: number;
+  readonly delta: number;
+  readonly fromLodging: Record<string, unknown>;
+  readonly toLodging: Record<string, unknown>;
+  readonly targetRoomTypeId: string;
+  readonly targetPrice: number;
+  readonly nightDateKeys: string[];
+  readonly paymentRefs?: { pendingId: string; dateKey: string }[];
+  readonly refundKey?: string;
+  readonly compKey?: string;
+  readonly requestedAtMs: number;
+  readonly rollbackSnapshot: {
+    readonly lodging: StayLodging | null;
+    readonly planLodging: Record<string, unknown> | null;
+    readonly spent: number;
+    readonly stayNights: Record<string, StayNightRecord>;
+    readonly pledgeRoomTypeId: string | null;
+    readonly hadPledge: boolean;
+  };
+}
+
+/** 单 37：多趟离线归途带回队列条目（只写文字摘要与场景标签，不暴露像素）。 */
+export interface ReturnBundleItem {
+  readonly bundleItemId: string;
+  readonly kind: 'souvenir' | 'photo' | 'tasteNote' | 'specialtyPack';
+  readonly [k: string]: unknown;
+}
+
+export interface ReturnBundle {
+  readonly tripId: string;
+  readonly returnAt: string;
+  readonly homeCityId: string;
+  readonly souvenirs: readonly ReturnBundleItem[];
+  readonly photos: readonly ReturnBundleItem[];
+  readonly tasteNotes: readonly ReturnBundleItem[];
+  readonly specialtyPacks: readonly ReturnBundleItem[];
+}
+
 export interface StayLodging {
   readonly cityId: string;
   /** 这次入住的标识（城市 + 落脚时刻）。变了就是新的一次入住。 */
   readonly stayKey: string;
+  /** 单 37：最近一次换房版本号（从 0 起，每次成功发起换房 +1）。 */
+  readonly changeVersion?: number;
+  /** 单 37：逐夜已付/待付台账。 */
+  readonly stayNights?: Record<string, StayNightRecord>;
+  /** 单 37：挂起中、尚未收到终态回执的换房。 */
+  readonly pendingLodgingChange?: PendingLodgingChange | null;
   readonly value: {
     readonly tier: string;
+    readonly roomTypeId?: string;
+    readonly priceQuality?: string;
     readonly kind: string;
     readonly name?: string;
     readonly address?: string;
@@ -728,6 +807,10 @@ export interface TripState {
   ownerPlans: OwnerPlanSegment[];
   /** 这次入住住的是哪家（2026-11-09）。空 = 还没定下来。 */
   lodging: StayLodging | null;
+  /** 单 37：多趟离线归途带回队列（按 tripId 追加，绝不互相覆盖；Life ACK 后裁剪已确认趟）。 */
+  pendingReturnBundles: readonly ReturnBundle[];
+  /** 单 37：P1 旅行睡眠切片（固定起点 14h TTL，后续 tick 绝不顺延滑动）。 */
+  travelSleepSlice: TravelSleepSlice | null;
   /**
    * 上一段的行进方向（度，0 = 正北）。
    *
@@ -935,6 +1018,8 @@ export function initialState(homeId: string): TripState {
     planPatches: [],
     ownerPlans: [],
     lodging: null,
+    pendingReturnBundles: [],
+    travelSleepSlice: null,
     roadMarks: [],
     ateKeys: [],
     lifeEffectLedger: { sentKeys: [], bathDoneDays: [], scheduledMeals: [] },
@@ -961,6 +1046,240 @@ export function initialState(homeId: string): TripState {
     inviteSeen: [],
     inviteNotice: null,
   };
+}
+
+/** 单 37：旧 StayLodging 迁移与逐夜台账/挂起换房白名单读回。 */
+function normalizeStayLodging(raw: unknown, depth = 0): StayLodging | null {
+  const o = raw as Partial<StayLodging> | null | undefined;
+  if (!o || typeof o !== 'object') return null;
+  const v = o.value as Partial<StayLodging['value']> | null | undefined;
+  if (!v || typeof v !== 'object') return null;
+  if (typeof o.cityId !== 'string' || typeof o.stayKey !== 'string') return null;
+  if (typeof v.kind !== 'string' || typeof v.price !== 'number' || !Number.isFinite(v.price) || typeof v.feel !== 'string') return null;
+  const tierRaw = String(v.tier ?? 'budget');
+  const tier = tierRaw === 'budget' || tierRaw === 'view' || tierRaw === 'luxury' || tierRaw === 'dingy'
+    ? tierRaw
+    : 'budget';
+  const roomTypeId = typeof v.roomTypeId === 'string' && (ROOM_TYPE_IDS as readonly string[]).includes(v.roomTypeId)
+    ? v.roomTypeId
+    : roomTypeForTier(tier).id;
+  const amen = Array.isArray(v.amen)
+    ? (v.amen as unknown[]).filter((x): x is string => typeof x === 'string')
+    : [];
+  const around = Array.isArray(v.around)
+    ? (v.around as unknown[]).flatMap((x) => {
+        const a = x as { n?: unknown; km?: unknown } | null;
+        return a && typeof a.n === 'string' && typeof a.km === 'number'
+          ? [{ n: a.n, km: a.km }]
+          : [];
+      })
+    : [];
+  const changeVersion = Number.isFinite(Number(o.changeVersion)) && Number(o.changeVersion) >= 0
+    ? Math.floor(Number(o.changeVersion))
+    : 0;
+  const stayNights = normalizeStayNights((o as { stayNights?: unknown }).stayNights, roomTypeId);
+  const pendingLodgingChange = depth > 0 ? null : normalizePendingLodgingChange((o as { pendingLodgingChange?: unknown }).pendingLodgingChange);
+  return {
+    cityId: o.cityId,
+    stayKey: o.stayKey,
+    changeVersion,
+    stayNights,
+    pendingLodgingChange,
+    value: {
+      tier,
+      roomTypeId,
+      priceQuality: 'unverified',
+      kind: v.kind,
+      ...(typeof v.name === 'string' && v.name ? { name: v.name } : {}),
+      ...(typeof v.address === 'string' && v.address ? { address: v.address } : {}),
+      price: v.price,
+      feel: v.feel,
+      ...(amen.length ? { amen } : {}),
+      ...(around.length ? { around } : {}),
+    },
+  };
+}
+
+function normalizeStayNights(raw: unknown, fallbackRoomTypeId: string): Record<string, StayNightRecord> {
+  const out: Record<string, StayNightRecord> = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [dk, val] of Object.entries(raw as Record<string, unknown>)) {
+    if (!dk || typeof val !== 'object' || val === null || Array.isArray(val)) continue;
+    const r = val as Record<string, unknown>;
+    const price = Number(r.price);
+    const rt = typeof r.roomTypeId === 'string' && (ROOM_TYPE_IDS as readonly string[]).includes(r.roomTypeId)
+      ? r.roomTypeId
+      : fallbackRoomTypeId;
+    const confirmedPendingIds = Array.isArray(r.confirmedPendingIds)
+      ? [...new Set((r.confirmedPendingIds as unknown[]).filter((x): x is string => typeof x === 'string' && !!x))]
+      : [];
+    const pdRaw = r.pendingDelta;
+    let pendingDelta: StayNightPendingDelta | null = null;
+    if (pdRaw && typeof pdRaw === 'object' && !Array.isArray(pdRaw)) {
+      const p = pdRaw as Record<string, unknown>;
+      if (typeof p.pendingId === 'string' && p.pendingId) {
+        pendingDelta = {
+          pendingId: p.pendingId,
+          delta: Number.isFinite(Number(p.delta)) ? Math.round(Number(p.delta)) : 0,
+          changeVersion: Number.isFinite(Number(p.changeVersion)) ? Math.floor(Number(p.changeVersion)) : 0,
+          targetRoomTypeId: typeof p.targetRoomTypeId === 'string' && p.targetRoomTypeId ? p.targetRoomTypeId : rt,
+          targetPrice: Number.isFinite(Number(p.targetPrice)) ? Math.round(Number(p.targetPrice)) : Math.max(0, Math.round(Number.isFinite(price) ? price : 0)),
+        };
+      }
+    }
+    const pendingChargeIds = Array.isArray(r.pendingChargeIds)
+      ? [...new Set((r.pendingChargeIds as unknown[]).filter((x): x is string => typeof x === 'string' && !!x))]
+      : [];
+    const pendingCharges: Record<string, { amount: number; dateKey: string; changeVersion: number }> = {};
+    if (r.pendingCharges && typeof r.pendingCharges === 'object' && !Array.isArray(r.pendingCharges)) {
+      for (const [pid, pc] of Object.entries(r.pendingCharges as Record<string, unknown>)) {
+        if (!pid || !pc || typeof pc !== 'object') continue;
+        const c = pc as Record<string, unknown>;
+        pendingCharges[pid] = {
+          amount: Number.isFinite(Number(c.amount)) ? Math.round(Number(c.amount)) : 0,
+          dateKey: typeof c.dateKey === 'string' && c.dateKey ? c.dateKey : dk,
+          changeVersion: Number.isFinite(Number(c.changeVersion)) ? Math.floor(Number(c.changeVersion)) : 0,
+        };
+      }
+    }
+    const numOr0 = (x: unknown): number => (Number.isFinite(Number(x)) && Number(x) > 0 ? Number(x) : 0);
+    out[dk] = {
+      roomTypeId: rt,
+      price: Number.isFinite(price) && price >= 0 ? price : 0,
+      confirmedPaidAmount: numOr0(r.confirmedPaidAmount),
+      confirmedPendingIds,
+      refundedAmount: numOr0(r.refundedAmount),
+      pendingDelta,
+      consumed: r.consumed === true,
+      ...(pendingChargeIds.length ? { pendingChargeIds } : {}),
+      ...(Object.keys(pendingCharges).length ? { pendingCharges } : {}),
+    };
+  }
+  return out;
+}
+
+function normalizePendingLodgingChange(raw: unknown): PendingLodgingChange | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const o = raw as Record<string, unknown>;
+  if (typeof o.pendingId !== 'string' || !o.pendingId) return null;
+  if (o.kind !== 'travel_basic' && o.kind !== 'travel_refund') return null;
+  if (typeof o.stayKey !== 'string' || !o.stayKey) return null;
+  const rs = o.rollbackSnapshot && typeof o.rollbackSnapshot === 'object'
+    ? (o.rollbackSnapshot as Record<string, unknown>)
+    : {};
+  const rsLodging = normalizeStayLodging(rs.lodging, 1);
+  const rsPlanLodging = rs.planLodging && typeof rs.planLodging === 'object' && !Array.isArray(rs.planLodging)
+    ? (rs.planLodging as Record<string, unknown>)
+    : null;
+  const refs = Array.isArray(o.paymentRefs)
+    ? (o.paymentRefs as unknown[]).flatMap((x) => {
+        if (!x || typeof x !== 'object') return [];
+        const r = x as Record<string, unknown>;
+        return typeof r.pendingId === 'string' && r.pendingId && typeof r.dateKey === 'string' && r.dateKey
+          ? [{ pendingId: r.pendingId, dateKey: r.dateKey }]
+          : [];
+      })
+    : undefined;
+  return {
+    pendingId: o.pendingId,
+    kind: o.kind,
+    stayKey: o.stayKey,
+    changeVersion: Number.isFinite(Number(o.changeVersion)) ? Math.floor(Number(o.changeVersion)) : 0,
+    delta: Number.isFinite(Number(o.delta)) ? Math.round(Number(o.delta)) : 0,
+    fromLodging: o.fromLodging && typeof o.fromLodging === 'object' && !Array.isArray(o.fromLodging)
+      ? (o.fromLodging as Record<string, unknown>)
+      : {},
+    toLodging: o.toLodging && typeof o.toLodging === 'object' && !Array.isArray(o.toLodging)
+      ? (o.toLodging as Record<string, unknown>)
+      : {},
+    targetRoomTypeId: typeof o.targetRoomTypeId === 'string' && o.targetRoomTypeId
+      ? o.targetRoomTypeId
+      : roomTypeForTier('budget').id,
+    targetPrice: Number.isFinite(Number(o.targetPrice)) ? Math.round(Number(o.targetPrice)) : 0,
+    nightDateKeys: Array.isArray(o.nightDateKeys)
+      ? (o.nightDateKeys as unknown[]).filter((x): x is string => typeof x === 'string' && !!x)
+      : [],
+    ...(refs?.length ? { paymentRefs: refs } : {}),
+    ...(typeof o.refundKey === 'string' && o.refundKey ? { refundKey: o.refundKey } : {}),
+    ...(typeof o.compKey === 'string' && o.compKey ? { compKey: o.compKey } : {}),
+    requestedAtMs: Number.isFinite(Number(o.requestedAtMs)) ? Number(o.requestedAtMs) : 0,
+    rollbackSnapshot: {
+      lodging: rsLodging,
+      planLodging: rsPlanLodging,
+      spent: Number.isFinite(Number(rs.spent)) ? Math.round(Number(rs.spent)) : 0,
+      stayNights: normalizeStayNights(rs.stayNights, rsLodging?.value?.roomTypeId ?? roomTypeForTier('budget').id),
+      pledgeRoomTypeId: typeof rs.pledgeRoomTypeId === 'string' && rs.pledgeRoomTypeId ? rs.pledgeRoomTypeId : null,
+      hadPledge: rs.hadPledge === true,
+    },
+  };
+}
+
+function normalizeTravelSleepSlice(raw: unknown): TravelSleepSlice | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const o = raw as Record<string, unknown>;
+  if (typeof o.sleepSessionId !== 'string' || !o.sleepSessionId) return null;
+  const startedAtMs = Number(o.startedAtMs);
+  if (!Number.isFinite(startedAtMs)) return null;
+  const expiresAtMs = Number.isFinite(Number(o.expiresAtMs)) ? Number(o.expiresAtMs) : startedAtMs + TRAVEL_SLEEP_TTL_MS;
+  const endReason = o.endReason === 'early_wake' || o.endReason === 'expired' || o.endReason === 'home' || o.endReason === 'session_replaced'
+    ? o.endReason
+    : null;
+  return {
+    active: o.active === true,
+    sleepSessionId: o.sleepSessionId,
+    sleepTag: typeof o.sleepTag === 'string' ? o.sleepTag : '',
+    roomTypeId: typeof o.roomTypeId === 'string' && o.roomTypeId ? o.roomTypeId : null,
+    ...(typeof o.modeId === 'string' && o.modeId ? { modeId: o.modeId } : {}),
+    startedAtMs: Math.round(startedAtMs),
+    expiresAtMs: Math.round(expiresAtMs),
+    ...(Number.isFinite(Number(o.endedAtMs)) ? { endedAtMs: Number(o.endedAtMs) } : { endedAtMs: null }),
+    endReason,
+  };
+}
+
+function normalizeReturnBundles(raw: unknown): ReturnBundle[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ReturnBundle[] = [];
+  const usedItemIds = new Set<string>();
+  const normItem = (x: unknown, kind: ReturnBundleItem['kind'], tripId: string, idx: number): ReturnBundleItem | null => {
+    if (!x || typeof x !== 'object' || Array.isArray(x)) return null;
+    const o = x as Record<string, unknown>;
+    let id = typeof o.bundleItemId === 'string' ? o.bundleItemId.trim() : '';
+    if (!id) id = `${tripId}:${kind}:${idx}:${String(o.instanceId ?? o.photoId ?? o.itemId ?? o.dishName ?? '').slice(0, 40)}`;
+    if (usedItemIds.has(id)) return null;
+    usedItemIds.add(id);
+    const rec: Record<string, unknown> = { bundleItemId: id, kind };
+    for (const [k, v] of Object.entries(o)) {
+      if (k === 'bundleItemId' || k === 'kind') continue;
+      if (typeof v === 'string') rec[k] = v.slice(0, 300);
+      else if (typeof v === 'number' && Number.isFinite(v)) rec[k] = v;
+      else if (typeof v === 'boolean') rec[k] = v;
+      else if (Array.isArray(v)) rec[k] = v.filter((y): y is string => typeof y === 'string').slice(0, 10);
+    }
+    return rec as ReturnBundleItem;
+  };
+  for (const rawBundle of raw) {
+    if (out.length >= 20) break;
+    if (!rawBundle || typeof rawBundle !== 'object' || Array.isArray(rawBundle)) continue;
+    const b = rawBundle as Record<string, unknown>;
+    if (typeof b.tripId !== 'string' || !b.tripId.trim()) continue;
+    const tripId = b.tripId.trim().slice(0, 80);
+    if (out.some((x) => x.tripId === tripId)) continue;
+    const list = (key: string, kind: ReturnBundleItem['kind']): ReturnBundleItem[] => {
+      const arr = Array.isArray(b[key]) ? (b[key] as unknown[]) : [];
+      return arr.slice(0, 60).map((x, i) => normItem(x, kind, tripId, i)).filter((x): x is ReturnBundleItem => !!x);
+    };
+    out.push({
+      tripId,
+      returnAt: typeof b.returnAt === 'string' && b.returnAt ? b.returnAt : new Date(0).toISOString(),
+      homeCityId: typeof b.homeCityId === 'string' ? b.homeCityId : '',
+      souvenirs: list('souvenirs', 'souvenir'),
+      photos: list('photos', 'photo'),
+      tasteNotes: list('tasteNotes', 'tasteNote'),
+      specialtyPacks: list('specialtyPacks', 'specialtyPack'),
+    });
+  }
+  return out;
 }
 
 export class StateStore {
@@ -1202,6 +1521,7 @@ export class StateStore {
           ...(modeId ? { modeId } : {}),
           ...(pausedTravelMs ? { pausedTravelMs } : {}),
           ...(pausedWaitMs ? { pausedWaitMs } : {}),
+          ...(typeof o.roomTypeId === 'string' && o.roomTypeId ? { roomTypeId: o.roomTypeId.slice(0, 32) } : {}),
         };
       })(),
       spent: Number.isFinite(Number(r.spent)) && Number(r.spent) >= 0 ? Math.round(Number(r.spent)) : 0,
@@ -1310,46 +1630,10 @@ export class StateStore {
        * 老状态里没有这一项 —— 读不到就是「还没定」，不是「没住过」。
        * 校验到字段一级：这份文件用户能手改，一个坏项不该让整份 state 报废。
        */
-      lodging: (() => {
-        const o = r.lodging as Partial<StayLodging> | null | undefined;
-        if (!o || typeof o !== 'object') return null;
-        const v = o.value as Partial<StayLodging['value']> | null | undefined;
-        if (!v || typeof v !== 'object') return null;
-        if (typeof o.cityId !== 'string' || typeof o.stayKey !== 'string') return null;
-        if (typeof v.kind !== 'string' || typeof v.price !== 'number' || typeof v.feel !== 'string') return null;
-        /*
-         * 白名单式读回，所以要显式放行 `amen` / `around`（2026-11-12）。
-         *
-         * 白名单本身不是错 —— 错在加了字段只改了写的那一头。
-         * 只改 `world.ts` 那处存盘，这两样照样在反序列化时被吃掉，
-         * 症状一模一样（晚上永远只剩泡澡和待屋里）。
-         */
-        const amen = Array.isArray(v.amen)
-          ? (v.amen as unknown[]).filter((x): x is string => typeof x === 'string')
-          : [];
-        const around = Array.isArray(v.around)
-          ? (v.around as unknown[]).flatMap((x) => {
-              const a = x as { n?: unknown; km?: unknown } | null;
-              return a && typeof a.n === 'string' && typeof a.km === 'number'
-                ? [{ n: a.n, km: a.km }]
-                : [];
-            })
-          : [];
-        return {
-          cityId: o.cityId,
-          stayKey: o.stayKey,
-          value: {
-            tier: String(v.tier ?? 'comfort'),
-            kind: v.kind,
-            ...(typeof v.name === 'string' && v.name ? { name: v.name } : {}),
-            ...(typeof v.address === 'string' && v.address ? { address: v.address } : {}),
-            price: v.price,
-            feel: v.feel,
-            ...(amen.length ? { amen } : {}),
-            ...(around.length ? { around } : {}),
-          },
-        };
-      })(),
+      lodging: normalizeStayLodging(r.lodging),
+      /* 单 37：多趟离线归途队列与 P1 旅行睡眠切片。 */
+      pendingReturnBundles: normalizeReturnBundles(r.pendingReturnBundles),
+      travelSleepSlice: normalizeTravelSleepSlice(r.travelSleepSlice),
       planPatches: Array.isArray(r.planPatches)
         ? (r.planPatches as unknown[]).filter((x): x is PlanPatch => {
             const o = x as Partial<PlanPatch> | null;

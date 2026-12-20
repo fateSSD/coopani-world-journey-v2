@@ -27,6 +27,103 @@ import { contradictsTier, pickHotel, type HotelPoi } from '../geo/hotels.ts';
  */
 export type LodgingTier = 'budget' | 'view' | 'luxury' | 'dingy';
 
+/** 二期 DLC 单 37：四档房型标准枚举（与旧 LodgingTier 一一映射，向后兼容）。 */
+export type RoomTypeId = 'hostel_bunk' | 'budget_std' | 'comfort_king' | 'scenic_suite';
+
+export interface RoomTypeSpec {
+  readonly id: RoomTypeId;
+  readonly tier: LodgingTier;
+  readonly label: string;
+  /** 房型价格系数（相对经济标间 1.00x）。 */
+  readonly priceCoef: number;
+  /** 结构化睡眠标签（Life / 睡眠仲裁与提示词使用）。 */
+  readonly sleepTag: string;
+  /** 夜间舒适度增量。 */
+  readonly cozyDelta: number;
+  /** 夜间疲劳额外缓解（0.15 = 15% / 0.25 = 25%）。 */
+  readonly fatigueExtraRelief: number;
+  readonly inspirationKind: 'fellow_traveler' | 'food_photo' | null;
+  /** 无可靠基准价来源，统一标注 unverified（严禁编造现实酒店品牌）。 */
+  readonly priceQuality: 'unverified';
+}
+
+export const ROOM_TYPE_IDS: readonly RoomTypeId[] = [
+  'hostel_bunk', 'budget_std', 'comfort_king', 'scenic_suite',
+];
+
+export const ROOM_TYPES: Readonly<Record<RoomTypeId, RoomTypeSpec>> = {
+  hostel_bunk: {
+    id: 'hostel_bunk',
+    tier: 'dingy',
+    label: '青旅床位',
+    priceCoef: 0.45,
+    sleepTag: 'sleep_travel_hostel',
+    cozyDelta: -3,
+    fatigueExtraRelief: 0,
+    inspirationKind: 'fellow_traveler',
+    priceQuality: 'unverified',
+  },
+  budget_std: {
+    id: 'budget_std',
+    tier: 'budget',
+    label: '经济标间',
+    priceCoef: 1.0,
+    sleepTag: 'sleep_travel_std',
+    cozyDelta: 0,
+    fatigueExtraRelief: 0,
+    inspirationKind: null,
+    priceQuality: 'unverified',
+  },
+  comfort_king: {
+    id: 'comfort_king',
+    tier: 'view',
+    label: '舒适大床',
+    priceCoef: 1.55,
+    sleepTag: 'sleep_travel_comfort',
+    cozyDelta: 4,
+    fatigueExtraRelief: 0.15,
+    inspirationKind: null,
+    priceQuality: 'unverified',
+  },
+  scenic_suite: {
+    id: 'scenic_suite',
+    tier: 'luxury',
+    label: '特色景观房',
+    priceCoef: 2.4,
+    sleepTag: 'sleep_travel_suite',
+    cozyDelta: 8,
+    fatigueExtraRelief: 0.25,
+    inspirationKind: 'food_photo',
+    priceQuality: 'unverified',
+  },
+};
+
+export function roomTypeForTier(tier: string | null | undefined): RoomTypeSpec {
+  const hit = ROOM_TYPE_IDS.map((id) => ROOM_TYPES[id]).find((x) => x.tier === tier);
+  return hit ?? ROOM_TYPES.budget_std;
+}
+
+export function roomTypeOf(idOrTierOrLodging: string | { readonly roomTypeId?: string; readonly tier?: string } | null | undefined): RoomTypeSpec {
+  if (idOrTierOrLodging && typeof idOrTierOrLodging === 'object') {
+    const id = idOrTierOrLodging.roomTypeId;
+    if (id && ROOM_TYPE_IDS.includes(id as RoomTypeId)) return ROOM_TYPES[id as RoomTypeId];
+    return roomTypeForTier(idOrTierOrLodging.tier);
+  }
+  const key = String(idOrTierOrLodging ?? '');
+  if (ROOM_TYPE_IDS.includes(key as RoomTypeId)) return ROOM_TYPES[key as RoomTypeId];
+  return roomTypeForTier(key);
+}
+
+/** 给任意旧 Lodging 补齐 roomTypeId / priceQuality（不改变已有值与价格算法）。 */
+export function withRoomType<T extends { readonly tier: string; readonly roomTypeId?: string; readonly priceQuality?: string }>(lodging: T): T & { readonly roomTypeId: RoomTypeId; readonly priceQuality: 'unverified' } {
+  const spec = roomTypeOf(lodging);
+  return {
+    ...lodging,
+    roomTypeId: spec.id,
+    priceQuality: lodging.priceQuality === 'unverified' ? 'unverified' : spec.priceQuality,
+  };
+}
+
 /**
  * 池子里的一项住处。
  *
@@ -38,6 +135,10 @@ type PoolItem = Omit<Lodging, 'tier'> & { readonly weight?: number };
 
 export interface Lodging {
   readonly tier: LodgingTier;
+  /** 二期单 37：四档房型标准枚举（缺省由 tier 推导）。 */
+  readonly roomTypeId?: RoomTypeId;
+  /** 二期单 37：无可靠基准价时统一 unverified。 */
+  readonly priceQuality?: 'unverified';
   /** 类别，不是店名。写日记时可以直接用。 */
   readonly kind: string;
   /** 真实店名（高德查到的）。**查不到就没有** —— 那就只说类别。 */
@@ -343,7 +444,7 @@ export function rollLodging(
     if (r < 0.995) return { tier: 'view', ...pick(P.view, rnd) };
     return { tier: 'dingy', ...pick(P.dingy, rnd) };
   })();
-  return { ...raw, price: withFloor(raw.tier, scaleNum(raw.price, scale)) };
+  return withRoomType({ ...raw, price: withFloor(raw.tier, scaleNum(raw.price, scale)) });
 }
 
 /** 房车自驾到站后的「车住合一」营地露营过夜方案（仅收水电桩与泊位费，省去大额酒店房费）。 */
@@ -363,13 +464,13 @@ export function camperLodging(
       : terrain?.mountain
         ? '把房车停进山脚营地接好水电，抬头能看见连片山影和夜空，车里卧铺暖和踏实，省去一晚房费。'
         : '把房车停进郊外营地接好水电，拉起遮阳棚歇脚，夜里躺在车内卧铺看天窗星空，省去一晚酒店房费。';
-  return {
+  return withRoomType({
     tier: 'view',
     kind: '房车营地露营过夜',
     price,
     feel,
     amen: ['camper'],
-  };
+  });
 }
 
 /**
@@ -494,7 +595,7 @@ export function rerollLodging(
     const list = poolOf(t);
     const fresh = list.filter((x) => x.kind !== cur.kind);
     const raw = pick(fresh.length ? fresh : list, rnd);
-    return { tier: t, ...raw, price: withFloor(t, scaleNum(raw.price, scale)) };
+    return withRoomType({ tier: t, ...raw, price: withFloor(t, scaleNum(raw.price, scale)) });
   };
 
   if (want === 'cheaper') {
@@ -505,7 +606,7 @@ export function rerollLodging(
     const cheaper = P.budget.filter((x) => scaleNum(x.price, scale) < cur.price);
     if (cheaper.length) {
       const raw = cheaper[Math.floor(rnd() * cheaper.length) % cheaper.length]!;
-      return { tier: 'budget', ...raw, price: scaleNum(raw.price, scale) };
+      return withRoomType({ tier: 'budget', ...raw, price: scaleNum(raw.price, scale) });
     }
     /*
      * 挑不出更便宜的。这时候**宁可不换**。
@@ -518,7 +619,7 @@ export function rerollLodging(
       .filter((x) => x.kind !== cur.kind && scaleNum(x.price, scale) <= cur.price);
     if (cur.tier === 'budget' && same.length) {
       const raw = same[Math.floor(rnd() * same.length) % same.length]!;
-      return { tier: 'budget', ...raw, price: scaleNum(raw.price, scale) };
+      return withRoomType({ tier: 'budget', ...raw, price: scaleNum(raw.price, scale) });
     }
     return cur;
   }
@@ -532,12 +633,12 @@ export function rerollLodging(
     const nicer = P.luxury.filter((x) => scaleNum(x.price, scale) > cur.price);
     if (nicer.length && (rich || cur.tier === 'view' || cur.tier === 'budget')) {
       const raw = pick(nicer, rnd);
-      return { tier: 'luxury', ...raw, price: scaleNum(raw.price, scale) };
+      return withRoomType({ tier: 'luxury', ...raw, price: scaleNum(raw.price, scale) });
     }
     const view = P.view.filter((x) => scaleNum(x.price, scale) > cur.price);
     if (view.length) {
       const raw = pick(view, rnd);
-      return { tier: 'view', ...raw, price: scaleNum(raw.price, scale) };
+      return withRoomType({ tier: 'view', ...raw, price: scaleNum(raw.price, scale) });
     }
     return sibling('view');
   }
@@ -568,8 +669,8 @@ export function pickAffordableNicerLodging(
     return p > cur.price && p - cur.price <= maxExtra;
   };
   const candidates: (Lodging & { weight?: number })[] = [
-    ...P.view.filter(canAfford).map((raw) => ({ tier: 'view' as const, ...raw, price: scaleNum(raw.price, scale) })),
-    ...P.luxury.filter(canAfford).map((raw) => ({ tier: 'luxury' as const, ...raw, price: scaleNum(raw.price, scale) })),
+    ...P.view.filter(canAfford).map((raw) => withRoomType({ tier: 'view' as const, ...raw, price: scaleNum(raw.price, scale) })),
+    ...P.luxury.filter(canAfford).map((raw) => withRoomType({ tier: 'luxury' as const, ...raw, price: scaleNum(raw.price, scale) })),
   ];
   if (!candidates.length) return null;
   const picked = pick(candidates, rnd);
@@ -862,8 +963,10 @@ export function withHotel(
     return Math.round(capped);
   };
   if (semantic) {
-    return {
+    return withRoomType({
       tier: base.tier,
+      roomTypeId: roomTypeOf(base).id,
+      priceQuality: 'unverified',
       kind: plainKind(semantic.kind),
       /*
        * 价格优先级：**真价 > 表里的原始价 × 城市系数 > `base.price`**。
@@ -884,14 +987,16 @@ export function withHotel(
       address: pick.address ?? '',
       ...(pick.amen?.length ? { amen: pick.amen } : {}),
       ...(pick.around?.length ? { around: pick.around } : {}),
-    };
+    });
   }
   /*
    * 没有语义匹配，直接沿用 `base` 的类别 —— 但**类别里的设施词要摘掉**，
    * `feel` 也换成房间内的。否则「温泉度假酒店 + 私汤」就这么挂到了二钻宾馆头上。
    */
-  return {
+  return withRoomType({
     ...base,
+    roomTypeId: roomTypeOf(base).id,
+    priceQuality: 'unverified',
     kind: plainKind(base.kind),
     feel: roomFeel(base.tier),
     name: pick.name,
@@ -899,5 +1004,5 @@ export function withHotel(
     ...(priceOf(pick) !== null ? { price: priceOf(pick)! } : {}),
     ...(pick.amen?.length ? { amen: pick.amen } : {}),
     ...(pick.around?.length ? { around: pick.around } : {}),
-  };
+  });
 }

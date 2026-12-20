@@ -495,6 +495,17 @@ export interface PublicInput {
   readonly outfit?: { readonly hint: string; readonly text: string; readonly dateKey: string; readonly updatedAt: string } | null;
   /** 单 34：只读公开投影——想去清单（城名/偏好标签，≤20 条×40 字、总长≤300）。 */
   readonly wishlist?: readonly string[];
+  /** 单 37：Journey 侧只读投影——多趟离线归途队列（按 tripId 追加，单写者）。 */
+  readonly pendingReturnBundles?: readonly Record<string, unknown>[];
+  /** 单 37：P1 旅行睡眠切片（固定起点 14h TTL）。 */
+  readonly travelSleepSlice?: Record<string, unknown> | null;
+  /** 单 37：提示词空间标签（换房/睡眠联动）。 */
+  readonly promptSpaceTag?: string | null;
+  /** 单 37：只读睡眠三级仲裁结果。 */
+  readonly sleepArbitration?: Record<string, unknown> | null;
+  /** 单 37：当前住宿结构化房型信息。 */
+  readonly lodgingRoomTypeId?: string | null;
+  readonly lodgingSleepTag?: string | null;
   /** 单 34：只读公开投影——当前计划路线（无计划 null）。 */
   readonly plannedRoute?: {
     readonly toCity?: string;
@@ -590,6 +601,12 @@ export function publicSnapshot(input: PublicInput): Record<string, unknown> {
     ...(input.outfit ? { outfit: { ...input.outfit } } : {}),
     ...(input.wishlist ? { wishlist: [...input.wishlist] } : {}),
     ...(input.plannedRoute !== undefined ? { plannedRoute: input.plannedRoute ? { ...input.plannedRoute } : null } : {}),
+    ...(input.pendingReturnBundles !== undefined ? { pendingReturnBundles: input.pendingReturnBundles } : {}),
+    ...(input.travelSleepSlice !== undefined ? { travelSleepSlice: input.travelSleepSlice } : {}),
+    ...(input.promptSpaceTag !== undefined ? { promptSpaceTag: input.promptSpaceTag } : {}),
+    ...(input.sleepArbitration !== undefined ? { sleepArbitration: input.sleepArbitration } : {}),
+    ...(input.lodgingRoomTypeId !== undefined ? { lodgingRoomTypeId: input.lodgingRoomTypeId } : {}),
+    ...(input.lodgingSleepTag !== undefined ? { lodgingSleepTag: input.lodgingSleepTag } : {}),
     rides: {
       supported: true,
       spendEnabled: money.enabled,

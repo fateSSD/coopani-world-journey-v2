@@ -164,6 +164,7 @@ import { planMethods, queueLifeEffectOnce } from './world-plan.ts';
 import { purseMethods } from './world-purse.ts';
 import { duoBridgeMethods } from './duo-trip-bridge.ts';
 import { webUiMethods } from './world-webui.ts';
+import { dlc2Methods } from './world-dlc2.ts';
 
 export class JourneyWorld implements World {
   [key: string]: any;
@@ -1128,6 +1129,9 @@ export class JourneyWorld implements World {
     // 人在家就该立刻站到新家，别等下趟出发才发现起点还是旧的。
     this.syncHomeCityIfChanged();
     this.persist();
+    await (this as any).reconcileFailedPendingTickets?.();
+    (this as any).syncReturnBundleAcks?.();
+    (this as any).reconcileLodgingBalance?.();
 
     /*
      * 恢复当天作息表：重启不能把「今天已经排好的表」丢掉，否则会重推早上的事件。
@@ -1157,6 +1161,7 @@ export class JourneyWorld implements World {
       void this.syncHubJourneyProfile(true);
     }
     await this.maybeAutoSwitchPrompts('boot');
+    (this as any).updateTravelSleepSlice?.(this.worldNow());
 
     this.retimer();
     /*
@@ -1523,6 +1528,8 @@ export class JourneyWorld implements World {
         this.savePayFromLifePref(prefNow);
       }
       await (this as any).reconcileFailedPendingTickets?.();
+      (this as any).reconcileLodgingBalance?.();
+      (this as any).syncReturnBundleAcks?.();
       this.warnIfPayFromLifeBlocked();
       // 在 ensureClock() 改写倍速前记下停机期间实际运行的倍速，使离线世界时长与时钟结算完全同口径。
       const prevSpeed = this.st.clock?.speed ?? this.speedNow();
@@ -1552,6 +1559,7 @@ export class JourneyWorld implements World {
       this.accumulateOnlineMs(this.worldNow(), realNowMs);
       this.markSeen(realNowMs);
       const now = this.worldNow();
+      (this as any).updateTravelSleepSlice?.(now);
       /* 单 33：free 模式超时轻提醒/轻量兜底（在 ensureClock 与对账之后、节拍推送前，ticking 闸内）。 */
       await this.tickFreeSpotScheduling(now);
       /* 单 34：消费双宠约定指令票（ensureClock 与待处理票对账之后、plan/beat 推送前，ticking 闸内；失败只 log）。 */
@@ -3219,11 +3227,23 @@ export class JourneyWorld implements World {
        * 市内交通那几块钱原来根本没进账 —— 公交两块、地铁四块，
        * 一天两趟也就十来块，但那是她真的花掉的钱。不记就是白坐。
        */
-      const dailyCost = (this.plan?.lodging.price ?? 0)
-        + MEALS_PER_DAY
+      const prevLodging = this.plan?.lodging ?? (this.st.lodging?.value as unknown as import('./plan/lodging.ts').Lodging | undefined);
+      const lodgingPrice = this.plan?.lodging.price ?? 0;
+      const otherCost = MEALS_PER_DAY
         + (this.plan?.commute.price ?? 0)
         + (this.plan?.extras.price ?? 0);
-      this.addSpent(this.st.work ? Math.round(dailyCost * WORK_COST_RATE) : dailyCost, '住宿和三餐');
+      const fullCost = lodgingPrice + otherCost;
+      const dailyCost = this.st.work ? Math.round(fullCost * WORK_COST_RATE) : fullCost;
+      const lodgingAmt = this.st.work ? Math.round(lodgingPrice * WORK_COST_RATE) : lodgingPrice;
+      const otherAmt = Math.max(0, dailyCost - lodgingAmt);
+      /* 单 37：住宿逐夜扣费统一走 life-pending（travel_basic）；餐饮/市内交通仍按原口径。 */
+      if (this.cfg.moneyEnabled && typeof (this as any).chargeStayNight === 'function' && prevLodging && this.st.lodging) {
+        if (otherAmt > 0) this.addSpent(otherAmt, '餐饮与市内交通');
+        const prevDateKey = this.st.stayDateKey ?? this.plan?.dateKey ?? moment.dateKey;
+        (this as any).chargeStayNight(prevDateKey, prevLodging, here, now, lodgingAmt);
+      } else {
+        this.addSpent(this.st.work ? Math.round(fullCost * WORK_COST_RATE) : fullCost, '住宿和三餐');
+      }
       // 还在打工就先结今天的工钱，再谈省不省 —— 顺序反了会算成「穷到换房」.
       if (this.st.work) this.earn(this.st.work.pay);
       // 钱紧的时候**换一家**。原来 `rebuildPlan` 里是 `this.plan?.lodging ?? roll()`，
@@ -3990,10 +4010,17 @@ export class JourneyWorld implements World {
      * 归途赠礼合照按 `lastTripId / lastTripCities` 找回本趟带回的纪念品。
      */
     const prevTripId = this.st.tripId;
+    const visitedForBundle = [...this.st.tripVisited];
     const lastTripCities = this.st.tripVisited.flatMap((id) => {
       const c = cityById(id);
       return c ? [{ id: c.id, name: c.name }] : [];
     });
+    const returnBundle = typeof (this as any).buildReturnBundle === 'function'
+      ? (this as any).buildReturnBundle(prevTripId, home.id, visitedForBundle, this.st.tripStartedAt ?? null)
+      : null;
+    const pendingReturnBundles = typeof (this as any).appendReturnBundle === 'function'
+      ? (this as any).appendReturnBundle(returnBundle)
+      : (this.st.pendingReturnBundles ?? []);
 
     this.st = {
       ...this.st,
@@ -4006,6 +4033,10 @@ export class JourneyWorld implements World {
       tripId: null,
       lastTripId: prevTripId,
       lastTripCities,
+      pendingReturnBundles,
+      travelSleepSlice: this.st.travelSleepSlice
+        ? { ...this.st.travelSleepSlice, active: false, endedAtMs: this.realNow().getTime(), endReason: 'home' as const }
+        : null,
       tripVisited: [],
       /* 单 33：回家后新一趟不继承景点访问账本与当日排布标记。 */
       spotVisits: [],
@@ -4662,7 +4693,7 @@ export class JourneyWorld implements World {
   }
 
 
-  private persist(): void {
+  private persist(): boolean {
     const err = this.store.save(this.st);
     if (err) this.log?.warn(err);
     /*
@@ -4683,6 +4714,7 @@ export class JourneyWorld implements World {
     if (bad) this.log?.warn(bad);
     // 公开快照跟着一起写。三个写点同一个出口，才不会出现「快照落后于状态」的窗口。
     this.writePublic();
+    return !err;
   }
 
 
@@ -5833,4 +5865,5 @@ Object.assign(
   purseMethods,
   duoBridgeMethods,
   webUiMethods,
+  dlc2Methods,
 );

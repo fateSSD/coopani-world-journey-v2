@@ -1671,6 +1671,10 @@ export const purseMethods: Record<string, any> = {
             }
           : null,
       });
+      const dlc2 = typeof (this as any).dlc2PublicProjection === 'function'
+        ? (this as any).dlc2PublicProjection() as Record<string, unknown>
+        : {};
+      Object.assign(snap, dlc2);
       const file = join(this.opts.dataDir, PUBLIC_FILE);
       const tmp = `${file}.tmp`;
       writeFileSync(tmp, `${JSON.stringify(snap, null, 2)}\n`, 'utf8');

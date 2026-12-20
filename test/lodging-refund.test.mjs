@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { JOURNEY_DEFAULTS } from '../src/config.ts';
 import { JourneyWorld } from '../src/world.ts';
-import { rerollLodging, withHotel } from '../src/plan/lodging.ts';
+import { rerollLodging, withHotel, roomTypeForTier } from '../src/plan/lodging.ts';
 import { cityById } from '../src/geo/cities.ts';
 
 function cleanupDir(dir) {
@@ -109,7 +109,7 @@ test('2. payFromLife 余额不足时换贵房绝不透支清零', async () => {
   }
 });
 
-test('3. 先换贵房后换便宜房：未结算撤条子 + 带明晰备注；已结算发 kind=refund 退差价条子', async () => {
+test('3. 换房差价统一走 life-pending：已付未住补差/退差契约 + 串行门控 + applied 解锁', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'jr-lodging-refund-'));
   const origFetch = globalThis.fetch;
   globalThis.fetch = async () => new Response(JSON.stringify({}), { status: 200 });
@@ -121,57 +121,95 @@ test('3. 先换贵房后换便宜房：未结算撤条子 + 带明晰备注；�
       now: () => new Date('2026-12-05T00:21:30+08:00'),
     });
     await w.start(makeHost());
-    writeLifePublic(dir, 5000);
+    writeLifePublic(dir, 50000);
     seedStayingXining(w, 125);
+    const dk = w.plan.dateKey;
+    const stayKey = `xining|${w.st.stayStartedAt ?? 'x'}`;
+    const rt = roomTypeForTier(w.plan.lodging.tier).id;
+    w.st = {
+      ...w.st,
+      lodging: {
+        cityId: 'xining',
+        stayKey,
+        changeVersion: 0,
+        stayNights: {
+          [dk]: { roomTypeId: rt, price: 125, confirmedPaidAmount: 125, confirmedPendingIds: ['day-orig'], refundedAmount: 0, pendingDelta: null, consumed: false },
+        },
+        pendingLodgingChange: null,
+        value: { tier: w.plan.lodging.tier, price: 125, roomTypeId: rt, priceQuality: 'unverified', kind: w.plan.lodging.kind, feel: w.plan.lodging.feel, ...(w.plan.lodging.name ? { name: w.plan.lodging.name } : {}) },
+      },
+    };
+    w.plan.lodging = { ...w.plan.lodging, roomTypeId: rt, priceQuality: 'unverified' };
 
     const origRnd = Math.random;
     Math.random = () => 0;
+    let upRes;
     try {
-      const upRes = await w.changeLodging('nicer', '洗个热水澡');
-      assert.match(upRes.text, /换到/);
-      assert.ok(w.plan.lodging.price > 125);
-      const upDiff = w.plan.lodging.price - 125;
-
-      const spendDir = join(dir, 'life-spend');
-      const afterUpFiles = readdirSync(spendDir).filter((f) => f.endsWith('.json'));
-      assert.equal(afterUpFiles.length, 1);
-      const upTicket = JSON.parse(readFileSync(join(spendDir, afterUpFiles[0]), 'utf8'));
-      assert.equal(upTicket.amount, upDiff);
-      assert.match(upTicket.note, /换酒店差价/);
-
-      // A) 尚未被 life 结算前立刻换回便宜房：直接撤回或冲减原条子
-      const downRes = await w.changeLodging('cheaper', '还是省点钱');
-      assert.match(downRes.text, /省/);
-      const downFiles = readdirSync(spendDir).filter((f) => f.endsWith('.json'));
-      const netDelta = w.plan.lodging.price - 125;
-      if (netDelta <= 0) {
-        // 原条子被彻底撤销，且若有净省则追加少量退差价
-        const refundOnly = downFiles.map((f) => JSON.parse(readFileSync(join(spendDir, f), 'utf8')));
-        assert.ok(refundOnly.every((t) => t.kind === 'refund'), '多余差价走 refund，原正扣条子已撤销');
-      } else {
-        const remTicket = JSON.parse(readFileSync(join(spendDir, downFiles[0]), 'utf8'));
-        assert.equal(remTicket.amount, netDelta, '未结条子应精确冲减到净差价');
-      }
-
-      // 清理并模拟：先把条子标成已结算，再换便宜房 -> 必须写入 kind='refund' 退款条子
-      for (const f of readdirSync(spendDir)) rmSync(join(spendDir, f));
-      w.plan.lodging = { tier: 'luxury', kind: '五星级酒店', price: 600, feel: '' };
-      writeFileSync(join(spendDir, 'sp-already.json'), JSON.stringify({ id: 'sp-already', dateKey: '2026-12-05', at: new Date().toISOString(), amount: 475, note: '换酒店差价（五星级酒店）' }), 'utf8');
-      writeFileSync(join(dir, 'life-spend-settled.json'), JSON.stringify({ v: 1, at: new Date().toISOString(), settled: [{ id: 'sp-already', status: 'applied' }] }), 'utf8');
-
-      const downAfterSettle = await w.changeLodging('cheaper', '换实惠的');
-      assert.match(downAfterSettle.text, /省/);
-      const filesAfter = readdirSync(spendDir).filter((f) => f.endsWith('.json'));
-      const tickets = filesAfter.map((f) => JSON.parse(readFileSync(join(spendDir, f), 'utf8')));
-      const refTicket = tickets.find((t) => t.kind === 'refund');
-      assert.ok(refTicket && refTicket.amount > 0, '已结算换贵房后退回便宜房必须生成 kind=refund 退款条子');
-      assert.match(refTicket.note, /换酒店退差价/);
-      assert.equal(refTicket.dateKey, '2026-12-05');
-      assert.equal(refTicket.ref, 'sp-already');
+      upRes = await w.changeLodging('nicer', '洗个热水澡');
     } finally {
       Math.random = origRnd;
     }
+    assert.match(upRes.text, /换到/);
+    assert.ok(w.plan.lodging.price > 125);
+    const upPrice = w.plan.lodging.price;
+    const upDiff = upPrice - 125;
+    const pendingDir = join(dir, 'life-pending');
+    const upTickets = readdirSync(pendingDir).filter((f) => f.endsWith('.json'));
+    assert.equal(upTickets.length, 1, '已付未住单次换房只发 1 笔 life-pending 票');
+    const upTicket = JSON.parse(readFileSync(join(pendingDir, upTickets[0]), 'utf8'));
+    assert.equal(upTicket.kind, 'travel_basic');
+    assert.equal(upTicket.amount, upDiff);
+    assert.equal(upTicket.stayKey, stayKey);
+    assert.equal(upTicket.changeVersion, 1);
+    assert.deepEqual(upTicket.nightDateKeys, [dk]);
+    assert.ok(upTicket.rollbackSnapshot, '补差票须带 rollbackSnapshot');
 
+    // 挂起未回执期间串行拦截第二次换房
+    const blocked = await w.changeLodging('cheaper', '还是省点钱');
+    assert.equal(blocked.isError, true);
+    assert.match(blocked.text, /等待回执|稍后再换/);
+
+    // 模拟 Life applied 终态回执，Journey 先 persist 再消费解锁
+    mkdirSync(join(pendingDir, 'receipts'), { recursive: true });
+    writeFileSync(join(pendingDir, 'receipts', `${upTicket.id}.json`), JSON.stringify({
+      pendingId: upTicket.id,
+      kind: 'travel_basic',
+      status: 'applied',
+      stayKey,
+      changeVersion: 1,
+      nightDateKeys: [dk],
+      nightShares: { [dk]: { ownPaid: upDiff, allowancePaid: 0 } },
+      ownPaid: upDiff,
+      settledAtMs: Date.now(),
+    }), 'utf8');
+    await w.reconcileFailedPendingTickets();
+    assert.equal(w.st.lodging.pendingLodgingChange, null, 'applied 后解锁');
+    assert.equal(w.st.lodging.stayNights[dk].confirmedPaidAmount, upPrice);
+    assert.equal(w.st.lodging.stayNights[dk].confirmedPendingIds.includes(upTicket.id), true);
+
+    // 解锁后再降房：统一走 travel_refund，携带逐夜 paymentRefs/refundKey/changeVersion
+    Math.random = () => 0;
+    let downRes;
+    try {
+      downRes = await w.changeLodging('cheaper', '还是省点钱');
+    } finally {
+      Math.random = origRnd;
+    }
+    assert.match(downRes.text, /省/);
+    const downTickets = readdirSync(pendingDir).filter((f) => f.endsWith('.json') && f !== upTickets[0]);
+    const allTickets = readdirSync(pendingDir).filter((f) => f.endsWith('.json'))
+      .map((f) => JSON.parse(readFileSync(join(pendingDir, f), 'utf8')))
+      .filter((t) => t.kind === 'travel_refund');
+    assert.equal(allTickets.length, 1, '已付夜降房应发 1 笔 travel_refund');
+    const refTicket = allTickets[0];
+    assert.ok(refTicket.amount > 0);
+    assert.match(refTicket.note, /退差价|住宿|换酒店/);
+    assert.equal(refTicket.stayKey, stayKey);
+    assert.equal(refTicket.changeVersion, 2);
+    assert.deepEqual(refTicket.nightDateKeys, [dk]);
+    assert.ok(refTicket.refundKey);
+    assert.ok(refTicket.paymentRefs.some((r) => r.pendingId === upTicket.id && r.dateKey === dk));
+    assert.ok(downTickets.length >= 0);
     await w.stop();
   } finally {
     globalThis.fetch = origFetch;
@@ -179,7 +217,7 @@ test('3. 先换贵房后换便宜房：未结算撤条子 + 带明晰备注；�
   }
 });
 
-test('4. 跨日换房退差价不误吃昨夜未结算换房条子，同日 refund 附带 dateKey 与 ref', async () => {
+test('4. 跨日/重启：已确认逐夜退差按夜持久化，不误吃昨夜已消费记录', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'jr-lodging-crossday-'));
   const origFetch = globalThis.fetch;
   globalThis.fetch = async () => new Response(JSON.stringify({}), { status: 200 });
@@ -191,20 +229,27 @@ test('4. 跨日换房退差价不误吃昨夜未结算换房条子，同日 refu
       now: () => new Date('2026-12-05T10:00:00+08:00'),
     });
     await w.start(makeHost());
-    writeLifePublic(dir, 5000);
+    writeLifePublic(dir, 50000);
     seedStayingXining(w, 600);
-    w.plan.lodging = { tier: 'luxury', kind: '五星级酒店', price: 600, feel: '' };
-
-    const spendDir = join(dir, 'life-spend');
-    mkdirSync(spendDir, { recursive: true });
-    const yestPath = join(spendDir, 'sp-yesterday.json');
-    writeFileSync(yestPath, JSON.stringify({
-      id: 'sp-yesterday',
-      at: '2026-12-04T23:30:00+08:00',
-      dateKey: '2026-12-04',
-      amount: 475,
-      note: '换酒店差价（五星级酒店）',
-    }), 'utf8');
+    const today = w.plan.dateKey;
+    const prevDay = '2026-12-04';
+    const stayKey = `xining|${w.st.stayStartedAt ?? 'x'}`;
+    const rt = roomTypeForTier(w.plan.lodging.tier).id;
+    w.st = {
+      ...w.st,
+      lodging: {
+        cityId: 'xining',
+        stayKey,
+        changeVersion: 0,
+        stayNights: {
+          [prevDay]: { roomTypeId: 'scenic_suite', price: 600, confirmedPaidAmount: 600, confirmedPendingIds: ['y-day'], refundedAmount: 0, pendingDelta: null, consumed: true },
+          [today]: { roomTypeId: 'scenic_suite', price: 600, confirmedPaidAmount: 600, confirmedPendingIds: ['today-orig'], refundedAmount: 0, pendingDelta: null, consumed: false },
+        },
+        pendingLodgingChange: null,
+        value: { tier: 'luxury', price: 600, roomTypeId: 'scenic_suite', priceQuality: 'unverified', kind: '五星级酒店', feel: '厚地毯', ...(w.plan.lodging.name ? { name: w.plan.lodging.name } : {}) },
+      },
+    };
+    w.plan.lodging = { ...w.plan.lodging, tier: 'luxury', roomTypeId: 'scenic_suite', priceQuality: 'unverified', kind: '五星级酒店', price: 600, feel: '厚地毯' };
 
     const origRnd = Math.random;
     Math.random = () => 0;
@@ -214,41 +259,37 @@ test('4. 跨日换房退差价不误吃昨夜未结算换房条子，同日 refu
     } finally {
       Math.random = origRnd;
     }
+    const newPrice = w.plan.lodging.price;
+    const pendingDir = join(dir, 'life-pending');
+    const tickets = readdirSync(pendingDir).filter((f) => f.endsWith('.json'))
+      .map((f) => JSON.parse(readFileSync(join(pendingDir, f), 'utf8')));
+    const refTicket = tickets.find((t) => t.kind === 'travel_refund');
+    assert.ok(refTicket && refTicket.amount === 600 - newPrice);
+    assert.deepEqual(refTicket.nightDateKeys, [today], '只对已确认未消费的今日夜退差');
+    assert.deepEqual(refTicket.paymentRefs, [{ pendingId: 'today-orig', dateKey: today }]);
+    assert.equal(refTicket.stayKey, stayKey);
+    assert.equal(refTicket.changeVersion, 1);
+    assert.ok(refTicket.refundKey);
+    assert.ok(!refTicket.paymentRefs.some((r) => r.pendingId === 'y-day'));
 
-    // 昨日条子不得被今日降级删除或冲减
-    assert.ok(existsSync(yestPath), '昨日未结算条子必须保留');
-    const yestAfter = JSON.parse(readFileSync(yestPath, 'utf8'));
-    assert.equal(yestAfter.amount, 475);
-
-    // 今日应独立生成带今日 dateKey 的 refund 条子
-    const tickets = readdirSync(spendDir)
-      .filter((f) => f.endsWith('.json'))
-      .map((f) => JSON.parse(readFileSync(join(spendDir, f), 'utf8')));
-    const refTicket = tickets.find((t) => t.kind === 'refund');
-    assert.ok(refTicket && refTicket.amount > 0);
-    assert.equal(refTicket.dateKey, '2026-12-05');
-
-    // 验证 lastLodgingSpend 持久化到 state.json 后，重启实例仍可关联同日 ref
-    for (const f of readdirSync(spendDir)) rmSync(join(spendDir, f));
-    w.plan.lodging = { tier: 'budget', kind: '老式招待所', price: 125, feel: '' };
-    const origRnd2 = Math.random;
-    Math.random = () => 0;
-    try {
-      await w.changeLodging('nicer', '换高档试试');
-    } finally {
-      Math.random = origRnd2;
-    }
-    const savedSpendId = w.st.lastLodgingSpend?.id;
-    assert.ok(savedSpendId, '升房后 lastLodgingSpend.id 必须写入 state');
-    await w.stop();
-
-    // 模拟已结算并删除原文件后重建实例（Core 重启）
-    for (const f of readdirSync(spendDir)) rmSync(join(spendDir, f));
-    writeFileSync(join(dir, 'life-spend-settled.json'), JSON.stringify({
-      v: 1,
-      at: new Date().toISOString(),
-      settled: [{ id: savedSpendId, status: 'applied' }],
+    // applied 回执消费后重启：消费夜记录（含 refundedAmount/pending 清零）持久化
+    mkdirSync(join(pendingDir, 'receipts'), { recursive: true });
+    writeFileSync(join(pendingDir, 'receipts', `${refTicket.id}.json`), JSON.stringify({
+      pendingId: refTicket.id,
+      kind: 'travel_refund',
+      status: 'applied',
+      stayKey,
+      changeVersion: 1,
+      nightDateKeys: [today],
+      nightShares: { [today]: { ownBack: refTicket.amount, allowBack: 0 } },
+      ownBack: refTicket.amount,
+      settledAtMs: Date.now(),
     }), 'utf8');
+    await w.reconcileFailedPendingTickets();
+    assert.equal(w.st.lodging.stayNights[today].refundedAmount, 600 - newPrice);
+    assert.equal(w.st.lodging.stayNights[prevDay].refundedAmount, 0, '昨夜已消费记录不被误改');
+    assert.equal(w.st.lodging.stayNights[prevDay].confirmedPaidAmount, 600);
+    await w.stop();
 
     const w2 = new JourneyWorld({
       cfg: { ...JOURNEY_DEFAULTS(), enabled: true, moneyEnabled: true, payFromLife: true, amapKey: '', sightUrl: '', hubUrl: '' },
@@ -257,20 +298,10 @@ test('4. 跨日换房退差价不误吃昨夜未结算换房条子，同日 refu
       now: () => new Date('2026-12-05T11:00:00+08:00'),
     });
     await w2.start(makeHost());
-    assert.equal(w2.st.lastLodgingSpend?.id, savedSpendId, '重启后必须从 state.json 恢复 lastLodgingSpend');
-    w2.plan.lodging = { tier: 'luxury', kind: '五星级酒店', price: 600, feel: '' };
-    const origRnd3 = Math.random;
-    Math.random = () => 0;
-    try {
-      await w2.changeLodging('cheaper', '重启后再降级');
-    } finally {
-      Math.random = origRnd3;
-    }
-    const ticketsAfterRestart = readdirSync(spendDir)
-      .filter((f) => f.endsWith('.json'))
-      .map((f) => JSON.parse(readFileSync(join(spendDir, f), 'utf8')));
-    const refAfterRestart = ticketsAfterRestart.find((t) => t.kind === 'refund');
-    assert.equal(refAfterRestart?.ref, savedSpendId, '重启后降级发出的 refund 必须带出持久化保存的 ref');
+    assert.equal(w2.st.lodging.value.price, newPrice);
+    assert.equal(w2.st.lodging.stayNights[today].refundedAmount, 600 - newPrice);
+    assert.equal(w2.st.lodging.stayNights[today].confirmedPendingIds.includes('today-orig'), true);
+    assert.equal(w2.st.lodging.pendingLodgingChange ?? null, null);
     await w2.stop();
   } finally {
     globalThis.fetch = origFetch;

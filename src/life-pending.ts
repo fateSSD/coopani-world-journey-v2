@@ -1,0 +1,237 @@
+/**
+ * 二期 DLC 单 37：统一 `life-pending/` 渠道（Journey 侧契约）。
+ *
+ * Journey 只写 `{dataDir}/life-pending/<pendingId>.json`（ticket），
+ * 只读 `{dataDir}/life-pending/receipts/*.json`（Life 写出的可重读终态回执）
+ * 与旧版 `{dataDir}/life-pending/failed/*.json`（回退兼容）。
+ * `life-state.json` / `life-public.json` 始终只由 Life 写。
+ */
+import {
+  existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
+
+export const LIFE_PENDING_DIR = 'life-pending';
+export const LIFE_PENDING_RECEIPTS_DIR = 'receipts';
+export const LIFE_PENDING_DONE_DIR = 'done';
+
+export type PendingTicketKind = 'travel_basic' | 'travel_refund';
+
+let pendingIdSeq = 0;
+
+/** 单调唯一票号（不依赖固定的世界/真实时钟，也不依赖可能被测试钉死的 Math.random）。 */
+export function makePendingId(prefix: string, atMs: number): string {
+  pendingIdSeq = (pendingIdSeq + 1) % 1_679_616;
+  const rnd = Math.random().toString(36).slice(2, 8) || 'r';
+  return `${prefix}-${Math.round(atMs).toString(36)}-${Date.now().toString(36)}-${pendingIdSeq.toString(36)}-${rnd}`;
+}
+
+export interface NightShareRecord {
+  readonly ownPaid?: number;
+  readonly allowancePaid?: number;
+  readonly ownBack?: number;
+  readonly allowBack?: number;
+  readonly ownRefunded?: number;
+  readonly allowanceRefunded?: number;
+}
+
+export interface PendingTicket {
+  id: string;
+  at: string;
+  source: 'journey';
+  kind: PendingTicketKind;
+  amount: number;
+  note: string;
+  stayKey: string;
+  changeVersion: number;
+  nightDateKeys: string[];
+  compKey?: string;
+  refundKey?: string;
+  paymentRefs?: { pendingId: string; dateKey: string }[];
+  rollbackSnapshot?: Record<string, unknown>;
+  rollbackRoomTypeId?: string;
+  nightShares?: Record<string, NightShareRecord>;
+  [k: string]: unknown;
+}
+
+export interface TerminalReceiptRecord {
+  pendingId: string;
+  kind: string;
+  status: 'applied' | 'rejected';
+  stayKey?: string;
+  changeVersion?: number;
+  compKey?: string;
+  refundKey?: string;
+  nightDateKeys?: string[];
+  nightShares?: Record<string, NightShareRecord>;
+  ownPaid?: number;
+  allowancePaid?: number;
+  ownBack?: number;
+  allowBack?: number;
+  reason?: string;
+  settledAtMs?: number;
+  archived?: boolean;
+  rollbackRoomTypeId?: string;
+}
+
+/** 原子写一个票文件（先写 .tmp 再 rename）。 */
+export function writePendingTicket(dataDir: string, ticket: PendingTicket): string {
+  const dir = join(dataDir, LIFE_PENDING_DIR);
+  mkdirSync(dir, { recursive: true });
+  const full = join(dir, `${ticket.id}.json`);
+  const tmp = `${full}.tmp-${process.pid}`;
+  writeFileSync(tmp, JSON.stringify(ticket, null, 2), 'utf8');
+  renameSync(tmp, full);
+  return ticket.id;
+}
+
+export function pendingTicketPath(dataDir: string, id: string): string {
+  return join(dataDir, LIFE_PENDING_DIR, `${id}.json`);
+}
+
+export function removePendingTicket(dataDir: string, id: string): void {
+  try { unlinkSync(pendingTicketPath(dataDir, id)); } catch { /* ignore */ }
+}
+
+/**
+ * 确定性整数分摊（整元）。余数按日期键升序依次 +1，保证守恒、零漂移。
+ * 返回 `dateKey -> share`。
+ */
+export function allocateNightShares(total: number, nightDateKeys: readonly string[]): Record<string, number> {
+  const keys = [...new Set(nightDateKeys.filter((k) => typeof k === 'string' && k))].sort();
+  const out: Record<string, number> = {};
+  if (!keys.length) return out;
+  const amount = Math.round(Number(total) || 0);
+  const sign = amount < 0 ? -1 : 1;
+  const abs = Math.abs(amount);
+  const base = Math.floor(abs / keys.length);
+  let rem = abs - base * keys.length;
+  for (const k of keys) {
+    const share = base + (rem > 0 ? 1 : 0);
+    if (rem > 0) rem -= 1;
+    out[k] = sign * share;
+  }
+  return out;
+}
+
+function normalizeNightShares(raw: unknown): Record<string, NightShareRecord> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: Record<string, NightShareRecord> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (!k || !v || typeof v !== 'object' || Array.isArray(v)) continue;
+    const o = v as Record<string, unknown>;
+    const pick = (key: string): number | undefined => {
+      const n = Number(o[key]);
+      return Number.isFinite(n) ? n : undefined;
+    };
+    out[k] = {
+      ...(pick('ownPaid') !== undefined ? { ownPaid: pick('ownPaid') } : {}),
+      ...(pick('allowancePaid') !== undefined ? { allowancePaid: pick('allowancePaid') } : {}),
+      ...(pick('ownBack') !== undefined ? { ownBack: pick('ownBack') } : {}),
+      ...(pick('allowBack') !== undefined ? { allowBack: pick('allowBack') } : {}),
+      ...(pick('ownRefunded') !== undefined ? { ownRefunded: pick('ownRefunded') } : {}),
+      ...(pick('allowanceRefunded') !== undefined ? { allowanceRefunded: pick('allowanceRefunded') } : {}),
+    };
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+export interface LocatedReceipt {
+  filePath: string;
+  file: string;
+  source: 'receipts' | 'failed';
+  receipt: TerminalReceiptRecord;
+}
+
+/** 读所有 Life 侧终态回执（含旧 failed 兼容）。只读，不修改任何文件。 */
+export function readTerminalReceipts(dataDir: string): LocatedReceipt[] {
+  const out: LocatedReceipt[] = [];
+  const receiptsDir = join(dataDir, LIFE_PENDING_DIR, LIFE_PENDING_RECEIPTS_DIR);
+  try {
+    for (const file of readdirSync(receiptsDir).filter((n) => n.endsWith('.json')).sort()) {
+      const filePath = join(receiptsDir, file);
+      try {
+        const raw = JSON.parse(readFileSync(filePath, 'utf8')) as Record<string, unknown>;
+        const pendingId = typeof raw?.pendingId === 'string' && raw.pendingId
+          ? raw.pendingId
+          : file.replace(/\.json$/, '');
+        const status = raw?.status === 'rejected' ? 'rejected' : 'applied';
+        const nightShares = normalizeNightShares(raw?.nightShares);
+        out.push({
+          filePath,
+          file,
+          source: 'receipts',
+          receipt: {
+            pendingId,
+            kind: typeof raw?.kind === 'string' ? raw.kind : '',
+            status,
+            ...(typeof raw?.stayKey === 'string' && raw.stayKey ? { stayKey: raw.stayKey } : {}),
+            ...(Number.isFinite(Number(raw?.changeVersion)) ? { changeVersion: Number(raw.changeVersion) } : {}),
+            ...(typeof raw?.compKey === 'string' && raw.compKey ? { compKey: raw.compKey } : {}),
+            ...(typeof raw?.refundKey === 'string' && raw.refundKey ? { refundKey: raw.refundKey } : {}),
+            ...(Array.isArray(raw?.nightDateKeys)
+              ? { nightDateKeys: (raw.nightDateKeys as unknown[]).filter((x): x is string => typeof x === 'string') }
+              : {}),
+            ...(nightShares ? { nightShares } : {}),
+            ...(Number.isFinite(Number(raw?.ownPaid)) ? { ownPaid: Number(raw.ownPaid) } : {}),
+            ...(Number.isFinite(Number(raw?.allowancePaid)) ? { allowancePaid: Number(raw.allowancePaid) } : {}),
+            ...(Number.isFinite(Number(raw?.ownBack)) ? { ownBack: Number(raw.ownBack) } : {}),
+            ...(Number.isFinite(Number(raw?.allowBack)) ? { allowBack: Number(raw.allowBack) } : {}),
+            ...(typeof raw?.reason === 'string' && raw.reason ? { reason: raw.reason } : {}),
+            ...(Number.isFinite(Number(raw?.settledAtMs)) ? { settledAtMs: Number(raw.settledAtMs) } : {}),
+            ...(raw?.archived === true ? { archived: true } : {}),
+            ...(typeof raw?.rollbackRoomTypeId === 'string' && raw.rollbackRoomTypeId
+              ? { rollbackRoomTypeId: raw.rollbackRoomTypeId }
+              : {}),
+          },
+        });
+      } catch { /* 坏回执留给下次/人工处理 */ }
+    }
+  } catch { /* 尚无目录 */ }
+  const failedDir = join(dataDir, LIFE_PENDING_DIR, 'failed');
+  try {
+    for (const file of readdirSync(failedDir).filter((n) => n.endsWith('.json')).sort()) {
+      const filePath = join(failedDir, file);
+      try {
+        const raw = JSON.parse(readFileSync(filePath, 'utf8')) as Record<string, unknown>;
+        const pendingId = typeof raw?.id === 'string' && raw.id ? raw.id : file.replace(/\.json$/, '');
+        out.push({
+          filePath,
+          file,
+          source: 'failed',
+          receipt: {
+            pendingId,
+            kind: typeof raw?.kind === 'string' ? raw.kind : 'travel_basic',
+            status: 'rejected',
+            ...(typeof raw?.stayKey === 'string' && raw.stayKey ? { stayKey: raw.stayKey } : {}),
+            ...(Number.isFinite(Number(raw?.changeVersion)) ? { changeVersion: Number(raw.changeVersion) } : {}),
+            ...(typeof raw?.failedReason === 'string' && raw.failedReason ? { reason: raw.failedReason } : {}),
+            ...(typeof raw?.rollbackRoomTypeId === 'string' && raw.rollbackRoomTypeId
+              ? { rollbackRoomTypeId: raw.rollbackRoomTypeId }
+              : {}),
+          },
+        });
+      } catch { /* ignore */ }
+    }
+  } catch { /* ignore */ }
+  return out;
+}
+
+/** 归档/清理已消费回执文件：先 persist 成功后再调用。 */
+export function archiveConsumedReceipt(dataDir: string, filePath: string, source: 'receipts' | 'failed'): void {
+  try {
+    if (source === 'receipts') {
+      const dir = join(dataDir, LIFE_PENDING_DIR, LIFE_PENDING_RECEIPTS_DIR);
+      const done = join(dir, LIFE_PENDING_DONE_DIR);
+      mkdirSync(done, { recursive: true });
+      const base = filePath.split(/[\\/]/).pop() ?? `receipt-${Date.now()}.json`;
+      const target = join(done, base);
+      try { if (existsSync(target)) unlinkSync(target); } catch { /* ignore */ }
+      renameSync(filePath, target);
+    } else {
+      unlinkSync(filePath);
+    }
+  } catch {
+    try { unlinkSync(filePath); } catch { /* ignore */ }
+  }
+}

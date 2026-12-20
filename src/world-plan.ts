@@ -30,9 +30,10 @@ import { actionsPrompt } from './pet-vocab.ts';
 import { VersionCheck } from './version-check.ts';
 import { AMAP_KEY_NAME, IMAGE_KEY_NAME, adoptKey, readKey, type KeyPorts } from './secrets.ts';
 import {
-  rollLodging, rerollLodging, pickAffordableNicerLodging, withHotel, lodgingLabel, camperLodging,
+  rollLodging, rerollLodging, pickAffordableNicerLodging, withHotel, withRoomType, roomTypeOf, roomTypeForTier, lodgingLabel, camperLodging,
   type Lodging, type LodgingWant,
 } from './plan/lodging.ts';
+import { writePendingTicket, allocateNightShares, removePendingTicket, makePendingId, type PendingTicket } from './life-pending.ts';
 import { HotelDirectory } from './geo/hotels.ts';
 import { EateryDirectory } from './geo/eatery.ts';
 import {
@@ -52,7 +53,7 @@ import { factsFor } from './geo/hotel-facts.ts';
 import { nightIn } from './geo/cities.ts';
 import { playLine } from './geo/city-play.ts';
 import { hotelNightLifeEffect, hotelNightOptions, inferHotelActionFromText, isMainBathAction, spotRideOptions } from './plan/leisure.ts';
-import { StateStore, initialState, type TripState, type HomeReason, type Pledge, type Ask, type CarTier, type PlanPatch, type LifeEffectLedger, type DayDigest } from './state.ts';
+import { StateStore, initialState, type TripState, type HomeReason, type Pledge, type Ask, type CarTier, type PlanPatch, type LifeEffectLedger, type DayDigest, type StayNightRecord, type StayLodging, type PendingLodgingChange } from './state.ts';
 import {
   PENDING_DIR, PENDING_WARN_FILES, PUBLIC_FILE, LIVE_FILE,
   readPending, settle, publicSnapshot, rideParagraph, parseLive,
@@ -858,22 +859,45 @@ export const planMethods: Record<string, any> = {
      */
     const facts = isCamperLodging ? [] : factsFor(c.id);
     // 已经挂过真名的房型不必再查一次（同一个地方住几天就是同一家）。
-    const pois = (isCamperLodging || base.name) ? null : (facts.length ? facts : await this.hotels.hotels(c));
-    const lodging = isCamperLodging
-      ? base
-      : withHotel(base, pois, seededRandom(`${seed}|hotel`), c.priceIdx, c.country !== 'CN');
+    const pois = (isCamperLodging || base.name || override) ? null : (facts.length ? facts : await this.hotels.hotels(c));
+    const lodging = withRoomType(override
+      ? override
+      : (isCamperLodging
+        ? base
+        : withHotel(base, pois, seededRandom(`${seed}|hotel`), c.priceIdx, c.country !== 'CN')));
     /*
      * 定下来就记住。`override` 是用户明确要求换（`journey_lodging`），要覆盖旧的。
      * 只有这两种情况写盘 —— 普通重算不写，免得每次重建都落一次文件。
      */
     if (override || !pinned || heal.healed) {
+      const prevLedger = this.st.lodging && this.st.lodging.cityId === c.id && this.st.lodging.stayKey === stayKey
+        ? this.st.lodging
+        : null;
+      const nightDateKey = moment.dateKey;
+      const seedNight = (): StayNightRecord => ({
+        roomTypeId: roomTypeOf(lodging).id,
+        price: lodging.price,
+        confirmedPaidAmount: 0,
+        confirmedPendingIds: [],
+        refundedAmount: 0,
+        pendingDelta: null,
+        consumed: false,
+      });
+      const prevNights = prevLedger?.stayNights ?? {};
+      const stayNights: Record<string, StayNightRecord> = { ...prevNights };
+      if (!stayNights[nightDateKey] && !override) stayNights[nightDateKey] = seedNight();
       this.st = {
         ...this.st,
         lodging: {
           cityId: c.id,
           stayKey,
+          changeVersion: prevLedger?.changeVersion ?? 0,
+          stayNights,
+          pendingLodgingChange: prevLedger?.pendingLodgingChange ?? null,
           value: {
             tier: lodging.tier,
+            roomTypeId: roomTypeOf(lodging).id,
+            priceQuality: 'unverified',
             kind: lodging.kind,
             price: lodging.price,
             feel: lodging.feel,
@@ -2278,7 +2302,7 @@ export const planMethods: Record<string, any> = {
    * 3. **换完就说清「今晚就住这儿」。** 不提醒的话，她下一句还会提上一家的名字，
    *    而那个名字已经不在时间轴上了。
    */
-  async changeLodging(want: string, reason: string): Promise<{ text: string }> {
+  async changeLodging(want: string, reason: string): Promise<{ text: string; isError?: boolean }> {
     const here = this.cityOrNull(this.st.hereId);
     if (!here || this.st.phase !== 'staying' || !this.plan) {
       return {
@@ -2288,12 +2312,19 @@ export const planMethods: Record<string, any> = {
     const cur = this.plan.lodging;
     const w: LodgingWant = want === 'cheaper' || want === 'nicer' ? want : 'any';
 
+    const serialGate = Boolean(
+      this.st.lodging?.pendingLodgingChange
+      || Object.values(this.st.lodging?.stayNights ?? {}).some((n) => Boolean(n?.pendingDelta)),
+    );
+    if (serialGate) {
+      return {
+        text: '上一笔换房差价仍在等待回执结算，请稍后再换（等 life 回执落地后会自动解锁）。',
+        isError: true,
+      };
+    }
+
     const base = rerollLodging(cur, Math.random, this.isTight(), here.priceIdx, w,
       this.purseRich(), here.country !== 'CN', terrainOf(here));
-    /*
-     * 「换便宜点」但已经到底了：`rerollLodging` 会原样返回。
-     * 这时候**不要假装换了**，也不要为了「换」而涨价 —— 直说一句就够。
-     */
     if (base.kind === cur.kind && base.price === cur.price) {
       return {
         text: `${lodgingLabel(cur)} 已经是这一带最便宜的了（一晚 ${cur.price} 块），今晚先住这儿。`
@@ -2302,60 +2333,281 @@ export const planMethods: Record<string, any> = {
     }
     this.hotels.setKey(this.amapKey());
     this.eateries.setKey(this.amapKey());
-    /*
-     * **换房时要排掉现在这家。**
-     *
-     * 2026-11-09 修：同档真店常常只有两三家（县城更少），随机抽很容易抽回原处 ——
-     * 用户看到的是「说换了，房没变」。排掉当前店名再抽，抽不到就是抽不到（那说明这一带就这几家）。
-     */
     const facts = factsFor(here.id).filter((f) => f.name !== cur.name);
-    const pois = base.name ? null : (facts.length ? facts : await this.hotels.hotels(here).catch(() => null));
     const abroad = here.country !== 'CN';
-    let next = withHotel(base, pois, Math.random, here.priceIdx, abroad);
+    const pois = base.name ? null : (facts.length ? facts : await this.hotels.hotels(here).catch(() => null));
+    let next = withRoomType(withHotel(base, pois, Math.random, here.priceIdx, abroad));
+
+    const curVal = withRoomType(cur as Lodging);
+    const stayKey = `${here.id}|${this.st.stayStartedAt ?? 'x'}`;
+    const dateKey = this.plan.dateKey;
+    const curRt = roomTypeOf(curVal).id;
+    const lodgingValueOf = (l: Lodging): StayLodging['value'] => ({
+      tier: l.tier,
+      roomTypeId: roomTypeOf(l).id,
+      priceQuality: 'unverified',
+      kind: l.kind,
+      price: l.price,
+      feel: l.feel,
+      ...(l.name ? { name: l.name } : {}),
+      ...(l.address ? { address: l.address } : {}),
+      ...(l.amen?.length ? { amen: [...l.amen] } : {}),
+      ...(l.around?.length ? { around: l.around.map((x) => ({ n: x.n, km: x.km })) } : {}),
+    });
+
+    const existingLedger = this.st.lodging && this.st.lodging.cityId === here.id && this.st.lodging.stayKey === stayKey
+      ? this.st.lodging
+      : null;
+    let initNights: Record<string, StayNightRecord> = { ...(existingLedger?.stayNights ?? {}) };
+    if (!initNights[dateKey]) {
+      initNights[dateKey] = {
+        roomTypeId: curRt,
+        price: curVal.price,
+        confirmedPaidAmount: 0,
+        confirmedPendingIds: [],
+        refundedAmount: 0,
+        pendingDelta: null,
+        consumed: false,
+      };
+    }
+    {
+      const r = initNights[dateKey]!;
+      if (!r.pendingDelta && r.confirmedPaidAmount === 0 && r.consumed !== true) {
+        initNights[dateKey] = { ...r, roomTypeId: curRt, price: curVal.price };
+      }
+    }
+    const baselineLodging: StayLodging = {
+      cityId: here.id,
+      stayKey,
+      changeVersion: existingLedger?.changeVersion ?? 0,
+      stayNights: initNights,
+      pendingLodgingChange: null,
+      value: lodgingValueOf(curVal),
+    };
+    const ledger = existingLedger
+      ? { ...existingLedger, value: lodgingValueOf(curVal), stayNights: initNights }
+      : baselineLodging;
+
+    const entries = Object.entries(initNights)
+      .filter(([, n]) => Boolean(n) && n.consumed !== true)
+      .sort(([a], [b]) => a.localeCompare(b));
+    const paidEntries = entries.filter(([, n]) => (n.confirmedPaidAmount - n.refundedAmount) > 0);
+    // 「未付」严格指已确认实付为 0 且没有在途待付（pendingChargeIds）。
+    const unpaidEntries = entries.filter(([, n]) =>
+      (n.confirmedPaidAmount - n.refundedAmount) <= 0
+      && !(n.pendingChargeIds?.length)
+      && !Object.keys(n.pendingCharges ?? {}).length);
 
     const left = this.cfg.moneyEnabled ? this.purseLeft() : null;
-    if (w !== 'cheaper' && left !== null && next.price - cur.price > left) {
-      const affordableBase = pickAffordableNicerLodging(cur, Math.random, here.priceIdx, Math.max(0, left), abroad, terrainOf(here));
-      let fallbackNext = affordableBase ? withHotel(affordableBase, pois, Math.random, here.priceIdx, abroad) : null;
-      if (fallbackNext && fallbackNext.price > cur.price && fallbackNext.price - cur.price <= left) {
-        next = fallbackNext;
-      } else if (next.price > cur.price) {
+    const assessNeed = (cand: Lodging): number => {
+      const p = cand.price;
+      let paidDelta = 0;
+      for (const [, n] of paidEntries) {
+        const oldNet = Math.max(0, n.confirmedPaidAmount - n.refundedAmount);
+        if (p > oldNet) paidDelta += p - oldNet;
+      }
+      const unpaidCount = unpaidEntries.length;
+      const mealsBuffer = MEALS_PER_DAY * Math.max(1, unpaidCount);
+      return paidDelta + unpaidCount * p + mealsBuffer;
+    };
+    const needNext = assessNeed(next);
+    if (left !== null && needNext > left) {
+      let affordable: Lodging | null = null;
+      if (w !== 'cheaper' && next.price > curVal.price) {
+        const affordBase = pickAffordableNicerLodging(curVal, Math.random, here.priceIdx, Math.max(0, left), abroad, terrainOf(here));
+        const cand = affordBase ? withRoomType(withHotel(affordBase, pois, Math.random, here.priceIdx, abroad)) : null;
+        if (cand && cand.price > cur.price && assessNeed(cand) <= left) affordable = cand;
+      }
+      if (affordable) {
+        next = affordable;
+      } else {
         return {
-          text: `换到更好的房型要补差价 ${next.price - cur.price} 块，你手头现在只有 ${left} 块不够，今晚先住 ${lodgingLabel(cur)}（${cur.price} 块）。`,
+          text: `换到更好的房型整趟还要 ${needNext} 块（含房费、补差与餐费缓冲），你手头现在只有 ${left} 块不够，今晚先住 ${lodgingLabel(cur)}（${cur.price} 块）。`,
         };
       }
     }
 
-    const diff = next.price - cur.price;
-    const dateKey = this.plan.dateKey;
-    if (this.cfg.moneyEnabled && diff > 0) {
-      const spendId = this.addSpent(diff, `换酒店差价（${lodgingLabel(next)}）`, { dateKey });
-      if (spendId) this.st = { ...this.st, lastLodgingSpend: { id: spendId, dateKey } };
+    const nextVal = withRoomType(next);
+    const nextRt = roomTypeOf(nextVal).id;
+    const nextPrice = nextVal.price;
+    const oldNights = initNights;
+    const newNights: Record<string, StayNightRecord> = { ...initNights };
+    for (const [dk, n] of unpaidEntries) {
+      newNights[dk] = { ...n, roomTypeId: nextRt, price: nextPrice };
     }
-    if (this.cfg.moneyEnabled && diff < 0) {
-      const last = this.st.lastLodgingSpend;
-      const ref = last?.dateKey === dateKey ? last.id : undefined;
-      this.st = { ...this.st, spent: Math.max(0, this.st.spent + diff), lastLodgingSpend: null };
-      if (this.cfg.payFromLife) this.refundLifeSpend(-diff, `换酒店退差价（${lodgingLabel(next)}）`, { dateKey, ref });
+    let netDelta = 0;
+    const deltaByKey: Record<string, number> = {};
+    for (const dk of paidEntries.map(([k]) => k).sort()) {
+      const n = oldNights[dk]!;
+      const oldNet = n.confirmedPaidAmount - n.refundedAmount;
+      const d = nextPrice - oldNet;
+      deltaByKey[dk] = d;
+      netDelta += d;
+    }
+    const changeVersion = (ledger.changeVersion ?? 0) + 1;
+    const usePending = Boolean(
+      this.cfg.moneyEnabled && this.cfg.payFromLife !== false
+      && existsSync(join(this.opts.dataDir, 'life-state.json')),
+    );
+    const oldSpent = this.st.spent;
+    const oldPledge = this.st.pledge;
+    const rollbackSnapshot: {
+      lodging: StayLodging | null;
+      planLodging: Record<string, unknown> | null;
+      spent: number;
+      stayNights: Record<string, StayNightRecord>;
+      pledgeRoomTypeId: string | null;
+      hadPledge: boolean;
+    } = {
+      lodging: JSON.parse(JSON.stringify(baselineLodging)) as StayLodging,
+      planLodging: JSON.parse(JSON.stringify(cur)) as Record<string, unknown>,
+      spent: oldSpent,
+      stayNights: JSON.parse(JSON.stringify(oldNights)) as Record<string, StayNightRecord>,
+      pledgeRoomTypeId: oldPledge?.roomTypeId ?? curRt,
+      hadPledge: Boolean(oldPledge),
+    };
+
+    let pending: PendingLodgingChange | null = null;
+    let ticket: PendingTicket | null = null;
+    let nextSpent = oldSpent;
+    if (this.cfg.moneyEnabled) nextSpent = oldSpent + netDelta;
+
+    const paidKeys = paidEntries.map(([k]) => k).sort();
+    if (usePending && netDelta !== 0) {
+      const pendingId = makePendingId('lp', this.realNow().getTime());
+      const shares = allocateNightShares(netDelta, paidKeys);
+      for (const dk of paidKeys) {
+        const n = newNights[dk]!;
+        newNights[dk] = {
+          ...n,
+          pendingDelta: {
+            pendingId,
+            delta: shares[dk] ?? 0,
+            changeVersion,
+            targetRoomTypeId: nextRt,
+            targetPrice: nextPrice,
+          },
+        };
+      }
+      const kind = netDelta > 0 ? 'travel_basic' : 'travel_refund';
+      const refundKey = netDelta < 0 ? `${stayKey}:${changeVersion}:refund` : undefined;
+      let paymentRefs: { pendingId: string; dateKey: string }[] | undefined;
+      if (netDelta < 0) {
+        const seen = new Set<string>();
+        paymentRefs = [];
+        for (const dk of paidKeys) {
+          for (const pid of oldNights[dk]!.confirmedPendingIds) {
+            const k = `${pid}|${dk}`;
+            if (seen.has(k)) continue;
+            seen.add(k);
+            paymentRefs.push({ pendingId: pid, dateKey: dk });
+          }
+        }
+        if (!paymentRefs.length) paymentRefs = undefined;
+      }
+      const fromLodging = JSON.parse(JSON.stringify(lodgingValueOf(curVal))) as Record<string, unknown>;
+      const toLodging = JSON.parse(JSON.stringify(lodgingValueOf(nextVal))) as Record<string, unknown>;
+      pending = {
+        pendingId,
+        kind,
+        stayKey,
+        changeVersion,
+        delta: netDelta,
+        fromLodging,
+        toLodging,
+        targetRoomTypeId: nextRt,
+        targetPrice: nextPrice,
+        nightDateKeys: paidKeys,
+        ...(paymentRefs ? { paymentRefs } : {}),
+        ...(refundKey ? { refundKey } : {}),
+        requestedAtMs: this.realNow().getTime(),
+        rollbackSnapshot,
+      };
+      ticket = {
+        id: pendingId,
+        at: this.realNow().toISOString(),
+        source: 'journey',
+        kind,
+        amount: Math.abs(netDelta),
+        note: netDelta > 0 ? `换酒店差价（${lodgingLabel(nextVal)}）` : `换酒店退差价（${lodgingLabel(nextVal)}）`,
+        stayKey,
+        changeVersion,
+        nightDateKeys: paidKeys,
+        ...(this.st.tripId ? { tripId: this.st.tripId } : {}),
+        ...(paymentRefs ? { paymentRefs } : {}),
+        ...(refundKey ? { refundKey } : {}),
+        rollbackSnapshot: { ...rollbackSnapshot, lodgingValue: fromLodging, targetLodgingValue: toLodging },
+        rollbackRoomTypeId: curRt,
+      };
+    } else {
+      for (const dk of paidKeys) {
+        const d = deltaByKey[dk] ?? 0;
+        const n = newNights[dk]!;
+        newNights[dk] = {
+          ...n,
+          roomTypeId: nextRt,
+          price: nextPrice,
+          confirmedPaidAmount: Math.max(0, n.confirmedPaidAmount + d),
+          refundedAmount: d < 0 ? Math.max(0, n.refundedAmount - d) : n.refundedAmount,
+        };
+      }
+    }
+    const newLedger: StayLodging = {
+      ...ledger,
+      changeVersion,
+      stayNights: newNights,
+      pendingLodgingChange: pending,
+      value: lodgingValueOf(nextVal),
+    };
+
+    const restoreRollback = async (): Promise<void> => {
+      this.st = {
+        ...this.st,
+        lodging: baselineLodging,
+        spent: rollbackSnapshot.spent,
+        ...(rollbackSnapshot.hadPledge && this.st.pledge
+          ? { pledge: { ...this.st.pledge, roomTypeId: rollbackSnapshot.pledgeRoomTypeId ?? curRt } }
+          : {}),
+      };
+      await this.rebuildPlan(this.worldNow(), 'full', 0, here, curVal);
+      this.st = { ...this.st, lodging: baselineLodging };
+      this.persist();
+    };
+
+    this.st = {
+      ...this.st,
+      lodging: newLedger,
+      ...(this.cfg.moneyEnabled ? { spent: Math.max(0, nextSpent) } : {}),
+      ...(oldPledge ? { pledge: { ...oldPledge, roomTypeId: nextRt } } : {}),
+    };
+    await this.rebuildPlan(this.worldNow(), 'full', 0, here, nextVal);
+    this.st = {
+      ...this.st,
+      lodging: { ...newLedger, value: lodgingValueOf(nextVal) },
+    };
+    const saved = this.persist();
+    if (!saved) {
+      await restoreRollback();
+      return { text: '换房状态没能存盘，已保持原房型不动，请稍后重试。', isError: true };
+    }
+    if (ticket) {
+      try {
+        writePendingTicket(this.opts.dataDir, ticket);
+      } catch (e) {
+        removePendingTicket(this.opts.dataDir, ticket.id);
+        await restoreRollback();
+        return { text: `换房差价票据没能递出去（${e instanceof Error ? e.message : String(e)}），已回滚原房型。`, isError: true };
+      }
     }
 
-    /*
-     * 重排一遍作息，而不是只把 plan.lodging 换个对象。
-     *
-     * 时间轴上写着「回老城民宿。院里有棵老树…」—— 只换字段的话，那几句还是旧的，
-     * 晚上那条节点会当着用户的面说错店名。重建的代价是重查一次天气和邻居（几秒），
-     * 换来的是全天节点都和房对得上。
-     */
-    await this.rebuildPlan(this.worldNow(), 'full', 0, here, next);
-    this.persist();
-
+    const diff = nextVal.price - curVal.price;
     const why = String(reason || '').trim();
     const money = diff === 0
       ? '价钱一样'
       : diff > 0 ? `比刚才贵 ${diff} 块` : `比刚才省 ${-diff} 块`;
     const floor = w === 'cheaper' && diff >= 0 ? '这一档已经是最便宜的了。' : '';
     return {
-      text: `换到 ${lodgingLabel(next)} 了，一晚 ${next.price} 块，${money}。${next.feel}`
+      text: `换到 ${lodgingLabel(nextVal)} 了，一晚 ${nextVal.price} 块，${money}。${nextVal.feel}`
         + floor
         + (why ? `（理由是：${why}）` : '')
         + ' 今晚就住这儿 —— 别再说上一家的名字。',
