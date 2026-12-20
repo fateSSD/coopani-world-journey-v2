@@ -1874,13 +1874,19 @@ test('S22 已住补款连续被拒：有界重试至 3 张票后停止，重启/
       assert.ok(pend <= 1, '同一时刻至多一个在途占位');
     }
     assert.equal(nightTickets(dir, dk1).length, 3, '有界重试：初始 + 2 次重试 = 共 3 张票');
-    assert.equal(w.st.lodging.pendingSettleNights, undefined, '达上限后不再保留重试任务');
+    // 单 37 终验返修 P0：同宿仍有未住实付夜可退，达上限后欠额转休眠待退款态，不再发票；
+    // 仍保持 S22 的三张票硬上限（资金未改善期间巡检/重启均不新发票）。
+    const dormant = w.st.lodging.pendingSettleNights ?? [];
+    assert.equal(dormant.length, 1, '达上限后欠额挂起待退款，不丢弃');
+    assert.equal(dormant[0].dateKey, dk1);
+    assert.equal(dormant[0].awaitingRefund, true, '休眠态不发票，等退款到账再唤醒');
     assert.equal(w.st.lodging.pendingLodgingChange, null);
     assert.equal(w.st.lodging.stayNights[dk1].confirmedPaidAmount, 0);
     for (let i = 0; i < 5; i++) await w.reconcilePendingLodgingReceipts();
     assert.equal(nightTickets(dir, dk1).length, 3, '停止后巡检不得再发新票');
     await w.stop();
     w = await bootWorld(dir);
+    assert.equal(w.st.lodging.pendingSettleNights?.[0]?.awaitingRefund, true, '重载保留休眠态');
     for (let i = 0; i < 3; i++) await w.reconcilePendingLodgingReceipts();
     assert.equal(nightTickets(dir, dk1).length, 3, '重载后仍不复活');
     await w.stop();

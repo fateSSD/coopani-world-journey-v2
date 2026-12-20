@@ -747,6 +747,12 @@ export const dlc2Methods: Record<string, any> = {
         this.log?.warn?.(`离店退差票被拒（${reasonText || 'UNKNOWN'}），已终止重试（第 ${attempts} 次）：${rc.pendingId}`);
       }
     }
+    // 单 37 终验返修 P0：退款到账（leave-refund applied）是欠额休眠态的唯一唤醒触发；
+    // 只按退款终态触发，不按巡检拍数触发，资金未变的巡检不会复活欠额。
+    if (rc.status === 'applied' && this._isLeaveRefundPending(pending)) {
+      const woke = this._wakeAwaitingRefundSettleNights(preparedLodging);
+      if (woke !== preparedLodging) { preparedLodging = woke; nextLodging = woke; }
+    }
     // 单 37 续验返修：终态落地后先按最终有效价格补结已住未结清夜（正差额出 lp-night 票 / 本地入账）；
     // 有补结在途票时 settleLeftLedger 视账本仍在途，离店退差顺延到补款回执后再结，避免已住夜被当未住。
     const prePendingSettleLodging = preparedLodging;
@@ -958,6 +964,10 @@ export const dlc2Methods: Record<string, any> = {
       if (terminate) {
         this.log?.warn?.(`保留账本离店退差票被拒（${reasonText || 'UNKNOWN'}），已终止重试（第 ${attempts} 次）：${rc.pendingId}`);
       }
+    }
+    // 单 37 终验返修 P0：跨城保留账本同样只在退款到账终态唤醒休眠欠额，巡检不复活。
+    if (rc.status === 'applied' && this._isLeaveRefundPending(pending)) {
+      prepared = this._wakeAwaitingRefundSettleNights(prepared);
     }
     // 单 37 续验返修：保留账本终态落地后同样先补结已住未结清夜的欠额（终态有效价）。
     const prePendingSettlePreserved = prepared;
@@ -1228,6 +1238,8 @@ export const dlc2Methods: Record<string, any> = {
       if (!dk || !rec) { changed = true; continue; }
       // 该夜自身补差仍未终态：继续等待
       if (rec.pendingDelta) { remaining.push(item); continue; }
+      // 单 37 终验返修 P0：三次上限耗尽后转入休眠待退款态的欠额，资金未改善前只保留依据、不发票。
+      if (item.awaitingRefund === true) { remaining.push(item); continue; }
       // 单 37 续验二轮：被拒当轮延后一拍，先让未住夜退款等其他财务事件落地，避免同拍反复重发吃满上限。
       const holdKey = `${ledger.stayKey}|${dk}`;
       if (hold?.has(holdKey)) { hold.delete(holdKey); remaining.push(item); continue; }
@@ -1307,30 +1319,75 @@ export const dlc2Methods: Record<string, any> = {
   /**
    * 单 37 续验二轮：已住待结补款被拒后的有界重试登记。
    * 仅当原票是补结欠款票（pc.settleDebt）且非永久拒因、未达上限时重新挂回 pendingSettleNights（新尝试 ID，原欠额关联）。
+   * 单 37 终验返修 P0：三次上限耗尽但余额未改善、同宿仍有未住实付夜可退时，不丢弃欠额，
+   * 改为挂起 awaitingRefund 休眠态（巡检不发票），等退款到账回执落地再预留一次新尝试。
    */
   _queuePendingSettleRetryAfterReject(ledger: StayLodging, dateKey: string, pc: PendingChargeRecord | undefined, rc: { pendingId: string } & Record<string, any>): PendingSettleNight[] | undefined {
     if (!pc?.settleDebt) return undefined;
     const failures = (Number(pc.settleRetryCount ?? 0) || 0) + 1;
     const reasonText = this._leaveRefundRejectReason(rc);
     const permanent = NIGHT_SETTLE_PERMANENT_CODES.some((code) => reasonText.includes(code));
+    const cur = [...(ledger.pendingSettleNights ?? [])];
+    const idx = cur.findIndex((x) => x?.dateKey === dateKey);
     if (permanent || failures >= PENDING_SETTLE_MAX_ATTEMPTS) {
+      // 永久拒因无恢复路径，直接丢弃；仅「余额不足耗尽上限」才考虑挂起待退款。
+      if (!permanent && this._remainingUnconsumedNights(ledger).length > 0) {
+        const parked: PendingSettleNight = {
+          dateKey,
+          ...(pc.settlePendingId ? { pendingId: pc.settlePendingId } : {}),
+          ...(pc.changeVersion !== undefined ? { changeVersion: pc.changeVersion } : {}),
+          // 留一次余额恢复后的新尝试额度（唤醒后按 MAX-1 计，发一张票即达上限）。
+          retryCount: PENDING_SETTLE_MAX_ATTEMPTS - 1,
+          ...(reasonText ? { lastRejectReason: reasonText.slice(0, 120) } : {}),
+          lastAttemptId: rc.pendingId,
+          awaitingRefund: true,
+        };
+        if (idx >= 0) cur[idx] = parked; else cur.push(parked);
+        this.log?.warn?.(`已住待结补款被拒且同宿仍有可退未住夜，欠额挂起待退款（第 ${failures} 次）：${rc.pendingId}`);
+        // 休眠态不设延后一拍 hold：巡检/重启均不发票。
+        this._clearSettleRetryHold(ledger.stayKey, dateKey);
+        return cur;
+      }
       this.log?.warn?.(`已住待结补款被拒（${reasonText || 'UNKNOWN'}），停止重试（第 ${failures} 次）：${rc.pendingId}`);
       return undefined;
     }
-    const cur = [...(ledger.pendingSettleNights ?? [])];
-    if (!cur.some((x) => x?.dateKey === dateKey)) {
-      cur.push({
-        dateKey,
-        ...(pc.settlePendingId ? { pendingId: pc.settlePendingId } : {}),
-        ...(pc.changeVersion !== undefined ? { changeVersion: pc.changeVersion } : {}),
-        retryCount: failures,
-        ...(reasonText ? { lastRejectReason: reasonText.slice(0, 120) } : {}),
-        lastAttemptId: rc.pendingId,
-      });
-    }
+    const entry: PendingSettleNight = {
+      dateKey,
+      ...(pc.settlePendingId ? { pendingId: pc.settlePendingId } : {}),
+      ...(pc.changeVersion !== undefined ? { changeVersion: pc.changeVersion } : {}),
+      retryCount: failures,
+      ...(reasonText ? { lastRejectReason: reasonText.slice(0, 120) } : {}),
+      lastAttemptId: rc.pendingId,
+    };
+    if (idx >= 0) cur[idx] = entry; else cur.push(entry);
     const hold = ((this as any).__settleRetryHold ??= new Set<string>());
     hold.add(`${ledger.stayKey}|${dateKey}`);
     return cur;
+  },
+
+  /** 清掉某账本/夜的延后一拍标记，唤醒后能立即发唯一一张新票。 */
+  _clearSettleRetryHold(stayKey: string, dateKey: string): void {
+    (this as any).__settleRetryHold?.delete?.(`${stayKey}|${dateKey}`);
+  },
+
+  /**
+   * 单 37 终验返修 P0：退款终态（leave-refund applied）落地后唤醒同宿休眠欠额。
+   * 清掉 awaitingRefund 并保留 retryCount=MAX-1，使下一次巡检只补发一张新票即达上限；资金未变的巡检不会复活。
+   * 纯计算，不写盘。
+   */
+  _wakeAwaitingRefundSettleNights(ledger: StayLodging): StayLodging {
+    const list = ledger.pendingSettleNights ?? [];
+    if (!list.some((x) => x?.awaitingRefund === true)) return ledger;
+    const woken = list.map((x) => (x?.awaitingRefund === true
+      ? { ...x, awaitingRefund: undefined, retryCount: PENDING_SETTLE_MAX_ATTEMPTS - 1 }
+      : x));
+    for (const x of woken) {
+      if (x && typeof (x as PendingSettleNight).dateKey === 'string') {
+        // 唤醒时清掉可能残留的 hold，避免新票再被延后一拍。
+        this._clearSettleRetryHold(ledger.stayKey, (x as PendingSettleNight).dateKey);
+      }
+    }
+    return { ...ledger, pendingSettleNights: woken as PendingSettleNight[] };
   },
 
   _writePendingSettleTickets(tickets: PendingTicket[]): boolean {
