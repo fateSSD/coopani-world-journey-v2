@@ -19,7 +19,7 @@ import {
   resolveSleepArbitrationSlice,
   type LifeSleepStateLike, type TravelSleepSlice,
 } from './sleep-arbitration.ts';
-import type { StayLodging, StayNightRecord, PendingLodgingChange, PendingSettleNight, ReturnBundle, ReturnBundleItem } from './state.ts';
+import type { StayLodging, StayNightRecord, PendingLodgingChange, PendingSettleNight, PendingChargeRecord, ReturnBundle, ReturnBundleItem } from './state.ts';
 
 /** 单 37 复验返修：离店退差被 Life 永久拒退的错误码（命中立即终止重发，杜绝无限发票）。 */
 const LEAVE_REFUND_PERMANENT_CODES: readonly string[] = [
@@ -34,6 +34,18 @@ const LEAVE_REFUND_PERMANENT_CODES: readonly string[] = [
   'MISSING_REF_PAYMENT_ID',
 ];
 const LEAVE_REFUND_MAX_ATTEMPTS = 3;
+/** 单 37 续验二轮：已住待结补款被拒后可恢复重试上限（初始 1 次 + 重试 2 次 = 共 3 张票）。 */
+const PENDING_SETTLE_MAX_ATTEMPTS = 3;
+/** 已住待结补款永久拒因：命中不重试，避免无意义耗票。 */
+const NIGHT_SETTLE_PERMANENT_CODES: readonly string[] = [
+  'INVALID_PENDING_TICKET',
+  'DUPLICATE_CHARGE_KEY',
+  'DUPLICATE_PAYMENT_KEY',
+  'INVALID_AMOUNT',
+  'NEGATIVE_AMOUNT',
+  'UNKNOWN_PAYMENT_REF',
+  'MISSING_PAYMENT_REF',
+];
 
 function clone<T>(v: T): T {
   return JSON.parse(JSON.stringify(v)) as T;
@@ -160,6 +172,15 @@ export const dlc2Methods: Record<string, any> = {
       nights[prevDateKey] = { ...rec, consumed: true };
       const curDateKey = localMoment(now, here.tz).dateKey;
       if (!nights[curDateKey]) {
+        // 单 37 续验二轮：在途期间懒建的新夜先按暂定新价记账，但保存换房前有效价/房型依据，
+        // rejected 回滚时对所有受影响夜（含快照中不存在的懒建夜）恢复原价。
+        const plc = ledger.pendingLodgingChange;
+        const plcSnapshotVal = plc?.rollbackSnapshot?.lodging?.value as Record<string, unknown> | undefined;
+        const baseVal = (plc?.fromLodging ?? plcSnapshotVal) as Record<string, unknown> | undefined;
+        const basePriceBeforePending = baseVal && Number.isFinite(Number(baseVal.price))
+          ? Math.max(0, Math.round(Number(baseVal.price)))
+          : undefined;
+        const baseRoomTypeBeforePending = baseVal ? roomTypeOf(baseVal as any).id : undefined;
         nights[curDateKey] = {
           roomTypeId: rt,
           price: cur.price,
@@ -168,6 +189,8 @@ export const dlc2Methods: Record<string, any> = {
           refundedAmount: 0,
           pendingDelta: null,
           consumed: false,
+          ...(basePriceBeforePending !== undefined ? { basePriceBeforePending } : {}),
+          ...(baseRoomTypeBeforePending ? { baseRoomTypeBeforePending } : {}),
         };
       }
       this.st = {
@@ -189,17 +212,20 @@ export const dlc2Methods: Record<string, any> = {
       if (usePending) {
         const id = makePendingId(`lp-night-${prevDateKey}`, this.realNow().getTime());
         const changeVersion = ledger.changeVersion ?? 0;
+        const ticketAt = this.realNow().toISOString();
+        const ticketNote = `住宿 ${prevDateKey}（${lodgingLabel(cur)}）`;
+        const ticketTripId = this.st.tripId ?? ledger.tripId ?? undefined;
         const ticket: PendingTicket = {
           id,
-          at: this.realNow().toISOString(),
+          at: ticketAt,
           source: 'journey',
           kind: 'travel_basic',
           amount: outstanding,
-          note: `住宿 ${prevDateKey}（${lodgingLabel(cur)}）`,
+          note: ticketNote,
           stayKey: ledger.stayKey,
           changeVersion,
           nightDateKeys: [prevDateKey],
-          ...(this.st.tripId ? { tripId: this.st.tripId } : {}),
+          ...(ticketTripId ? { tripId: ticketTripId } : {}),
           rollbackRoomTypeId: rt,
         };
         try {
@@ -209,7 +235,15 @@ export const dlc2Methods: Record<string, any> = {
             pendingChargeIds: [...(rec.pendingChargeIds ?? []), id],
             pendingCharges: {
               ...(rec.pendingCharges ?? {}),
-              [id]: { amount: outstanding, dateKey: prevDateKey, changeVersion },
+              [id]: {
+                amount: outstanding,
+                dateKey: prevDateKey,
+                changeVersion,
+                note: ticketNote,
+                at: ticketAt,
+                ...(ticketTripId ? { tripId: ticketTripId } : {}),
+                roomTypeId: rt,
+              },
             },
           };
           this.st = { ...this.st, spent: (this.st.spent ?? 0) + outstanding };
@@ -387,8 +421,9 @@ export const dlc2Methods: Record<string, any> = {
     const tickets: { id: string; reason: string; itemName?: string }[] = [];
     let rolledBackRoomTypeId: string | undefined;
     if (!locs.length) {
-      this.ensurePendingSettleNights();
+      this._ensurePendingChargeTickets();
       this.ensureLeaveRefunds();
+      this.ensurePendingSettleNights();
       return { processed: 0, tickets };
     }
 
@@ -557,8 +592,9 @@ export const dlc2Methods: Record<string, any> = {
         this.st = oldState;
       }
     }
-    this.ensurePendingSettleNights();
+    this._ensurePendingChargeTickets();
     this.ensureLeaveRefunds();
+    this.ensurePendingSettleNights();
     return {
       processed: tickets.length,
       ...(rolledBackRoomTypeId ? { rolledBackRoomTypeId } : {}),
@@ -575,6 +611,7 @@ export const dlc2Methods: Record<string, any> = {
     if (!this._receiptKeyMatches(rc.stayKey, pending.stayKey, rc.changeVersion, pending.changeVersion)) return false;
     const oldState = this.st;
     const oldPlan = this.plan;
+    const currentTrip = this.cfg.moneyEnabled && this._isCurrentTripLedger(ledger);
     let nextLodging: StayLodging;
     let nextSpent = this.st.spent;
     let nextPledge = this.st.pledge;
@@ -624,6 +661,7 @@ export const dlc2Methods: Record<string, any> = {
         const cur = flushedNights[dk];
         if (cur && cur.consumed !== true) flushedNights = { ...flushedNights, [dk]: { ...cur, consumed: true } };
       }
+      flushedNights = this._stripNightBaseBasis(flushedNights);
       nextLodging = { ...ledgerNoPc, stayNights: flushedNights, pendingLodgingChange: null };
     } else {
       // rejected：仅撤本票差额（保留期间后续支出/逐夜变化），完整恢复该票之前房型/plan/pledge 投影。
@@ -636,11 +674,28 @@ export const dlc2Methods: Record<string, any> = {
       const currentNights = ledger.stayNights ?? {};
       const snapshotNights = rs.stayNights ?? {};
       const mergedNights: Record<string, StayNightRecord> = { ...currentNights };
+      const restoredRt = roomTypeOf(restoredValue).id;
+      const restoredPrice = Number.isFinite(Number(restoredValue.price)) ? Math.max(0, Math.round(Number(restoredValue.price))) : null;
       for (const [dk, curN] of Object.entries(currentNights)) {
         const oldN = snapshotNights[dk];
-        if (!oldN) continue; // 换房之后新增的夜：保留
         const pd = curN.pendingDelta;
         const affected = pd?.pendingId === pending.pendingId;
+        if (!oldN) {
+          // 单 37 续验二轮：换房期间懒建的新夜（快照中不存在）rejected 时也必须恢复换房前有效价/房型（400），
+          // 已按新价独立收款或另有他票 pendingDelta 的夜保留；已住 consumed 等事实保留。
+          // 仅恢复带「在途懒建夜」依据的夜；换房后其它新增/手动夜（无依据字段）保持原样（R5）。
+          if (curN.basePriceBeforePending !== undefined || curN.baseRoomTypeBeforePending !== undefined) {
+            mergedNights[dk] = {
+              ...curN,
+              price: curN.basePriceBeforePending !== undefined
+                ? curN.basePriceBeforePending
+                : (restoredPrice ?? curN.price),
+              roomTypeId: curN.baseRoomTypeBeforePending ?? restoredRt,
+              pendingDelta: affected ? null : curN.pendingDelta,
+            };
+          }
+          continue;
+        }
         mergedNights[dk] = {
           ...curN,
           roomTypeId: oldN.roomTypeId,
@@ -657,14 +712,15 @@ export const dlc2Methods: Record<string, any> = {
         const cur = mergedNights[dk];
         if (cur && cur.consumed !== true) mergedNights[dk] = { ...cur, consumed: true };
       }
+      const finalMergedNights = this._stripNightBaseBasis(mergedNights);
       const { pendingConsumeDateKeys: _pcR, ...ledgerNoPcR } = ledger;
       nextLodging = {
         ...ledgerNoPcR,
-        stayNights: mergedNights,
+        stayNights: finalMergedNights,
         pendingLodgingChange: null,
         value: restoredValue,
       };
-      nextSpent = this.cfg.moneyEnabled && this.st.phase !== 'home'
+      nextSpent = currentTrip && this.st.phase !== 'home'
         ? Math.max(0, Math.round((this.st.spent ?? 0) - Number(pending.delta || 0)))
         : this.st.spent;
       if (rs.hadPledge && this.st.pledge) {
@@ -700,7 +756,8 @@ export const dlc2Methods: Record<string, any> = {
       preparedLodging = pendingSettle.ledger;
       // 必须同步进 nextLodging（非离店路径下方直接以 nextLodging 落盘），否则 pendingCharges 未持久化会被巡检再发一次票。
       nextLodging = pendingSettle.ledger;
-      if (pendingSettle.spentDelta > 0 && this.cfg.moneyEnabled) {
+      // 仅当仍属当前同一 trip 才调整当前 spent；归家后/spent 已清零不再污染。
+      if (pendingSettle.spentDelta > 0 && currentTrip && this.st.phase !== 'home') {
         nextSpent = Math.max(0, Math.round((nextSpent ?? 0) + pendingSettle.spentDelta));
       }
     }
@@ -722,7 +779,7 @@ export const dlc2Methods: Record<string, any> = {
       nextLodging = settled.ledger;
       leaveTicket = settled.ticket ?? null;
       leaveRefundTotal = settled.totalRefund ?? 0;
-      if (leaveRefundTotal > 0 && this.cfg.moneyEnabled && this.st.phase !== 'home') {
+      if (leaveRefundTotal > 0 && currentTrip && this.st.phase !== 'home') {
         nextSpent = Math.max(0, Math.round((nextSpent ?? 0) - leaveRefundTotal));
       }
     }
@@ -792,6 +849,7 @@ export const dlc2Methods: Record<string, any> = {
     const leftAtMs = Number.isFinite(Number(ledger.leftAtMs)) && Number(ledger.leftAtMs) > 0
       ? Number(ledger.leftAtMs)
       : this.realNow().getTime();
+    const sameTrip = this.cfg.moneyEnabled && this._isCurrentTripLedger(ledger, true);
     let updated: StayLodging;
     if (rc.status === 'applied') {
       const validated = this.validatePendingChangeReceipt(rc, pending, ledger);
@@ -832,8 +890,9 @@ export const dlc2Methods: Record<string, any> = {
         const cur = nights[dk];
         if (cur && cur.consumed !== true) nights[dk] = { ...cur, consumed: true };
       }
+      const clearedNights = this._stripNightBaseBasis(nights);
       const { pendingConsumeDateKeys: _pcPA, ...ledgerNoPcPA } = ledger;
-      updated = { ...ledgerNoPcPA, stayNights: nights, pendingLodgingChange: null };
+      updated = { ...ledgerNoPcPA, stayNights: clearedNights, pendingLodgingChange: null };
     } else {
       // rejected：保留账本内按本票差额回滚 value/pendingDelta。
       const rs = pending.rollbackSnapshot;
@@ -844,14 +903,31 @@ export const dlc2Methods: Record<string, any> = {
       const currentNights = ledger.stayNights ?? {};
       const snapshotNights = rs.stayNights ?? {};
       const mergedNights: Record<string, StayNightRecord> = { ...currentNights };
+      const restoredRt = roomTypeOf(restoredValue).id;
+      const restoredPrice = Number.isFinite(Number(restoredValue.price)) ? Math.max(0, Math.round(Number(restoredValue.price))) : null;
       for (const [dk, curN] of Object.entries(currentNights)) {
         const oldN = snapshotNights[dk];
-        if (!oldN) continue;
+        const affected = curN.pendingDelta?.pendingId === pending.pendingId;
+        if (!oldN) {
+          // 单 37 续验二轮：保留账本里换房期间懒建的新夜同样恢复换房前有效价/房型。
+          // 仅恢复带「在途懒建夜」依据的夜；换房后其它新增/手动夜（无依据字段）保持原样（R5）。
+          if (curN.basePriceBeforePending !== undefined || curN.baseRoomTypeBeforePending !== undefined) {
+            mergedNights[dk] = {
+              ...curN,
+              price: curN.basePriceBeforePending !== undefined
+                ? curN.basePriceBeforePending
+                : (restoredPrice ?? curN.price),
+              roomTypeId: curN.baseRoomTypeBeforePending ?? restoredRt,
+              pendingDelta: affected ? null : curN.pendingDelta,
+            };
+          }
+          continue;
+        }
         mergedNights[dk] = {
           ...curN,
           roomTypeId: oldN.roomTypeId,
           price: oldN.price,
-          pendingDelta: curN.pendingDelta?.pendingId === pending.pendingId ? null : curN.pendingDelta,
+          pendingDelta: affected ? null : curN.pendingDelta,
         };
       }
       // 单 37 后续返修：rejected 保留已住事实（待结消费日最终标 consumed=true）。
@@ -859,10 +935,11 @@ export const dlc2Methods: Record<string, any> = {
         const cur = mergedNights[dk];
         if (cur && cur.consumed !== true) mergedNights[dk] = { ...cur, consumed: true };
       }
+      const finalMergedNights = this._stripNightBaseBasis(mergedNights);
       const { pendingConsumeDateKeys: _pcPR, ...ledgerNoPcPR } = ledger;
       updated = {
         ...ledgerNoPcPR,
-        stayNights: mergedNights,
+        stayNights: finalMergedNights,
         pendingLodgingChange: null,
         value: restoredValue,
       };
@@ -896,12 +973,20 @@ export const dlc2Methods: Record<string, any> = {
     const settled = this.settleLeftLedger(marked);
     const nextLedger = settled.ledger;
     const leaveTicket = settled.ticket ?? null;
-    if (!settled.ticket && settled.settled && nextLedger.needsLeaveRefund === false) {
+    if (!settled.ticket && settled.settled && nextLedger.needsLeaveRefund === false
+      && (nextLedger.pendingSettleNights?.length ?? 0) === 0) {
       delete preserved[stayKey];
     } else {
       preserved[stayKey] = nextLedger;
     }
-    this.st = { ...this.st, preservedStayLedgers: preserved };
+    // 单 37 续验二轮：保留账本同趟差额按原 tripId 归并到当前 trip spent（不同趟/已归家不污染）。
+    let computedSpent = oldState.spent;
+    if (sameTrip) {
+      if (rc.status !== 'applied') computedSpent = Math.max(0, Math.round(computedSpent - Number(pending.delta || 0)));
+      if (pendingSettle.changed) computedSpent = Math.max(0, Math.round(computedSpent + pendingSettle.spentDelta));
+      if (leaveTicket && (settled.totalRefund ?? 0) > 0) computedSpent = Math.max(0, Math.round(computedSpent - (settled.totalRefund ?? 0)));
+    }
+    this.st = { ...this.st, preservedStayLedgers: preserved, ...(sameTrip ? { spent: computedSpent } : {}) };
     this.markPendingReceiptHandled(rc.pendingId);
     if (!this.persist()) { this.st = oldState; return false; }
     if (pendingSettle.tickets.length && !this._writePendingSettleTickets(pendingSettle.tickets)) {
@@ -911,7 +996,10 @@ export const dlc2Methods: Record<string, any> = {
         leftAtMs,
         ...(prePendingSettlePreserved.needsLeaveRefund === false ? { needsLeaveRefund: false } : { needsLeaveRefund: true }),
       };
-      this.st = { ...this.st, preservedStayLedgers: retryPreserved };
+      const rollbackSpent = sameTrip
+        ? Math.max(0, Math.round(computedSpent - pendingSettle.spentDelta + (leaveTicket ? (settled.totalRefund ?? 0) : 0)))
+        : computedSpent;
+      this.st = { ...this.st, preservedStayLedgers: retryPreserved, ...(sameTrip ? { spent: rollbackSpent } : {}) };
       this.persist();
     }
     if (leaveTicket) {
@@ -922,7 +1010,10 @@ export const dlc2Methods: Record<string, any> = {
         const retryPreserved = { ...(this.st.preservedStayLedgers ?? {}) };
         delete retryPreserved[stayKey];
         if (!settled.settled || marked.needsLeaveRefund !== false) retryPreserved[stayKey] = marked;
-        this.st = { ...this.st, preservedStayLedgers: retryPreserved };
+        const rollbackSpent = sameTrip
+          ? Math.max(0, Math.round(computedSpent + (settled.totalRefund ?? 0)))
+          : computedSpent;
+        this.st = { ...this.st, preservedStayLedgers: retryPreserved, ...(sameTrip ? { spent: rollbackSpent } : {}) };
         this.persist();
       }
     }
@@ -948,6 +1039,7 @@ export const dlc2Methods: Record<string, any> = {
       }
       paidAmount = v.amount ?? pc.amount;
     }
+    const sameTrip = this.cfg.moneyEnabled && this._isCurrentTripLedger(ledger, true);
     const nights: Record<string, StayNightRecord> = { ...(ledger.stayNights ?? {}) };
     const nextIds = (rec.pendingChargeIds ?? []).filter((x) => x !== rc.pendingId);
     const nextCharges = { ...(rec.pendingCharges ?? {}) };
@@ -969,11 +1061,19 @@ export const dlc2Methods: Record<string, any> = {
         ...(Object.keys(nextCharges).length ? { pendingCharges: nextCharges } : { pendingCharges: undefined }),
       };
     }
+    let nextLedger: StayLodging = { ...ledger, stayNights: nights };
+    if (rc.status !== 'applied') {
+      const retries = this._queuePendingSettleRetryAfterReject(nextLedger, dateKey, pc, rc as any);
+      if (retries) nextLedger = { ...nextLedger, pendingSettleNights: retries };
+    }
     const preserved = { ...(this.st.preservedStayLedgers ?? {}) };
-    preserved[stayKey] = { ...ledger, stayNights: nights };
+    preserved[stayKey] = nextLedger;
+    const spentAfter = rc.status === 'applied' || paidAmount <= 0 || !sameTrip
+      ? this.st.spent
+      : Math.max(0, Math.round((this.st.spent ?? 0) - paidAmount));
     this.st = {
       ...this.st,
-      ...(rc.status === 'applied' ? {} : { spent: Math.max(0, (this.st.spent ?? 0) - paidAmount) }),
+      spent: spentAfter,
       preservedStayLedgers: preserved,
     };
     this.markPendingReceiptHandled(rc.pendingId);
@@ -988,7 +1088,8 @@ export const dlc2Methods: Record<string, any> = {
   /** 单 37 复验返修：账本是否仍有在途待结（挂起换房/逐夜补差/在途扣费）。 */
   _ledgerHasInFlight(ledger: StayLodging): boolean {
     if (ledger.pendingLodgingChange) return true;
-    if ((ledger.pendingSettleNights?.length ?? 0) > 0) return true;
+    // 注：pendingSettleNights 是「已住未结清欠额」而非阻断未住夜退差的在途票据：
+    // 补款被拒后必须允许未住夜退款继续到账以补足余额（P0-③）；保留账本清理另行要求待结清单为空。
     return Object.values(ledger.stayNights ?? {}).some((n) => Boolean(n && (
       n.pendingDelta
       || (n.pendingChargeIds?.length ?? 0) > 0
@@ -1033,6 +1134,77 @@ export const dlc2Methods: Record<string, any> = {
     return { ...rest, stayNights: nights };
   },
 
+  /** 单 37 续验二轮：该账本是否属当前仍在进行的同一 trip（迟到补款/退差仅同趟调整当前 spent）。 */
+  _isCurrentTripLedger(ledger: StayLodging, preserved = false): boolean {
+    const curTrip = this.st.tripId;
+    if (!curTrip) return false;
+    if (this.st.phase === 'home') return false;
+    if (ledger.tripId) return ledger.tripId === curTrip;
+    // 旧档/测试夹具主账本无 tripId 时视同当前趟；保留账本必须显式同趟，避免污染新旅费。
+    return !preserved;
+  },
+
+  /** 清掉终态落地后夜上的换房前依据字段。 */
+  _stripNightBaseBasis(nights: Record<string, StayNightRecord>): Record<string, StayNightRecord> {
+    let changed = false;
+    const out: Record<string, StayNightRecord> = { ...nights };
+    for (const [dk, n] of Object.entries(nights)) {
+      if (n && (n.basePriceBeforePending !== undefined || n.baseRoomTypeBeforePending !== undefined)) {
+        const { basePriceBeforePending: _bp, baseRoomTypeBeforePending: _brt, ...rest } = n;
+        out[dk] = rest;
+        changed = true;
+      }
+    }
+    return changed ? out : nights;
+  },
+
+  /** 单 37 续验二轮：从持久化待发占位数据构造夜补款票（崩溃后按原 ID 幂等补写）。 */
+  _buildNightChargeTicket(id: string, ledger: StayLodging, dateKey: string, rec: StayNightRecord, pc: PendingChargeRecord): PendingTicket {
+    const rt = pc.roomTypeId ?? rec.roomTypeId ?? roomTypeOf(ledger.value).id;
+    return {
+      id,
+      at: pc.at ?? this.realNow().toISOString(),
+      source: 'journey',
+      kind: 'travel_basic',
+      amount: pc.amount,
+      note: pc.note ?? `住宿 ${dateKey}（${ledger.value.kind}）`,
+      stayKey: ledger.stayKey,
+      changeVersion: pc.changeVersion,
+      nightDateKeys: [dateKey],
+      ...(pc.tripId ? { tripId: pc.tripId } : {}),
+      rollbackRoomTypeId: rt,
+    };
+  },
+
+  /**
+   * 单 37 续验二轮：占位已持久化但票文件缺失（崩在 save 后写票前）时，按原 ID 补写票文件。
+   * 幂等：不重复扣/不重复占 spent；已有终态回执待本轮消费时只等消费清理，不重发。
+   */
+  _ensurePendingChargeTickets(): void {
+    const scan = (ledger: StayLodging | null | undefined): void => {
+      if (!ledger) return;
+      for (const [dk, rec] of Object.entries(ledger.stayNights ?? {})) {
+        if (!rec) continue;
+        for (const [pid, pc] of Object.entries(rec.pendingCharges ?? {})) {
+          if (!pid || !pc) continue;
+          if (this.isPendingReceiptHandled(pid)) continue;
+          if (existsSync(join(this.opts.dataDir, 'life-pending', `${pid}.json`))) continue;
+          const hasTerminal = existsSync(join(this.opts.dataDir, 'life-pending', 'receipts', `${pid}.json`))
+            || existsSync(join(this.opts.dataDir, 'life-pending', 'failed', `${pid}.json`));
+          if (hasTerminal) continue;
+          try {
+            writePendingTicket(this.opts.dataDir, this._buildNightChargeTicket(pid, ledger, pc.dateKey || dk, rec, pc));
+            this.log?.info?.(`待发住宿票据缺失，按原 ID 幂等补写：${pid}`);
+          } catch (e) {
+            this.log?.warn?.(`待发住宿票据补写失败（将重试）：${pid} ${e instanceof Error ? e.message : String(e)}`);
+          }
+        }
+      }
+    };
+    scan(this.st.lodging);
+    for (const pl of Object.values(this.st.preservedStayLedgers ?? {})) scan(pl);
+  },
+
   /**
    * 单 37 续验返修：终态后按最终有效价格（applied=targetPrice / rejected=回滚原价）逐夜补结
    * 在途跨零点已住未结夜的欠额：outstanding = max(0, due - (confirmedPaidAmount - refundedAmount) - 在途占款)。
@@ -1049,12 +1221,16 @@ export const dlc2Methods: Record<string, any> = {
     let spentDelta = 0;
     let changed = false;
     const defaultRt = roomTypeOf(ledger.value).id;
+    const hold = (this as any).__settleRetryHold as Set<string> | undefined;
     for (const item of pendingList) {
       const dk = typeof item?.dateKey === 'string' ? item.dateKey : '';
       const rec = dk ? nights[dk] : undefined;
       if (!dk || !rec) { changed = true; continue; }
       // 该夜自身补差仍未终态：继续等待
       if (rec.pendingDelta) { remaining.push(item); continue; }
+      // 单 37 续验二轮：被拒当轮延后一拍，先让未住夜退款等其他财务事件落地，避免同拍反复重发吃满上限。
+      const holdKey = `${ledger.stayKey}|${dk}`;
+      if (hold?.has(holdKey)) { hold.delete(holdKey); remaining.push(item); continue; }
       if (!this.cfg.moneyEnabled) { changed = true; continue; }
       const due = Math.max(0, Math.round(Number(rec.price) || 0));
       const paidNet = (Number(rec.confirmedPaidAmount) || 0) - (Number(rec.refundedAmount) || 0);
@@ -1065,25 +1241,41 @@ export const dlc2Methods: Record<string, any> = {
         const changeVersion = ledger.changeVersion ?? 0;
         if (this.shouldUseLifePending()) {
           const id = makePendingId(`lp-night-${dk}`, this.realNow().getTime());
+          const at = this.realNow().toISOString();
+          const note = `住宿 ${dk}（${ledger.value.kind}）`;
+          const tripId = ledger.tripId ?? this.st.tripId ?? undefined;
+          const roomTypeId = rec.roomTypeId ?? defaultRt;
           const ticket: PendingTicket = {
             id,
-            at: this.realNow().toISOString(),
+            at,
             source: 'journey',
             kind: 'travel_basic',
             amount: outstanding,
-            note: `住宿 ${dk}（${ledger.value.kind}）`,
+            note,
             stayKey: ledger.stayKey,
             changeVersion,
             nightDateKeys: [dk],
-            ...(this.st.tripId ? { tripId: this.st.tripId } : {}),
-            rollbackRoomTypeId: rec.roomTypeId ?? defaultRt,
+            ...(tripId ? { tripId } : {}),
+            rollbackRoomTypeId: roomTypeId,
+          };
+          const meta: PendingChargeRecord = {
+            amount: outstanding,
+            dateKey: dk,
+            changeVersion,
+            note,
+            at,
+            ...(tripId ? { tripId } : {}),
+            roomTypeId,
+            settleDebt: true,
+            settleRetryCount: Number(item.retryCount ?? 0) || 0,
+            ...(item.pendingId ? { settlePendingId: item.pendingId } : {}),
           };
           nights[dk] = {
             ...rec,
             pendingChargeIds: [...(rec.pendingChargeIds ?? []), id],
             pendingCharges: {
               ...(rec.pendingCharges ?? {}),
-              [id]: { amount: outstanding, dateKey: dk, changeVersion },
+              [id]: meta,
             },
           };
           tickets.push(ticket);
@@ -1112,6 +1304,35 @@ export const dlc2Methods: Record<string, any> = {
     };
   },
 
+  /**
+   * 单 37 续验二轮：已住待结补款被拒后的有界重试登记。
+   * 仅当原票是补结欠款票（pc.settleDebt）且非永久拒因、未达上限时重新挂回 pendingSettleNights（新尝试 ID，原欠额关联）。
+   */
+  _queuePendingSettleRetryAfterReject(ledger: StayLodging, dateKey: string, pc: PendingChargeRecord | undefined, rc: { pendingId: string } & Record<string, any>): PendingSettleNight[] | undefined {
+    if (!pc?.settleDebt) return undefined;
+    const failures = (Number(pc.settleRetryCount ?? 0) || 0) + 1;
+    const reasonText = this._leaveRefundRejectReason(rc);
+    const permanent = NIGHT_SETTLE_PERMANENT_CODES.some((code) => reasonText.includes(code));
+    if (permanent || failures >= PENDING_SETTLE_MAX_ATTEMPTS) {
+      this.log?.warn?.(`已住待结补款被拒（${reasonText || 'UNKNOWN'}），停止重试（第 ${failures} 次）：${rc.pendingId}`);
+      return undefined;
+    }
+    const cur = [...(ledger.pendingSettleNights ?? [])];
+    if (!cur.some((x) => x?.dateKey === dateKey)) {
+      cur.push({
+        dateKey,
+        ...(pc.settlePendingId ? { pendingId: pc.settlePendingId } : {}),
+        ...(pc.changeVersion !== undefined ? { changeVersion: pc.changeVersion } : {}),
+        retryCount: failures,
+        ...(reasonText ? { lastRejectReason: reasonText.slice(0, 120) } : {}),
+        lastAttemptId: rc.pendingId,
+      });
+    }
+    const hold = ((this as any).__settleRetryHold ??= new Set<string>());
+    hold.add(`${ledger.stayKey}|${dateKey}`);
+    return cur;
+  },
+
   _writePendingSettleTickets(tickets: PendingTicket[]): boolean {
     for (let i = 0; i < tickets.length; i++) {
       try {
@@ -1125,7 +1346,7 @@ export const dlc2Methods: Record<string, any> = {
     return true;
   },
 
-  /** 单 37 续验返修：巡检/启动重放时补结当前账本与保留账本里的待结夜（不重复扣/重复发票）。 */
+  /** 单 37 续验返修：巡检/启动重放时补结当前账本与保留账本里的待结夜（不重复扣/重复发票；按 tripId 归属 spent）。 */
   ensurePendingSettleNights(): void {
     const oldState = this.st;
     const cur = this.st.lodging;
@@ -1138,7 +1359,7 @@ export const dlc2Methods: Record<string, any> = {
       const ps = this._settlePendingSettleLedger(flushed);
       if (ps.changed || flushed !== cur) {
         nextLodging = ps.changed ? ps.ledger : flushed;
-        spentDelta = ps.spentDelta;
+        if (ps.spentDelta > 0 && this._isCurrentTripLedger(flushed)) spentDelta += ps.spentDelta;
         tickets.push(...ps.tickets);
         changed = true;
       }
@@ -1153,6 +1374,7 @@ export const dlc2Methods: Record<string, any> = {
       const ps = this._settlePendingSettleLedger(flushed);
       if (ps.changed || flushed !== pl) {
         (nextPreserved ??= { ...preserved })[key] = ps.changed ? ps.ledger : flushed;
+        if (this._isCurrentTripLedger(flushed, true)) spentDelta += ps.spentDelta;
         tickets.push(...ps.tickets);
         changed = true;
       }
@@ -1161,7 +1383,7 @@ export const dlc2Methods: Record<string, any> = {
     this.st = {
       ...this.st,
       ...(nextLodging ? { lodging: nextLodging } : {}),
-      ...(spentDelta > 0 && this.cfg.moneyEnabled
+      ...(spentDelta > 0 && this.cfg.moneyEnabled && this.st.phase !== 'home'
         ? { spent: Math.max(0, (this.st.spent ?? 0) + spentDelta) }
         : {}),
       ...(nextPreserved ? { preservedStayLedgers: nextPreserved } : {}),
@@ -1402,7 +1624,7 @@ export const dlc2Methods: Record<string, any> = {
       const settled = this.settleLeftLedger(marked);
       if (settled.ticket || JSON.stringify(settled.ledger) !== JSON.stringify(ledger)) {
         const oldState = this.st;
-        const deduct = this.cfg.moneyEnabled && this.st.phase !== 'home' ? (settled.totalRefund ?? 0) : 0;
+        const deduct = this.cfg.moneyEnabled && this._isCurrentTripLedger(ledger) ? (settled.totalRefund ?? 0) : 0;
         this.st = {
           ...this.st,
           spent: deduct > 0 ? Math.max(0, (this.st.spent ?? 0) - deduct) : this.st.spent,
@@ -1429,6 +1651,7 @@ export const dlc2Methods: Record<string, any> = {
     if (!keys.length) return;
     const oldState = this.st;
     let changed = false;
+    let preservedSpentDelta = 0;
     const nextPreserved: Record<string, StayLodging> = { ...preserved };
     const tickets: PendingTicket[] = [];
     for (const key of keys) {
@@ -1446,20 +1669,32 @@ export const dlc2Methods: Record<string, any> = {
       }
       if (this._ledgerHasInFlight(marked)) continue;
       const settled = this.settleLeftLedger(marked);
+      const settledRefund = settled.totalRefund ?? 0;
+      const sameTrip = this.cfg.moneyEnabled && this._isCurrentTripLedger(pl, true);
       if (settled.ticket) {
         nextPreserved[key] = settled.ledger;
         tickets.push(settled.ticket);
+        if (sameTrip && settledRefund > 0) preservedSpentDelta -= settledRefund;
         changed = true;
-      } else if (settled.settled) {
+      } else if (settled.settled && (settled.ledger.pendingSettleNights?.length ?? 0) === 0) {
         delete nextPreserved[key];
+        if (sameTrip && settledRefund > 0) preservedSpentDelta -= settledRefund;
         changed = true;
       } else if (settled.ledger !== marked) {
+        // 仍有待结欠款清单时保留账本，不清理，仅更新已落定字段（如 needsLeaveRefund=false）。
         nextPreserved[key] = settled.ledger;
+        if (sameTrip && settledRefund > 0) preservedSpentDelta -= settledRefund;
         changed = true;
       }
     }
     if (!changed) return;
-    this.st = { ...this.st, preservedStayLedgers: nextPreserved };
+    this.st = {
+      ...this.st,
+      preservedStayLedgers: nextPreserved,
+      ...(preservedSpentDelta !== 0 && this.cfg.moneyEnabled
+        ? { spent: Math.max(0, Math.round((this.st.spent ?? 0) + preservedSpentDelta)) }
+        : {}),
+    };
     if (!this.persist()) {
       this.st = oldState;
       return;
@@ -1502,6 +1737,7 @@ export const dlc2Methods: Record<string, any> = {
       }
       paidAmount = v.amount ?? pc.amount;
     }
+    const currentTrip = this.cfg.moneyEnabled && this._isCurrentTripLedger(ledger);
     const nextIds = (rec.pendingChargeIds ?? []).filter((x) => x !== rc.pendingId);
     const nextCharges = { ...(rec.pendingCharges ?? {}) };
     delete nextCharges[rc.pendingId];
@@ -1521,9 +1757,15 @@ export const dlc2Methods: Record<string, any> = {
         ...(nextIds.length ? { pendingChargeIds: nextIds } : { pendingChargeIds: undefined }),
         ...(Object.keys(nextCharges).length ? { pendingCharges: nextCharges } : { pendingCharges: undefined }),
       };
-      if (paidAmount > 0) this.st = { ...this.st, spent: Math.max(0, (this.st.spent ?? 0) - paidAmount) };
+      if (paidAmount > 0 && currentTrip) this.st = { ...this.st, spent: Math.max(0, (this.st.spent ?? 0) - paidAmount) };
     }
-    this.st = { ...this.st, lodging: { ...ledger, stayNights: nights } };
+    let nextLodging: StayLodging = { ...ledger, stayNights: nights };
+    if (rc.status !== 'applied') {
+      // 单 37 续验二轮：补结欠款票被拒（如余额不足）保留可恢复欠额，有界重试（新尝试 ID，原欠额关联，防重复收费）。
+      const retries = this._queuePendingSettleRetryAfterReject(nextLodging, dateKey, pc, rc as any);
+      if (retries) nextLodging = { ...nextLodging, pendingSettleNights: retries };
+    }
+    this.st = { ...this.st, lodging: nextLodging };
     this.markPendingReceiptHandled(rc.pendingId);
     if (!this.persist()) {
       this.st = oldState;
@@ -1557,7 +1799,7 @@ export const dlc2Methods: Record<string, any> = {
     const settled = this.settleLeftLedger(marked);
     if (!settled.ticket && JSON.stringify(settled.ledger) === JSON.stringify(ledger)) return;
     const oldState = this.st;
-    const deduct = this.cfg.moneyEnabled && this.st.phase !== 'home' ? (settled.totalRefund ?? 0) : 0;
+    const deduct = this.cfg.moneyEnabled && this._isCurrentTripLedger(ledger) ? (settled.totalRefund ?? 0) : 0;
     this.st = {
       ...this.st,
       spent: deduct > 0 ? Math.max(0, (this.st.spent ?? 0) - deduct) : this.st.spent,
@@ -1704,7 +1946,9 @@ export const dlc2Methods: Record<string, any> = {
     this.st = {
       ...this.st,
       lodging: { ...ledger, changeVersion: (ledger.changeVersion ?? 0), stayNights: nextNights, pendingLodgingChange: pending },
-      ...(this.cfg.moneyEnabled ? { spent: Math.max(0, (this.st.spent ?? 0) + netDelta) } : {}),
+      ...(this.cfg.moneyEnabled && this._isCurrentTripLedger(ledger) && this.st.phase !== 'home'
+        ? { spent: Math.max(0, (this.st.spent ?? 0) + netDelta) }
+        : {}),
     };
     if (!this.persist()) {
       this.st = oldState;

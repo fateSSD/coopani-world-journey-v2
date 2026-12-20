@@ -894,11 +894,13 @@ export const planMethods: Record<string, any> = {
       if (oldAll && (oldAll.cityId !== c.id || oldAll.stayKey !== stayKey)) {
         const oldNights = Object.values(oldAll.stayNights ?? {});
         const needsPreserve = Boolean(oldAll.pendingLodgingChange)
+          || (oldAll.pendingSettleNights?.length ?? 0) > 0
           || oldNights.some((n) => Boolean(n?.pendingDelta || n?.pendingChargeIds?.length || Object.keys(n?.pendingCharges ?? {}).length || (n?.consumed !== true && (Number(n?.confirmedPaidAmount) - Number(n?.refundedAmount)) > 0)));
         if (needsPreserve) {
           // 单 37 复验返修：已离店归档账本显式标记 leftAtMs/needsLeaveRefund，终态回执后自动补发未住夜退差。
           const leftOldAll: typeof oldAll = {
             ...oldAll,
+            ...(oldAll.tripId || this.st.tripId ? { tripId: oldAll.tripId ?? this.st.tripId ?? undefined } : {}),
             leftAtMs: Number.isFinite(Number(oldAll.leftAtMs)) && Number(oldAll.leftAtMs) > 0
               ? Number(oldAll.leftAtMs)
               : this.realNow().getTime(),
@@ -915,6 +917,7 @@ export const planMethods: Record<string, any> = {
         lodging: {
           cityId: c.id,
           stayKey,
+          ...((this.st.tripId ?? prevLedger?.tripId) ? { tripId: this.st.tripId ?? prevLedger?.tripId } : {}),
           changeVersion: prevLedger?.changeVersion ?? 0,
           stayNights,
           pendingLodgingChange: prevLedger?.pendingLodgingChange ?? null,
@@ -2578,6 +2581,7 @@ export const planMethods: Record<string, any> = {
     }
     const newLedger: StayLodging = {
       ...ledger,
+      ...((this.st.tripId ?? ledger.tripId) ? { tripId: this.st.tripId ?? ledger.tripId } : {}),
       changeVersion,
       stayNights: newNights,
       pendingLodgingChange: pending,

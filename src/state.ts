@@ -375,6 +375,23 @@ export interface StayNightPendingDelta {
   readonly targetPrice: number;
 }
 
+/** 单 37 续验二轮：在途逐夜扣费/补结票据的持久化数据（崩溃后可按原 ID 幂等补写票文件）。 */
+export interface PendingChargeRecord {
+  amount: number;
+  dateKey: string;
+  changeVersion: number;
+  note?: string;
+  at?: string;
+  tripId?: string;
+  roomTypeId?: string;
+  /** 该票是否由已住待结夜补结产生（被拒后可保留欠额有界重试）。 */
+  settleDebt?: boolean;
+  /** 已住待结补款此前被拒次数（用于有界重试）。 */
+  settleRetryCount?: number;
+  /** 原在途换房/补差 pendingId（审计关联）。 */
+  settlePendingId?: string;
+}
+
 /** 单 37：逐夜计费台账（严格区分已确认实付与在途待付）。 */
 export interface StayNightRecord {
   roomTypeId: string;
@@ -386,8 +403,11 @@ export interface StayNightRecord {
   consumed?: boolean;
   /** 在途的日常逐夜扣费（尚未收到 Life 终态回执）。 */
   pendingChargeIds?: string[];
-  /** pendingChargeId → 该票原始金额与日期（回执 applied/rejected 对账用）。 */
-  pendingCharges?: Record<string, { amount: number; dateKey: string; changeVersion: number }>;
+  /** pendingChargeId → 该票原始金额、日期与完整待发数据（回执对账/补投用）。 */
+  pendingCharges?: Record<string, PendingChargeRecord>;
+  /** 单 37 续验二轮：在途换房/补差期间新建夜保存的换房前有效价/房型（rejected 回滚依据）。 */
+  basePriceBeforePending?: number;
+  baseRoomTypeBeforePending?: string;
 }
 
 /** 单 37：当前住宿挂起的换房（串行门控 + 失败/拒绝回滚快照）。 */
@@ -439,12 +459,18 @@ export interface PendingSettleNight {
   /** 标记待结时所属在途换房/补差 pendingId（审计匹配；终态后按 rec.price 最终有效价结算）。 */
   readonly pendingId?: string;
   readonly changeVersion?: number;
+  /** 单 37 续验二轮：补款被拒后的已重试次数（有界重试；跨重启保真）。 */
+  readonly retryCount?: number;
+  readonly lastRejectReason?: string;
+  readonly lastAttemptId?: string;
 }
 
 export interface StayLodging {
   readonly cityId: string;
   /** 这次入住的标识（城市 + 落脚时刻）。变了就是新的一次入住。 */
   readonly stayKey: string;
+  /** 单 37 续验二轮：该账本所属 tripId（迟到补款/退差仅同趟才调整当前 spent，不污染已归家/新旅费）。 */
+  readonly tripId?: string;
   /** 单 37：最近一次换房版本号（从 0 起，每次成功发起换房 +1）。 */
   readonly changeVersion?: number;
   /** 单 37：逐夜已付/待付台账。 */
@@ -1119,6 +1145,9 @@ function normalizeStayLodging(raw: unknown, depth = 0): StayLodging | null {
       let dk = '';
       let pendingId: string | undefined;
       let changeVersion: number | undefined;
+      let retryCount: number | undefined;
+      let lastRejectReason: string | undefined;
+      let lastAttemptId: string | undefined;
       if (typeof rawItem === 'string') {
         dk = rawItem.trim().slice(0, 40);
       } else if (rawItem && typeof rawItem === 'object' && !Array.isArray(rawItem)) {
@@ -1126,6 +1155,9 @@ function normalizeStayLodging(raw: unknown, depth = 0): StayLodging | null {
         dk = typeof r.dateKey === 'string' ? r.dateKey.trim().slice(0, 40) : '';
         if (typeof r.pendingId === 'string' && r.pendingId) pendingId = r.pendingId.slice(0, 120);
         if (Number.isFinite(Number(r.changeVersion))) changeVersion = Math.max(0, Math.floor(Number(r.changeVersion)));
+        if (Number.isFinite(Number(r.retryCount)) && Number(r.retryCount) >= 0) retryCount = Math.floor(Number(r.retryCount));
+        if (typeof r.lastRejectReason === 'string' && r.lastRejectReason) lastRejectReason = r.lastRejectReason.slice(0, 120);
+        if (typeof r.lastAttemptId === 'string' && r.lastAttemptId) lastAttemptId = r.lastAttemptId.slice(0, 120);
       }
       if (!dk || seen.has(dk)) continue;
       seen.add(dk);
@@ -1133,6 +1165,9 @@ function normalizeStayLodging(raw: unknown, depth = 0): StayLodging | null {
         dateKey: dk,
         ...(pendingId ? { pendingId } : {}),
         ...(changeVersion !== undefined ? { changeVersion } : {}),
+        ...(retryCount !== undefined ? { retryCount } : {}),
+        ...(lastRejectReason ? { lastRejectReason } : {}),
+        ...(lastAttemptId ? { lastAttemptId } : {}),
       });
       if (out.length >= 200) break;
     }
@@ -1141,6 +1176,7 @@ function normalizeStayLodging(raw: unknown, depth = 0): StayLodging | null {
   return {
     cityId: o.cityId,
     stayKey: o.stayKey,
+    ...(typeof o.tripId === 'string' && o.tripId.trim() ? { tripId: o.tripId.trim().slice(0, 120) } : {}),
     changeVersion,
     stayNights,
     pendingLodgingChange,
@@ -1196,16 +1232,30 @@ function normalizeStayNights(raw: unknown, fallbackRoomTypeId: string): Record<s
     const pendingChargeIds = Array.isArray(r.pendingChargeIds)
       ? [...new Set((r.pendingChargeIds as unknown[]).filter((x): x is string => typeof x === 'string' && !!x))]
       : [];
-    const pendingCharges: Record<string, { amount: number; dateKey: string; changeVersion: number }> = {};
+    const pendingCharges: Record<string, PendingChargeRecord> = {};
     if (r.pendingCharges && typeof r.pendingCharges === 'object' && !Array.isArray(r.pendingCharges)) {
       for (const [pid, pc] of Object.entries(r.pendingCharges as Record<string, unknown>)) {
         if (!pid || !pc || typeof pc !== 'object') continue;
         const c = pc as Record<string, unknown>;
-        pendingCharges[pid] = {
+        const pcOut: PendingChargeRecord = {
           amount: Number.isFinite(Number(c.amount)) ? Math.round(Number(c.amount)) : 0,
           dateKey: typeof c.dateKey === 'string' && c.dateKey ? c.dateKey : dk,
           changeVersion: Number.isFinite(Number(c.changeVersion)) ? Math.floor(Number(c.changeVersion)) : 0,
+          ...(typeof c.note === 'string' && c.note ? { note: c.note.slice(0, 200) } : {}),
+          ...(typeof c.at === 'string' && c.at ? { at: c.at.slice(0, 40) } : {}),
+          ...(typeof c.tripId === 'string' && c.tripId ? { tripId: c.tripId.slice(0, 120) } : {}),
+          ...(typeof c.roomTypeId === 'string' && (ROOM_TYPE_IDS as readonly string[]).includes(c.roomTypeId)
+            ? { roomTypeId: c.roomTypeId }
+            : {}),
+          ...(c.settleDebt === true ? { settleDebt: true } : {}),
+          ...(Number.isFinite(Number(c.settleRetryCount)) && Number(c.settleRetryCount) >= 0
+            ? { settleRetryCount: Math.floor(Number(c.settleRetryCount)) }
+            : {}),
+          ...(typeof c.settlePendingId === 'string' && c.settlePendingId
+            ? { settlePendingId: c.settlePendingId.slice(0, 120) }
+            : {}),
         };
+        pendingCharges[pid] = pcOut;
       }
     }
     const numOr0 = (x: unknown): number => (Number.isFinite(Number(x)) && Number(x) > 0 ? Number(x) : 0);
@@ -1219,6 +1269,12 @@ function normalizeStayNights(raw: unknown, fallbackRoomTypeId: string): Record<s
       consumed: r.consumed === true,
       ...(pendingChargeIds.length ? { pendingChargeIds } : {}),
       ...(Object.keys(pendingCharges).length ? { pendingCharges } : {}),
+      ...(Number.isFinite(Number(r.basePriceBeforePending)) && Number(r.basePriceBeforePending) >= 0
+        ? { basePriceBeforePending: Math.round(Number(r.basePriceBeforePending)) }
+        : {}),
+      ...(typeof r.baseRoomTypeBeforePending === 'string' && (ROOM_TYPE_IDS as readonly string[]).includes(r.baseRoomTypeBeforePending)
+        ? { baseRoomTypeBeforePending: r.baseRoomTypeBeforePending }
+        : {}),
     };
   }
   return out;
