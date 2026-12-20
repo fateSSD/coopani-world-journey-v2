@@ -1,5 +1,11 @@
 # 更新日志
 
+## 2.21.2 — 2026-12-20（洗浴读条联动、兜底景点五维与拍照反哺修复）
+
+- **修：酒店洗浴接入 life 30 分钟读条**（P1）：`journey_hotel_night(what="bath")` 与自动专属 bath 格在装有 life 时改发 `{ amount: 0, act: 'wash' }` 纯状态票（不叠 `vitalsDelta`），回执改为进行态提示；复刻服务区小憩前置检查，life 正忙/正睡直接 `isError` 并报剩余分钟，不推 beat、不标 `bathDoneDays`；`chat` / `rest` 等非占场所活动自动回落 `vitalsDelta`，不发必被拒收的 wash 票；`pool` / `onsen` / `spa` 保持原数值口径，防双洗与 21:00 保底洗漱按 `clean < 85` 与 wash 读条跳过。
+- **修：单 33 兜底景点吞五维与 free 模式单拍腰斩**（P1）：`advanceBeats` 在 `allDue`（含 `fallback`）上按 `spot:` 稳定键幂等结算全部到期 activity，`due` 仍只控 `journey.beat` 推送；free 单拍 `fun 26` / `social 20|14|10` 与 auto 双拍每拍 `fun 14` / `social 16|8|6` 对齐；`hasMate` 纳入 `withUser` 并覆盖三餐；中段判定收紧为非空同景点且落在主拍区间内，避免无 `spot` 的无关 activity 误判腰斩。
+- **新增：拍照轻量五维反哺**（P2）：`takePhotoForUser` 成功出图后按日计数键最多发 2 次 `{ fun: 6, social: 4 }`，走统一账本幂等防连拍刷满。
+
 ## 2.21.1 — 2026-12-20（三簇生产 Bug 修复：返程归家死锁、重启重复节拍、改餐次双饱腹）
 
 - **修：返程归家死锁与中转城日程矛盾**（P0/P1）：回程中转过夜改按当地自然日判据，睡过一夜次日 08:00 即发车并直返家；`journey_return_home` 在直返在途放行 `mode="instant"`，中转停留态放行 `travel` / `instant`；中转城只排骨架日程（含 `auto` 模式到达日），`nowSummary` / 日记 / 到站文案如实说明暂歇；单 37 住宿账本契约保持不变。
