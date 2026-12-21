@@ -2,7 +2,7 @@
  * 第九批单 31：北欧四国 10 城入库 + 高纬度光照 / 酒店窗景 / 闭馆日通用机制。
  *
  * 判据 1（Journey 专项）：
- *  - CITIES.length === 266，北欧 10 城零重复 ID、PRICE_IDX 均在 3.8–5.0；
+ *  - CITIES.length === 267，北欧 10 城零重复 ID、PRICE_IDX 均在 3.8–5.0；
  *    tromso 拦截直达铁路，kiruna / rovaniemi 禁用港口客轮；
  *  - 6/21 23:00 斯德哥尔摩/赫尔辛基户外命中 white_night_twilight；
  *    12/20 11:00 基律纳/罗瓦涅米命中 polar_blue_hour；
@@ -51,8 +51,8 @@ const NORDIC = [
 const MONDAY = '2026-12-21'; // 周一
 const LODGING = rollLodging(() => 0.2);
 
-test('判据 1a：CITIES 266 城 / 北欧 10 城零重复 ID / 字段与价格梯度 3.8–5.0', () => {
-  assert.equal(CITIES.length, 266, `城市总数该是 266，实际 ${CITIES.length}`);
+test('判据 1a：CITIES 267 城 / 北欧 10 城零重复 ID / 字段与价格梯度 3.8–5.0', () => {
+  assert.equal(CITIES.length, 267, `城市总数该是 267，实际 ${CITIES.length}`);
   const ids = new Set();
   for (const c of CITIES) {
     assert.ok(!ids.has(c.id), `CITIES 出现重复 id：${c.id}`);
@@ -358,14 +358,14 @@ test('判据 5：归途/常住主城读实时 home，不硬编码兰州', () => 
   }
 });
 
-test('数据同步：foreign-enrich 含 10 城且 city-play / pets 已同步到 266', () => {
+test('数据同步：foreign-enrich 含 10 城且 city-play / pets 已同步到 267', () => {
   const root = new URL('..', import.meta.url);
   const enrich = JSON.parse(readFileSync(new URL('../data-research/foreign-enrich.json', import.meta.url), 'utf8'));
   const ids = new Set(enrich.cities.map((c) => c.id));
   for (const want of NORDIC) assert.ok(ids.has(want.id), `foreign-enrich 缺 ${want.id}`);
   const html = readFileSync(new URL('../site/pets.html', import.meta.url), 'utf8');
   const table = JSON.parse(/var CITY = (\{.*?\});/.exec(html)[1]);
-  assert.equal(Object.keys(table).length, 266);
+  assert.equal(Object.keys(table).length, 267);
   for (const want of NORDIC) assert.equal(table[want.id], want.name);
   assert.ok(root);
 });

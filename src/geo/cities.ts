@@ -386,7 +386,7 @@ const SPOTS: Record<string, readonly string[]> = {
   kaifeng: ['清明上河园', '开封府', '大相国寺', '龙亭公园', '铁塔公园', '包公祠', '万岁山武侠城', '开封博物馆', '书店街'],
   shantou: ['小公园开埠区', '南澳岛（青澳湾/长山尾灯塔）', '礐石风景区', '汕头旅社', '西堤公园', '妈屿岛', '陈慈黉故居', '汕头开埠文化陈列馆', '老妈宫戏台'],
   yanji: ['中国朝鲜族民俗园', '延边大学网红弹幕墙', '延吉水上市场（早市）', '延边博物馆', '帽儿山国家森林公园', '西市场', '恐龙王国', '布尔哈通河滨河公园'],
-  yili: ['那拉提草原（整天）', '喀拉峻草原（整天）', '赛里木湖（博州）（整天）', '伊宁六星街', '喀赞其民俗旅游区', '霍城薰衣草田（6月）', '夏塔古道', '果子沟大桥', '琼库什台'],
+  yili: ['那拉提草原（整天）', '喀拉峻草原（整天）', '伊宁六星街', '喀赞其民俗旅游区', '霍城薰衣草田（6月）', '夏塔古道', '果子沟大桥', '琼库什台'],
   tulufan: ['交河故城', '火焰山', '坎儿井民俗园', '葡萄沟', '库木塔格沙漠（鄯善县）', '吐峪沟麻扎村', '高昌故城', '苏公塔', '吐鲁番博物馆'],
   tengchong: ['和顺古镇', '热海风景区（大滚锅）', '火山地热国家地质公园', '固东银杏村（11/12月）', '滇西抗战纪念馆与国殇墓园', '北海湿地', '高黎贡山', '司莫拉佤族村'],
   wuyishan: ['九曲溪竹筏漂流', '天游峰', '大红袍景区', '水帘洞', '一线天', '武夷宫与宋街', '下梅古民居', '印象大红袍剧场', '白云禅寺'],
@@ -453,6 +453,8 @@ const SPOTS: Record<string, readonly string[]> = {
   tromso: ['北极大教堂（Ishavskatedralen）', '弗耶尔海森山顶缆车观景台', '特罗姆瑟极地博物馆', '埃尔斯峡湾（Ersfjordbotn）', '普雷斯特瓦内湖畔步道', '特罗姆瑟海港与海达路德码头'],
   helsinki: ['赫尔辛基大教堂与议会广场', '芬兰堡海上要塞', '颂歌中央图书馆（Oodi）', '岩石教堂（圣殿广场教堂）', '阿黛浓 / 奇亚斯玛艺术博物馆', 'Löyly 滨海木构桑拿露台'],
   rovaniemi: ['圣诞老人村与北极圈跨越线', '北极圈科学中心与博物馆（Arktikum）', '科伦迪文化之家（Korundi）', '奥纳斯瓦拉森林雪山步道', '皮尔凯森林科学中心（Pilke）', '圣诞老人村北极圈邮局'],
+  // ---- 2026-12-21 单 42：第 267 城赛里木湖，从伊犁拆出独立成城 ----
+  sailimuhu: ['点将台', '月亮湾', '三台草原', '松树头', '克勒涌珠', '西海草原', '亲水滩'],
 };
 
 /**
@@ -510,6 +512,7 @@ const PRICE_IDX: Record<string, number> = {
   /* 2026-12-18 第九批单 31：北欧 10 城按同库欧洲量纲校准至 3.8–5.0（Mr.Q 决策 3=A）。 */
   copenhagen: 4.8, aarhus: 4.0, stockholm: 4.2, gothenburg: 3.8, kiruna: 4.3,
   oslo: 4.7, bergen: 4.3, tromso: 5.0, helsinki: 4.1, rovaniemi: 4.4,
+  sailimuhu: 1.15,
 };
 
 const priceIdxOf = (id: string): number => PRICE_IDX[id] ?? 1;
@@ -758,6 +761,7 @@ const NIGHTS: Record<string, NightSpot> = {
   tromso: { text: '弗耶尔海森山顶守候北极光；普雷斯特瓦内湖畔雪夜观星；世界最北精酿酒馆小坐', months: [9, 10, 11, 12, 1, 2, 3] },
   helsinki: '设计区与卡利奥独立小酒馆；波罗的海港湾与渡轮甲板夜景；颂歌图书馆夜间阅读',
   rovaniemi: { text: '圣诞老人村雪夜灯火漫步；奥纳斯瓦拉山坡观星守极光', months: [9, 10, 11, 12, 1, 2, 3] },
+  sailimuhu: '果子沟大桥夜景与环湖毡房灯火，湖边安静得只剩风声',
 };
 
 /** 当地在某个月才有的事。表里没有 = 这地方没什么季节性的东西，不排。 */
@@ -1061,6 +1065,7 @@ const FOODS: Record<string, readonly string[]> = {
   tromso: ['北极鳕鱼（Skrei）', '烤驯鹿肉配根茎蔬菜', '帝王蟹腿', '热巧克力与肉桂卷'],
   helsinki: ['奶油三文鱼汤（Lohikeitto）', '卡累利阿米派（Karjalanpiirakka）', '芬兰肉桂卷（Korvapuusti）', '驯鹿肉炖土豆泥', '蓝莓派'],
   rovaniemi: ['拉普兰传统炖驯鹿肉（Poronkäristys）', '炭烤三文鱼（Loimulohi）', '拉普兰芝士配云莓酱（Leipäjuusto）', '热姜饼与莓果茶'],
+  sailimuhu: ['新疆烤馕', '包尔萨克配奶茶', '高白鲑鱼汤面', '清炖高白鲑', '博州手抓肉'],
 };
 
 const LORE: Record<string, string> = {
@@ -1331,6 +1336,7 @@ const LORE: Record<string, string> = {
   tromso: '北纬 69.65 度的「北极之门」，无铁路直达、靠航班与海达路德峡湾邮轮联通外界；受北大西洋暖流庇护，是全球最舒适也最著名的北极光观测首都。',
   helsinki: '素有「波罗的海女儿」之称的芬兰首都，将新古典主义白色大教堂、挖凿于整块花岗岩中的岩石教堂与温暖克制的北欧极简设计融为一体。',
   rovaniemi: '坐落于北极圈上的芬兰拉普兰首府，乘赫尔辛基「圣诞老人特快」双层夜火车即可直达；以跨过北极圈白线的圣诞老人村、极地玻璃穹顶与拉普兰森林木屋闻名。',
+  sailimuhu: '古称「净海」，天山山脉环抱的高山冷水湖，湖水终年澄澈；这里是大西洋暖湿气流最后眷顾的地方，冬季蓝冰封湖。',
 };
 
 /**
@@ -1433,6 +1439,7 @@ export const FEATURES: Record<string, CityFeature> = {
   fenghuang: { landmark: '沱江吊脚楼', food: '湘西血粑鸭' },
   zibo: { landmark: '齐文化博物院', food: '淄博烧烤' },
   yuncheng: { flower: '菊花', landmark: '永乐宫', food: '闻喜煮饼' },
+  sailimuhu: { landmark: '点将台', food: '清炖高白鲑' },
 };
 
 /** 拿一座城的三样招牌。没有就返回空对象 —— 调用方自己决定还显不显示。 */
@@ -1936,6 +1943,7 @@ const FESTIVALS: Record<string, readonly Festival[]> = {
   tromso: [{ name: '特罗姆瑟北极光音乐节（Nordlysfestivalen）', months: [1, 2], what: '每年 1 月底至 2 月初，极夜苏醒之际的全城古典、爵士与萨米音乐盛会' }],
   helsinki: [{ name: '芬兰五一狂欢节（Vappu）', months: [4, 5], what: '4 月 30 日傍晚雕像戴帽仪式至 5 月 1 日全城公园野餐' }],
   rovaniemi: [{ name: '拉普兰圣诞季开幕与极地冬节', months: [11, 12], what: '11 月下旬圣诞季开幕至年末，整座森林雪村沉浸在童话灯火中' }],
+  sailimuhu: [{ name: '赛里木湖冰雪节', months: [1, 2], what: '冰封湖面办冰雕与雪地赛马，蓝冰裂纹与雪原相映' }],
 };
 
 /**
@@ -2445,6 +2453,7 @@ const CITY_TERRAIN: Record<string, { readonly sea: boolean; readonly mountain: b
   tromso: { sea: true, mountain: true, lake: false },
   helsinki: { sea: true, mountain: false, lake: false },
   rovaniemi: { sea: false, mountain: true, lake: false },
+  sailimuhu: { sea: false, mountain: true, lake: true },
 };
 
 const CITY_ARCHETYPE: Record<string, CityArchetype> = {
@@ -2715,6 +2724,7 @@ const CITY_ARCHETYPE: Record<string, CityArchetype> = {
   tromso: 'coastal',
   helsinki: 'coastal',
   rovaniemi: 'mountain',
+  sailimuhu: 'mountain',
 };
 
 const CITY_CLIMATE: Record<string, Climate> = {
@@ -2985,6 +2995,7 @@ const CITY_CLIMATE: Record<string, Climate> = {
   tromso: 'cold',
   helsinki: 'cold',
   rovaniemi: 'cold',
+  sailimuhu: 'cold',
 };
 
 const C = (
@@ -3360,6 +3371,7 @@ export const VISTA: Record<string, string> = {
   tromso: '海岛城沿峡湾铺开，跨海大桥连接两岸，背后是尖锐覆雪山峰与深色海面',
   helsinki: '浅色新古典立面与绿色穹顶沿海港展开，花岗岩码头与群岛海面环抱城市',
   rovaniemi: '低矮木屋与云杉林沿河分布，冬季被厚雪覆盖，北极圈标线穿过郊外雪原',
+  sailimuhu: '雪山环抱的高山湖泊，湖水碧蓝澄澈，环湖草坡与针叶林沿水岸铺开，湖岸线曲折',
 };
 
 /** 查一个城市的视觉锚点。没有就返回空串 —— 调用方按"只有地名"处理，不编。 */
@@ -3928,6 +3940,15 @@ const SPOT_LOOK: Record<string, Record<string, string>> = {
     '皮尔凯森林科学中心（Pilke）': '浅色云杉木结构的生态科学展厅，天窗落下柔和自然光',
     '圣诞老人村北极圈邮局': '木梁邮局柜台摆着邮戳与明信片，墙上挂着北极圈纪念牌',
   },
+  sailimuhu: {
+    '点将台': '石砌高台临湖而立，台面平阔，正对开阔水面与远处雪峰',
+    '月亮湾': '湖岸弯成一道月牙形浅湾，水色由浅及深，岸边是细碎石滩',
+    '三台草原': '缓坡草甸沿湖展开，草色连接针叶林与远处雪线',
+    '松树头': '山坡云杉成排，山脊豁口正对湖面与连绵雪峰',
+    '克勒涌珠': '山脚涌泉汇成溪流注入湖中，周边是高山草甸',
+    '西海草原': '开阔草甸直抵湖岸，木栈道穿行其间，远处雪山横亘',
+    '亲水滩': '浅水滩涂铺着卵石，湖水漫过岸边，能看清湖底的石纹',
+  },
 };
 
 /**
@@ -4036,6 +4057,15 @@ export const SPOT_META: Record<string, Record<string, SpotMeta>> = {
     '奥纳斯瓦拉森林雪山步道': { indoor: false },
     '皮尔凯森林科学中心（Pilke）': { indoor: true, closedWeekdays: [1] },
     '圣诞老人村北极圈邮局': { indoor: true },
+  },
+  sailimuhu: {
+    '点将台': { indoor: false },
+    '月亮湾': { indoor: false },
+    '三台草原': { indoor: false },
+    '松树头': { indoor: false },
+    '克勒涌珠': { indoor: false },
+    '西海草原': { indoor: false },
+    '亲水滩': { indoor: false },
   },
 };
 
@@ -4372,6 +4402,8 @@ export const CITIES: readonly City[] = [
   F('tromso', '特罗姆瑟', 'NO', 69.65, 18.96, 'Europe/Oslo', ['北极之门', '世界极光之都', '无铁路海岛城', '海达路德邮轮', '峡湾缆车'], { rail: false }),
   F('helsinki', '赫尔辛基', 'FI', 60.17, 24.94, 'Europe/Helsinki', ['波罗的海女儿', '设计之都', '滨海木屋桑拿', '岩石教堂', '姆明故乡']),
   F('rovaniemi', '罗瓦涅米', 'FI', 66.5, 25.73, 'Europe/Helsinki', ['圣诞老人故乡', '北极圈跨越线', '森林雪屋', '极地夜火车', '拉普兰秘境'], { port: false }),
+  // ---- 2026-12-21 单 42：第 267 城赛里木湖，依托博乐/伊宁站接入铁路网 ----
+  C('sailimuhu', '赛里木湖', '新疆', 44.60, 81.17, ['高山湖泊', '雪山环抱', '环湖草原', '冷水鱼', '冬季蓝冰'], { air: false, rail: true }),
 ];
 
 const BY_ID = new Map(CITIES.map((c) => [c.id, c]));

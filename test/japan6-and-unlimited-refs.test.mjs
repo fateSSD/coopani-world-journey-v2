@@ -116,8 +116,8 @@ function bigJpeg(targetBytes) {
 
 /* ---------- 判据 1 ---------- */
 
-test('判据 1a：266 城 / 日本 10 城 / 枢纽与枚举对齐 / 跨海交通', () => {
-  assert.equal(CITIES.length, 266, '城市总数该是 266');
+test('判据 1a：267 城 / 日本 10 城 / 枢纽与枚举对齐 / 跨海交通', () => {
+  assert.equal(CITIES.length, 267, '城市总数该是 267');
   const jp = CITIES.filter((c) => c.country === 'JP');
   assert.equal(jp.length, 10, `日本该有 10 座城，实际 ${jp.length}`);
   assert.deepEqual(jp.map((c) => c.id).sort(), [...JP_IDS].sort());
