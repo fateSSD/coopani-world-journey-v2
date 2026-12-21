@@ -237,7 +237,7 @@ export const purseMethods: Record<string, any> = {
    * 迟早写坏一次，而那次一定是她的账 —— 所以这里只递条子（`life-spend/<id>.json`），
    * 由 life 下次 tick 消费、去重、落盘。见 `references/20-跨扩展联动.md`。
    */
-  addSpent(n: number, note = '', meta?: { dateKey?: string; ref?: string }): string | null {
+  addSpent(n: number, note = '', meta?: { dateKey?: string; ref?: string; pendingId?: string }): string | null {
     if (!(n > 0)) return null;
     const amount = Math.round(n);
     if (this.cfg.moneyEnabled) this.st = { ...this.st, spent: this.st.spent + amount };
@@ -265,7 +265,7 @@ export const purseMethods: Record<string, any> = {
       moodlet?: { text: string; kind: 'good' | 'bad'; hours: number };
     },
     kind: 'spend' | 'refund' = 'spend',
-    meta?: { dateKey?: string; ref?: string },
+    meta?: { dateKey?: string; ref?: string; pendingId?: string },
   ): string | null {
     if (amount > 0 && (!this.cfg.moneyEnabled || this.cfg.payFromLife === false)) return null;
     try {
@@ -278,7 +278,8 @@ export const purseMethods: Record<string, any> = {
       this.cleanupSpendTickets();
       const dir = join(this.opts.dataDir, 'life-spend');
       const stamp = this.realNow().getTime().toString(36);
-      const id = `sp-${stamp}-${Math.random().toString(36).slice(2, 6)}`;
+      // 单 41：在途交通票由调用方给定稳定 ID（lp-tr-*），崩溃重启按同号幂等补投。
+      const id = meta?.pendingId || `sp-${stamp}-${Math.random().toString(36).slice(2, 6)}`;
       mkdirSync(dir, { recursive: true });
       writeFileSync(
         join(dir, `${id}.json`),
@@ -312,8 +313,9 @@ export const purseMethods: Record<string, any> = {
       fitnessDelta?: number;
       moodlet?: { text: string; kind: 'good' | 'bad'; hours: number };
     },
-  ): void {
-    this.queueLifeSpend(0, note, effect);
+  ): boolean {
+    // 单 41：把「递成功没有」如实返回给去重层，没装 Life / 写盘失败一律 false。
+    return this.queueLifeSpend(0, note, effect) !== null;
   },
 
   /** 读模拟鱼生广播的精力与体质（30 分钟内有效，用于影响交通方式/景区代步与脚酸文案）。 */
@@ -1032,6 +1034,11 @@ export const purseMethods: Record<string, any> = {
   isHighFitness(): boolean {
     const v = this.readLifeVitals();
     return Boolean(v && v.fitness >= 60);
+  },
+
+  /** 是否真有 Life 账本可投递（`queueLifeSpend` 只认 life-state.json）。 */
+  hasLifeSpendChannel(): boolean {
+    return existsSync(join(this.opts.dataDir, 'life-state.json'));
   },
 
   /** 检查「模拟鱼生」是否正在同开：读 life-public.json（优先）或 life-state.json 的 updatedAt，超过 24 小时无心跳的残留旧档不锁死单机设置。 */

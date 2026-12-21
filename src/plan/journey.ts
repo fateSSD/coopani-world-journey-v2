@@ -61,6 +61,28 @@ export interface Journey {
   readonly crossCityCharter?: boolean;
   readonly externalRideId?: string;
   readonly createdAt: string;
+  /*
+   * 单 41：在途 15 分钟安全撤改的持久凭据。购票当时锁死支付渠道和稳定票号，
+   * 中途切 payFromLife / moneyEnabled 都不能改变这一腿的退款路径。
+   */
+  /** 购票当时锁死的支付渠道，决定撤改时走哪条退款分支。 */
+  readonly paidVia?: 'life' | 'local' | 'untracked' | 'legacy';
+  /** 车票的稳定购票票号 `lp-tr-buy-${id}`，投递前后崩溃按同号幂等补投。 */
+  readonly spendPendingId?: string;
+  /** 内置租车的稳定购票票号 `lp-tr-car-${id}`（无租车时缺省）。 */
+  readonly carSpendPendingId?: string;
+  readonly ticketFare?: number;
+  readonly carFare?: number;
+  /** 真实 UTC 发车毫秒，15 分钟短窗从此刻起算。 */
+  readonly departedRealMs?: number;
+  /** 原票/租车票的终态，撤改时据此决定退款还是零退。 */
+  readonly origTicketStatus?: 'applied' | 'rejected' | 'pending';
+  readonly origCarStatus?: 'applied' | 'rejected' | 'pending';
+  /** 购票时实付的两账户份额，退款须退回同一份额。 */
+  readonly ownPaid?: number;
+  readonly allowancePaid?: number;
+  /** 内置租车退款时原票回执带回的份额（与 ownPaid/allowancePaid 分开记）。 */
+  readonly carOwnPaid?: number;
 }
 
 /** 目的地的距离档。比例是「多数时候不会走得太疯」。 */

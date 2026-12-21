@@ -51,7 +51,8 @@ async function boot(trip, nowISO) {
   const origFetch = globalThis.fetch;
   globalThis.fetch = async () => { throw new Error('offline'); };
   const world = new JourneyWorld({
-    cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '兰州' },
+    // 老配置没有 departMode：这里显式清掉，验证 askBeforeDepart=true 的兼容映射。
+    cfg: { ...JOURNEY_DEFAULTS(), departMode: undefined, enabled: true, homeCity: '兰州' },
     dataDir,
     botName: '大肥鱼',
     now: () => new Date(nowISO),

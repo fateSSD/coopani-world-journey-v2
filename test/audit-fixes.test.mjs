@@ -43,7 +43,7 @@ test('J-P0-1 & J-P1-11 & J-P2-2: dailyErrandHint 不误伤回家、不给出 tim
   const t0 = utcFromBeijing(2026, 12, 5, 10, 0);
   try {
     const w = new JourneyWorld({
-      cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '兰州' },
+      cfg: { ...JOURNEY_DEFAULTS(), departMode: 'auto', enabled: true, homeCity: '兰州' },
       dataDir: dir,
       botName: 'Chloe',
       now: () => t0,
@@ -102,7 +102,7 @@ test('J-P0-2: journey_stay 撤回后持久化 eveningStayCheckedKey，60秒或�
   try {
     const events1 = [];
     const w1 = new JourneyWorld({
-      cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '兰州', waitMode: true },
+      cfg: { ...JOURNEY_DEFAULTS(), departMode: 'auto', enabled: true, homeCity: '兰州', waitMode: true },
       dataDir: dir,
       botName: 'Chloe',
       now: () => now,
@@ -121,7 +121,7 @@ test('J-P0-2: journey_stay 撤回后持久化 eveningStayCheckedKey，60秒或�
 
     // 模拟冷重启：eveningStayCheckedKey 从磁盘恢复，tick 依然不重判
     const w2 = new JourneyWorld({
-      cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '兰州', waitMode: true },
+      cfg: { ...JOURNEY_DEFAULTS(), departMode: 'auto', enabled: true, homeCity: '兰州', waitMode: true },
       dataDir: dir,
       botName: 'Chloe',
       now: () => now,
@@ -155,7 +155,7 @@ test('J-P0-3 & J-P1-4 & J-P2-3: 跨天冷重启不丢昨日摘要、rest 跳过�
   globalThis.fetch = async () => { throw new Error('offline'); };
   try {
     const w1 = new JourneyWorld({
-      cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '兰州', diaryEnabled: true },
+      cfg: { ...JOURNEY_DEFAULTS(), departMode: 'auto', enabled: true, homeCity: '兰州', diaryEnabled: true },
       dataDir: dir,
       botName: 'Chloe',
       now: () => now,
@@ -171,7 +171,7 @@ test('J-P0-3 & J-P1-4 & J-P2-3: 跨天冷重启不丢昨日摘要、rest 跳过�
     // 第二天（12-06）冷重启，在 rebuildPlan 前补救归档 12-05 摘要
     now = utcFromBeijing(2026, 12, 6, 10, 0);
     const w2 = new JourneyWorld({
-      cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '兰州', diaryEnabled: true },
+      cfg: { ...JOURNEY_DEFAULTS(), departMode: 'auto', enabled: true, homeCity: '兰州', diaryEnabled: true },
       dataDir: dir,
       botName: 'Chloe',
       now: () => now,
@@ -215,7 +215,7 @@ test('J-P0-4 & J-P2-1 & J-P2-4: 24x 倍速累算、超 35 天留存、alignToRea
   globalThis.fetch = async () => { throw new Error('offline'); };
   try {
     const w = new JourneyWorld({
-      cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '兰州', speed: 24, waitMode: true, maxTripWeeks: 26 },
+      cfg: { ...JOURNEY_DEFAULTS(), departMode: 'auto', enabled: true, homeCity: '兰州', speed: 24, waitMode: true, maxTripWeeks: 26 },
       dataDir: dir,
       botName: 'Chloe',
       now: () => new Date(realMs),
@@ -307,7 +307,7 @@ test('J-P1-5/6/8/9/10: waitMode 超周预告无改去别处误导、meals_only �
   try {
     const events = [];
     const w = new JourneyWorld({
-      cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '兰州', waitMode: true, maxTripWeeks: 1, weekdaySpotMode: 'meals_only' },
+      cfg: { ...JOURNEY_DEFAULTS(), departMode: 'auto', enabled: true, homeCity: '兰州', waitMode: true, maxTripWeeks: 1, weekdaySpotMode: 'meals_only' },
       dataDir: dir,
       botName: 'Chloe',
       now: () => now,

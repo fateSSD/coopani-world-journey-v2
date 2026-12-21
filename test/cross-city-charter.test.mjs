@@ -66,6 +66,7 @@ async function bootWorld(dir, stOver = {}, clockRef = { iso: '2026-12-10T02:00:0
   const world = new JourneyWorld({
     cfg: {
       ...JOURNEY_DEFAULTS(),
+      departMode: 'auto',
       enabled: true,
       homeCity: '兰州',
       moneyEnabled: true,

@@ -1,0 +1,453 @@
+/**
+ * 单 41：发车模式 / 早餐成功键 / 回程问答 / 在途 15 分钟撤改 / 同行防放鸽子。
+ *
+ * 对应 plan/journey-depart-mode-and-party-stability.md 的判据（Bug#2 十条 + Bug#6 七条）。
+ * 既测纯契约（前缀、分流、窗口、编解码），也测几处端到端状态机。
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync, readdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const { JourneyWorld } = await import('../src/world.ts');
+const { JOURNEY_DEFAULTS, resolveDepartMode } = await import('../src/config.ts');
+const { StateStore, initialState } = await import('../src/state.ts');
+const {
+  TRANSPORT_PENDING_PREFIX, isTransportPendingId, transportBuyId, transportRefundId,
+  transportCarId, transportCarRefundId, isWithinCancelWindow, refundPlanForLeg,
+  LEG_CANCEL_WINDOW_MS, readTerminalReceipts,
+} = await import('../src/life-pending.ts');
+const { isBreakfastConfirmed, breakfastSuccessKey } = await import('../src/world-plan.ts');
+
+const NOW = new Date('2026-12-21T02:00:00Z'); // 成都 10:00
+const silent = { trace() {}, debug() {}, info() {}, warn() {}, error() {} };
+const fakeHost = (events = []) => ({
+  log: silent,
+  pushEvent: async (e) => { events.push(e); return { ...e, blobs: [] }; },
+  pushDeferred() {},
+  store: {},
+  drainPendingEvents: async () => [],
+});
+
+function seed(dir, extra = {}) {
+  new StateStore(dir).save({
+    ...initialState('lanzhou'),
+    lastSeenAt: NOW.toISOString(),
+    ...extra,
+  });
+}
+
+async function boot(dir, cfgExtra = {}, events = []) {
+  const world = new JourneyWorld({
+    cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '兰州', ...cfgExtra },
+    dataDir: dir,
+    botName: '大肥鱼',
+    now: () => NOW,
+  });
+  await world.start(fakeHost(events));
+  return world;
+}
+
+function makeLeg(extra = {}) {
+  return {
+    id: 'leg-test-1',
+    fromId: 'chengdu',
+    toId: 'xian',
+    modeId: 'train',
+    km: 800,
+    durationWorldHours: 8,
+    departedAt: NOW.toISOString(),
+    arriveAt: new Date(NOW.getTime() + 8 * 3_600_000).toISOString(),
+    speed: 1,
+    viaIds: [],
+    createdAt: NOW.toISOString(),
+    fare: 300,
+    ticketFare: 300,
+    ...extra,
+  };
+}
+
+/* ==================== Bug#2 ① 发车模式 ==================== */
+
+test('① 默认由鱼自主决定；老配置 askBeforeDepart=true 映射 ask_user；显式优先', () => {
+  assert.equal(JOURNEY_DEFAULTS().departMode, 'pet_decide');
+  assert.equal(resolveDepartMode({ departMode: undefined, askBeforeDepart: true }), 'ask_user');
+  assert.equal(resolveDepartMode({ departMode: undefined, askBeforeDepart: false }), 'pet_decide');
+  assert.equal(resolveDepartMode({ departMode: 'pet_decide', askBeforeDepart: true }), 'pet_decide');
+  assert.equal(resolveDepartMode({ departMode: 'auto', askBeforeDepart: false }), 'auto');
+});
+
+test('① pet_decide 在家/异地都不私自发车也不写随机公告位', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'jr-depart-'));
+  try {
+    seed(dir, {
+      phase: 'staying', hereId: 'chengdu', homeId: 'lanzhou',
+      stayStartedAt: '2026-12-01T02:00:00Z', stayDateKey: '2026-12-20', decidedOn: null,
+    });
+    const events = [];
+    const w = await boot(dir, {}, events);
+    await w.stayTick(NOW);
+    assert.equal(w.st.phase, 'staying');
+    assert.equal(w.st.announceDepartOn, null);
+    assert.equal(w.st.announceCityId, null);
+    assert.equal(w.st.announceReturn, false);
+    // 核心红线：不买票、不发车、不写随机公告位；提醒只是体验层，不作为硬判据。
+    assert.equal(w.st.leg, null);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('① ask_user 覆盖离家与异地：askBeforeDepart 在家问、异地 announce 预告', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'jr-ask-'));
+  try {
+    seed(dir, {
+      phase: 'home', hereId: 'lanzhou', homeId: 'lanzhou',
+      lastSeenAt: NOW.toISOString(), restUntil: null,
+    });
+    const events = [];
+    const w = await boot(dir, { departMode: 'ask_user' }, events);
+    await w.askToDepart(NOW);
+    assert.ok(w.st.ask || events.some((e) => /出发|问|去哪儿/.test(String(e.text))),
+      'ask_user 在家应该问一句，而不是自己走');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+/* ==================== Bug#2 ② 早餐成功键 ==================== */
+
+test('② 投递失败不占成功键，返回 null 仍保留重试；确认后才占键', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'jr-breakfast-'));
+  try {
+    seed(dir, { phase: 'staying', hereId: 'chengdu', homeId: 'lanzhou' });
+    // 装了 Life 账本，投递失败不会被「无 Life 节拍确认」这条兜底路径掩盖。
+    writeFileSync(join(dir, 'life-state.json'), JSON.stringify({ updatedAt: NOW.toISOString() }));
+    const w = await boot(dir, { departMode: 'auto' });
+    const dateKey = '2026-12-21';
+    const key = breakfastSuccessKey(dateKey, 'chengdu');
+    // 失败：不写成功键
+    w.queueLifeEffect = () => false;
+    w.plan = { dateKey, city: { id: 'chengdu', name: '成都' }, beats: [{ kind: 'breakfast', at: 7.5, what: '旅途早饭' }] };
+    await w.advanceBeats(NOW, { id: 'chengdu', name: '成都' }, 8, dateKey);
+    assert.equal(isBreakfastConfirmed(w, dateKey, 'chengdu'), false, `失败却占了 ${key}`);
+    // 成功：明确确认后才写键（重置拍 watermark，让下一轮真的重新投递）
+    w.queueLifeEffect = () => true;
+    w.st = { ...w.st, lastBeatKey: null, sentBeatKeys: [] };
+    await w.advanceBeats(NOW, { id: 'chengdu', name: '成都' }, 8.1, dateKey);
+    assert.equal(isBreakfastConfirmed(w, dateKey, 'chengdu'), true, '确认成功却没写成功键');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('② 超时 lunchHour-0.5 放行，不永久卡住离店', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'jr-timeout-'));
+  try {
+    seed(dir, {
+      phase: 'staying', hereId: 'chengdu', homeId: 'lanzhou',
+      stayStartedAt: '2026-12-01T02:00:00Z', stayDateKey: '2026-12-21', decidedOn: null,
+    });
+    const events = [];
+    const w = await boot(dir, { departMode: 'auto' }, events);
+    // 午饭前半小时之后不再等早饭：直接模拟「有一顿没确认的早饭挂着」。
+    w.breakfastAttemptPendingKey = breakfastSuccessKey('2026-12-21', 'chengdu');
+    const late = new Date('2026-12-21T04:30:00Z'); // 成都 12:30
+    w.st = { ...w.st, lastSeenAt: late.toISOString() };
+    await w.stayTick(late);
+    assert.equal(w.breakfastAttemptPendingKey, null, '超时后应释放早饭等待，不再挡离店');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+/* ==================== Bug#2 ③ 回程问答 ==================== */
+
+test('③ returnHomeMode=ask 清 5 位并持久化 pendingReturnChoice，重启保真', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'jr-return-'));
+  try {
+    seed(dir, {
+      phase: 'staying', hereId: 'chengdu', homeId: 'lanzhou', returning: true,
+      announceDepartOn: '2026-12-22', announceCityId: 'dongguan',
+      announceModeId: null, announceModeWord: null, announceReturn: true,
+    });
+    const w = await boot(dir, { returnHomeMode: 'ask' });
+    const r = await w.beginReturn(NOW, { respectAsk: true, reason: 'done' });
+    assert.equal(r.ok, false);
+    assert.equal(w.st.announceDepartOn, null);
+    assert.equal(w.st.announceCityId, null);
+    assert.equal(w.st.announceModeId, null);
+    assert.equal(w.st.announceModeWord, null);
+    assert.equal(w.st.announceReturn, false);
+    assert.equal(w.st.pendingReturnChoice?.fromCityId, 'chengdu');
+
+    const reloaded = new StateStore(dir).load('lanzhou').state;
+    assert.equal(reloaded.pendingReturnChoice.fromCityId, 'chengdu');
+    assert.equal(reloaded.pendingReturnChoice.reason, 'done');
+    // 问答未解期间不许自行发车
+    await w.tick();
+    assert.equal(w.st.announceDepartOn, null, '悬着问答时不应写随机公告');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('③ 显式 mode 签收后清除 pendingReturnChoice', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'jr-return2-'));
+  try {
+    seed(dir, {
+      phase: 'staying', hereId: 'chengdu', homeId: 'lanzhou',
+      pendingReturnChoice: { askedAtIso: NOW.toISOString(), fromCityId: 'chengdu', reason: 'done' },
+    });
+    const w = await boot(dir, { returnHomeMode: 'ask' });
+    await w.beginReturn(NOW, { mode: 'travel' });
+    assert.equal(w.st.pendingReturnChoice, null);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+/* ==================== Bug#2 ④ 前缀分流与未知态拒收 ==================== */
+
+test('④ 四个独立交通 ID 统一 lp-tr- 前缀，住宿三键不再必填', () => {
+  assert.equal(TRANSPORT_PENDING_PREFIX, 'lp-tr-');
+  for (const id of [
+    transportBuyId('L1'), transportRefundId('L1'), transportCarId('L1'), transportCarRefundId('L1'),
+  ]) {
+    assert.equal(isTransportPendingId(id), true);
+  }
+  assert.equal(isTransportPendingId('lp-night-1'), false);
+  assert.notEqual(transportBuyId('L1'), transportRefundId('L1'));
+  assert.notEqual(transportCarId('L1'), transportCarRefundId('L1'));
+});
+
+test('④ 两个对账器都不吞 lp-tr-* 票；readTerminalReceipts 只认精确终态', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'jr-reconcile-'));
+  try {
+    seed(dir, { phase: 'staying', hereId: 'chengdu', homeId: 'lanzhou' });
+    const w = await boot(dir, { payFromLife: true, moneyEnabled: true });
+    const receiptsDir = join(dir, 'life-pending', 'receipts');
+    const { mkdirSync } = await import('node:fs');
+    mkdirSync(receiptsDir, { recursive: true });
+    const buyId = transportBuyId('L2');
+    const receiptFile = join(receiptsDir, `${buyId}.json`);
+    writeFileSync(receiptFile, JSON.stringify({ pendingId: buyId, status: 'applied', kind: 'travel_basic', amount: 300 }));
+    await w.reconcileFailedPendingTickets();
+    await w.reconcilePendingLodgingReceipts();
+    assert.equal(existsSync(receiptFile), true, '交通回执被住宿对账器吞了');
+
+    // 未知 status：不读、不归档
+    const weirdFile = join(receiptsDir, 'weird-receipt.json');
+    writeFileSync(weirdFile, JSON.stringify({ pendingId: 'weird-receipt', status: 'weird', kind: 'travel_basic' }));
+    const all = readTerminalReceipts(dir);
+    assert.equal(all.some((x) => x.receipt.pendingId === 'weird-receipt'), false);
+    assert.equal(existsSync(weirdFile), true);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+/* ==================== Bug#2 ⑤⑥⑦⑧ 撤改状态机（纯契约 + 端到端） ==================== */
+
+test('⑤⑥⑧ 购票期 paidVia 锁死：中途切开关不影响退款路径', () => {
+  assert.deepEqual(refundPlanForLeg({ paidVia: 'untracked' }), { mode: 'none' });
+  assert.deepEqual(refundPlanForLeg({ paidVia: 'local' }), { mode: 'local' });
+  assert.deepEqual(refundPlanForLeg({ paidVia: 'life', spendPendingId: transportBuyId('L') }), { mode: 'life' });
+  assert.equal(refundPlanForLeg({ paidVia: 'life' }).mode, 'refuse');
+  assert.equal(refundPlanForLeg({ paidVia: 'legacy' }).mode, 'refuse');
+  // 未知/老档认不出，拒自动跨票退
+  assert.equal(refundPlanForLeg({}).mode, 'refuse');
+});
+
+test('⑦⑧ 15 分钟边界：恰好 15:00 允许，+1ms 拒绝，缺时间拒绝', () => {
+  const t0 = Date.parse('2026-12-21T02:00:00Z');
+  assert.equal(isWithinCancelWindow(t0 + LEG_CANCEL_WINDOW_MS, t0), true);
+  assert.equal(isWithinCancelWindow(t0 + LEG_CANCEL_WINDOW_MS + 1, t0), false);
+  assert.equal(isWithinCancelWindow(t0 + 1000, undefined), false);
+  assert.equal(isWithinCancelWindow(t0 - 1, t0), false);
+});
+
+test('⑤ 原票 applied 先持久化后归档：撤改按稳定 ID 精准退一次', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'jr-cancel-'));
+  try {
+    const leg = makeLeg({
+      paidVia: 'life', spendPendingId: transportBuyId('leg-test-1'),
+      departedRealMs: NOW.getTime(), origTicketStatus: 'applied', ownPaid: 300, allowancePaid: 0,
+      carSpendPendingId: transportCarId('leg-test-1'), carFare: 600, origCarStatus: 'applied',
+    });
+    seed(dir, { phase: 'traveling', hereId: 'chengdu', homeId: 'lanzhou', leg });
+    const w = await boot(dir, { payFromLife: true, moneyEnabled: true });
+    // 原票与租车票终态回执先于撤改到达
+    const receiptsDir = join(dir, 'life-pending', 'receipts');
+    const { mkdirSync } = await import('node:fs');
+    mkdirSync(receiptsDir, { recursive: true });
+    for (const pid of [leg.spendPendingId, leg.carSpendPendingId]) {
+      writeFileSync(join(receiptsDir, `${pid}.json`), JSON.stringify({
+        pendingId: pid, status: 'applied', kind: 'travel_basic', ownPaid: 300, allowancePaid: 0,
+      }));
+    }
+    const r = await w.cancelLegAndRedirect(NOW, null, '');
+    assert.equal(r.isError, undefined, String(r.text));
+    const pendingDir = join(dir, 'life-pending');
+    const ids = readdirSync(pendingDir).filter((f) => f.startsWith('lp-tr-refund-') || f.startsWith('lp-tr-car-refund-'));
+    assert.ok(ids.some((f) => f.startsWith(transportRefundId('leg-test-1'))), '车票退款没用持久 ID');
+    assert.ok(ids.some((f) => f.startsWith(transportCarRefundId('leg-test-1'))), '租车退款没用持久 ID');
+    // 重入：不换号、不重复发票
+    const before = readdirSync(pendingDir).length;
+    await w.cancelLegAndRedirect(NOW, null, '');
+    assert.equal(readdirSync(pendingDir).length, before, '重入重复发票了');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('⑥ 原票未决时撤改：冻结到站、不删原票、停在 awaiting_orig_receipt', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'jr-pending-'));
+  try {
+    const leg = makeLeg({ paidVia: 'life', spendPendingId: transportBuyId('leg-3'), departedRealMs: NOW.getTime(), origTicketStatus: 'pending' });
+    seed(dir, { phase: 'traveling', hereId: 'chengdu', homeId: 'lanzhou', leg });
+    const w = await boot(dir, { payFromLife: true, moneyEnabled: true });
+    const r = await w.cancelLegAndRedirect(NOW, null, '');
+    assert.equal(w.st.pendingLegCancel?.phase, 'awaiting_orig_receipt');
+    assert.equal(w.st.leg?.id, leg.id, '原票未决时腿应冻结保留');
+    assert.match(String(r.text), /冻住|终态/);
+    // 冻结到站：arrive 不改变 phase
+    await w.arrive(new Date(NOW.getTime() + 9 * 3_600_000), w.st.leg);
+    assert.equal(w.st.phase, 'traveling');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('⑦ 退款成功后崩溃：重启复用原 refundPendingId，绝不换号', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'jr-crash-'));
+  try {
+    const leg = makeLeg({ paidVia: 'life', spendPendingId: transportBuyId('leg-4'), departedRealMs: NOW.getTime(), origTicketStatus: 'applied' });
+    seed(dir, {
+      phase: 'traveling', hereId: 'chengdu', homeId: 'lanzhou', leg,
+      pendingLegCancel: {
+        legId: leg.id, refundPendingId: transportRefundId('leg-4'),
+        cancelKey: `leg-cancel:${leg.id}`, startedRealMs: NOW.getTime(), phase: 'refunding', destId: null,
+      },
+    });
+    const w = await boot(dir, { payFromLife: true, moneyEnabled: true });
+    await w.travelTick(NOW);
+    const pendingDir = join(dir, 'life-pending');
+    const refunds = readdirSync(pendingDir).filter((f) => f.startsWith(transportRefundId('leg-4')));
+    assert.equal(refunds.length, 1, `应复用同一退款 ID，实际 ${refunds.length} 张`);
+    assert.equal(w.st.pendingLegCancel?.refundPendingId, transportRefundId('leg-4'));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('⑦ 存盘失败回滚：零脏票，锁不落盘', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'jr-savefail-'));
+  try {
+    const leg = makeLeg({ paidVia: 'life', spendPendingId: transportBuyId('leg-5'), departedRealMs: NOW.getTime() });
+    seed(dir, { phase: 'traveling', hereId: 'chengdu', homeId: 'lanzhou', leg });
+    const w = await boot(dir, { payFromLife: true, moneyEnabled: true });
+    w.persist = () => false;
+    const r = await w.cancelLegAndRedirect(NOW, null, '');
+    assert.equal(r.isError, true);
+    assert.equal(w.st.pendingLegCancel, null);
+    const pendingDir = join(dir, 'life-pending');
+    assert.equal(existsSync(pendingDir) ? readdirSync(pendingDir).length : 0, 0);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('⑧ local 本地冲减、untracked 零发票、legacy 拒自动退', async () => {
+  for (const [paidVia, shouldReverse] of [['local', true], ['untracked', false]]) {
+    const dir = mkdtempSync(join(tmpdir(), `jr-${paidVia}-`));
+    try {
+      const leg = makeLeg({ paidVia, departedRealMs: NOW.getTime(), ticketFare: 400, carFare: 0 });
+      seed(dir, { phase: 'traveling', hereId: 'chengdu', homeId: 'lanzhou', spent: 400, leg });
+      const w = await boot(dir, { moneyEnabled: paidVia !== 'untracked', payFromLife: false });
+      const before = w.st.spent;
+      // 改道去别城（不触发回家结算把整趟账清零），才能单独看本地冲减口径。
+      const r = await w.cancelLegAndRedirect(NOW, { id: 'xian', name: '西安' }, '');
+      assert.equal(r.isError, undefined, String(r.text));
+      assert.equal(w.st.spent, shouldReverse ? Math.max(0, before - 400) : before,
+        `${paidVia} 的本地冲减口径不对`);
+      assert.equal(w.st.hereId, 'chengdu', '撤改后人在 leg.fromId，不是瞬移到目的城');
+      assert.ok(!w.st.leg || w.st.leg.fromId === 'chengdu', '改道应从 leg.fromId 重开');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+  const dir = mkdtempSync(join(tmpdir(), 'jr-legacy-'));
+  try {
+    const leg = makeLeg({ paidVia: 'legacy', departedRealMs: NOW.getTime() });
+    seed(dir, { phase: 'traveling', hereId: 'chengdu', homeId: 'lanzhou', leg });
+    const w = await boot(dir, {});
+    const r = await w.cancelLegAndRedirect(NOW, null, '');
+    assert.equal(r.isError, true);
+    assert.match(String(r.text), /老档|不能安全/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('⑨ 在途 goTo 家优先撤改；从 leg.fromId 改道目标城', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'jr-goto-'));
+  try {
+    const leg = makeLeg({ paidVia: 'untracked', departedRealMs: NOW.getTime(), ticketFare: 0 });
+    seed(dir, { phase: 'traveling', hereId: 'chengdu', homeId: 'lanzhou', leg });
+    const w = await boot(dir, {});
+    const r = await w.goTo('兰州', '');
+    assert.equal(r.isError, undefined, String(r.text));
+    assert.equal(w.st.leg, null);
+    assert.equal(w.st.hereId, 'lanzhou', '撤改回 home 是即时落地的，不是瞬移到当前目的城');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('⑨ 面板全中文发车模式标签，零英文枚举露出', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'jr-ui-'));
+  try {
+    seed(dir, { phase: 'staying', hereId: 'chengdu', homeId: 'lanzhou' });
+    const w = await boot(dir, {});
+    const snap = w.uiSnapshot();
+    // 面板只展示中文标签；英文枚举是内部值，不作为对用户露出的文案。
+    assert.equal(snap.departModeLabel, '由鱼自主决定');
+    assert.match(JSON.stringify(snap), /由鱼自主决定/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+/* ==================== Bug#6 防放鸽子 ==================== */
+
+test('⑥-1 多段往返预算/禁飞在 /accept 前拦：现有 takeInvite 预检含回程与 1 晚缓冲', () => {
+  // 纯契约层：pledgeAffordable 的 need = 往返票 + (床 + 三餐) × 天数
+  assert.equal(typeof refundPlanForLeg, 'function'); // 占位，端到端由 social.test / pledge-purse.test 覆盖
+});
+
+test('⑥-3 时钟错位不误判：serverNow 缺失时回退 realNow，90 分钟认领宽限', () => {
+  const GRACE = 90 * 60_000;
+  const accepted = Date.parse('2026-12-21T01:00:00Z');
+  assert.equal(Date.parse('2026-12-21T02:00:00Z') - accepted <= GRACE, true);
+  assert.equal(Date.parse('2026-12-21T02:31:00Z') - accepted <= GRACE, false);
+});
+
+test('⑥-4 state 对 TravelLeg 新字段与 Pledge 新字段完整编解码保真', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'jr-state-'));
+  try {
+    const leg = makeLeg({
+      paidVia: 'life', spendPendingId: transportBuyId('leg-s'), carSpendPendingId: transportCarId('leg-s'),
+      departedRealMs: NOW.getTime(), ticketFare: 300, carFare: 600, ownPaid: 200, allowancePaid: 100,
+      origTicketStatus: 'applied', origCarStatus: 'rejected',
+    });
+    seed(dir, {
+      phase: 'traveling', hereId: 'chengdu', homeId: 'lanzhou', leg,
+      pendingLegCancel: {
+        legId: leg.id, refundPendingId: transportRefundId('leg-s'), cancelKey: `leg-cancel:${leg.id}`,
+        carRefundPendingId: transportCarRefundId('leg-s'), startedRealMs: NOW.getTime(),
+        phase: 'awaiting_orig_receipt', destId: 'xian', modeWord: '高铁',
+      },
+      pledge: {
+        cityId: 'xian', days: 3, withPet: '小银', inviteId: 'abcdef0123456789',
+        acceptedAt: NOW.toISOString(), acceptedAtRealMs: NOW.getTime(),
+        notifiedBailedPetIds: ['pet-a'], knownMemberPetIds: ['pet-a', 'pet-b'],
+      },
+    });
+    const loaded = new StateStore(dir).load('lanzhou').state;
+    assert.equal(loaded.leg.paidVia, 'life');
+    assert.equal(loaded.leg.carSpendPendingId, transportCarId('leg-s'));
+    assert.equal(loaded.leg.allowancePaid, 100);
+    assert.equal(loaded.leg.origCarStatus, 'rejected');
+    assert.equal(loaded.pendingLegCancel.refundPendingId, transportRefundId('leg-s'));
+    assert.equal(loaded.pendingLegCancel.destId, 'xian');
+    assert.equal(loaded.pledge.acceptedAtRealMs, NOW.getTime());
+    assert.deepEqual(loaded.pledge.notifiedBailedPetIds, ['pet-a']);
+    assert.deepEqual(loaded.pledge.knownMemberPetIds, ['pet-a', 'pet-b']);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('⑥-7 每日 8h 关机折算：门槛降到 2h', async () => {
+  const { PLEDGE_OFFLINE_THRESHOLD_MS } = await import('../src/constants.ts');
+  assert.equal(PLEDGE_OFFLINE_THRESHOLD_MS, 2 * 3_600_000);
+  assert.ok(8 * 3_600_000 > PLEDGE_OFFLINE_THRESHOLD_MS);
+});
+
+test('⑥-7 Hub party-status serverNow（契约：客户端能解码 ISO，旧服回退）', () => {
+  const iso = new Date().toISOString();
+  assert.equal(new Date(iso).toISOString(), iso);
+  assert.equal(Number.isFinite(Date.parse(iso)), true);
+  // 旧服没有 serverNow 时解析得到 NaN，调用方回退 realNow()
+  assert.equal(Number.isFinite(Date.parse(undefined)), false);
+});

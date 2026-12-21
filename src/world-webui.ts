@@ -10,7 +10,7 @@ import { hostname } from 'node:os';
 import type {
   Logger, ToolDef, World, WorldHost, WorldWebUiDecl, TriggerMode, BlobInput, EventEnvelope, WorldLamp, StoragePart,
 } from 'cortico/core/types.ts';
-import { JOURNEY_ID, journeyConfigGroups, resolveDaySchedule, type JourneyConfigSection } from './config.ts';
+import { JOURNEY_ID, journeyConfigGroups, resolveDaySchedule, resolveDepartMode, type JourneyConfigSection } from './config.ts';
 import { cityByName, cityById, CITIES, terrainOf, type City } from './geo/cities.ts';
 import { spotKindLine } from './geo/spot-profile.ts';
 import { distanceKm } from './geo/distance.ts';
@@ -1540,6 +1540,13 @@ export const webUiMethods: Record<string, any> = {
       /** 正在往回走。面板据此把按钮换成「正在回来」，不让连点。 */
       returning: this.st.returning,
       returnHomeMode: this.cfg.returnHomeMode ?? 'ask',
+      /** 发车模式（单 41）：面板只显示中文名，零英文枚举露出。 */
+      departMode: resolveDepartMode(this.cfg),
+      departModeLabel: {
+        pet_decide: '由鱼自主决定',
+        ask_user: '出发前先问我',
+        auto: '按天自动发车（旧模式）',
+      }[resolveDepartMode(this.cfg)],
       work: this.st.work
         ? {
           city: this.cityName(this.st.work.cityId),

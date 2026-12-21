@@ -233,14 +233,14 @@ test('见面城等伴期间大段离线(>12h)同样扣除且计入已等天数�
     assert.doesNotMatch(summary, /等了 3 天/, `扣除离线后不应显示已等 3 天：\n${summary}`);
   } finally { restoreWaited(); }
 
-  // 2) 短离线 10h（<= 12h）：接约已过 74h，不应扣除，正常作废
+  // 2) 短离线 1h（<= 单 41 的 2h 门槛）：接约已过 74h，不应扣除，正常作废
   const { world: shortOff, events, restore: restoreShort } = await boot({
     phase: 'staying',
     hereId: 'hangzhou',
     tripStartedAt: '2026-11-18T00:00:00Z',
     stayStartedAt: '2026-11-19T00:00:00Z',
     stayDateKey: '2026-11-23',
-    lastSeenAt: '2026-11-22T16:00:00Z', // 距 2026-11-23T02:00:00Z 仅 10h <= 12h
+    lastSeenAt: '2026-11-23T01:00:00Z', // 距 2026-11-23T02:00:00Z 仅 1h <= 2h
     pledge: {
       cityId: 'suzhou',
       meetCityId: 'shanghai',
@@ -254,7 +254,7 @@ test('见面城等伴期间大段离线(>12h)同样扣除且计入已等天数�
   }, '2026-11-23T02:00:00Z');
   try {
     await shortOff.tick();
-    assert.equal(shortOff.st.pledge, null, '短于 12h 的离线不应扣除，满 3 天仍作废');
+    assert.equal(shortOff.st.pledge, null, '短于 2h 的离线不应扣除，满 3 天仍作废');
     assert.ok(events.some((e) => e.type === 'journey.invite' && /没赶上/.test(String(e.text))));
   } finally { restoreShort(); }
 });

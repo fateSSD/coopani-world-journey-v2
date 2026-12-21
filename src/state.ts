@@ -149,6 +149,12 @@ export interface Pledge {
   readonly inviteId: string;
   /** 接下这条的时刻（世界时刻 ISO）。过了期限还没到，就当没这回事。 */
   readonly acceptedAt: string;
+  /** 接单的真实 UTC 毫秒（单 41）：发起方 90 分钟认领宽限用它，绝不用 worldNow()。 */
+  readonly acceptedAtRealMs?: number;
+  /** 已播报过的退队 petId（单 41）：增量播报新增退队者，不重播历史。 */
+  readonly notifiedBailedPetIds?: readonly string[];
+  /** 已知成员 petId（单 41）：主动同步新入队者进 withPets。 */
+  readonly knownMemberPetIds?: readonly string[];
   /** 到那儿的时刻（世界时刻 ISO）。`null` = 还在路上或还没动身。 */
   readonly arrivedAt: string | null;
   /**
@@ -992,6 +998,32 @@ export interface TripState {
   announceModeWord: string | null;
   /** 预告「明天动身回家」标记；与 announceDepartOn 配套，次日调用 goHome('done') 而非 moveOn。 */
   announceReturn?: boolean;
+  /**
+   * 单 41：`returnHomeMode='ask'` 且未传 mode 时挂起的「怎么回家」问答。
+   * 非空期间冻结全部 5 个公告字段，直到用户明确 travel/instant 或取消才清除。
+   */
+  pendingReturnChoice?: {
+    askedAtIso: string;
+    fromCityId: string;
+    reason: string;
+  } | null;
+  /**
+   * 单 41：在途撤改单飞锁。落盘后冻结 `arrive()` 到站与重购/重复撤改，
+   * 退款凭据固定复用同一组稳定 ID（崩溃重启不换号）。
+   */
+  pendingLegCancel?: {
+    legId: string;
+    refundPendingId: string;
+    cancelKey: string;
+    carRefundPendingId?: string;
+    startedRealMs: number;
+    /** 原票未决时冻结到站，等终态回执才衔接退票。 */
+    phase?: 'awaiting_orig_receipt' | 'refunding' | 'settled' | 'failed';
+    failureReason?: string;
+    /** 撤改目标（null = 回家），崩溃重启后照原意继续。 */
+    destId?: string | null;
+    modeWord?: string;
+  } | null;
   /** 等你模式下当日夜间重摇/撤回的持久化防抖键（`dateKey|waitDays`），避免重启或 60 秒后反悔重判。 */
   eveningStayCheckedKey?: string | null;
   /** 最近 1–2 天的日摘要归档（供跨天后在 nowSummary 里补写前日日记用）。 */
@@ -1101,6 +1133,8 @@ export function initialState(homeId: string): TripState {
     announceModeId: null,
     announceModeWord: null,
     announceReturn: false,
+    pendingReturnChoice: null,
+    pendingLegCancel: null,
     eveningStayCheckedKey: null,
     dayDigests: [],
     lastDayDigest: null,
@@ -1540,11 +1574,36 @@ export class StateStore {
         const crossCityCharter = (L as Record<string, unknown>).crossCityCharter === true;
         const extIdRaw = (L as Record<string, unknown>).externalRideId;
         const externalRideId = typeof extIdRaw === 'string' && extIdRaw.trim() ? extIdRaw.trim().slice(0, 64) : undefined;
+        /*
+         * 单 41：在途撤改凭据跨重启保真。购票期锁死的 paidVia 认不出的值一律落 `legacy`
+         * （拒自动退票，绝不跨票盲退），其余稳定 ID / 份额原样带回，供崩溃后复用同一号。
+         */
+        const paidViaRaw = L.paidVia;
+        const paidVia: Journey['paidVia'] = paidViaRaw === 'life' || paidViaRaw === 'local'
+          || paidViaRaw === 'untracked' || paidViaRaw === 'legacy'
+          ? paidViaRaw
+          : L.spendPendingId ? 'legacy' : undefined;
+        const stableId = (v: unknown): string | undefined =>
+          typeof v === 'string' && v.startsWith('lp-tr-') ? v : undefined;
+        const numField = (v: unknown): number | undefined =>
+          typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined;
+        const statusField = (v: unknown): Journey['origTicketStatus'] =>
+          v === 'applied' || v === 'rejected' || v === 'pending' ? v : undefined;
         leg = {
           ...(L as unknown as Journey),
           fare: Number.isFinite(fare) && fare >= 0 ? Math.round(fare) : undefined,
           ...(crossCityCharter ? { crossCityCharter: true } : {}),
           ...(externalRideId ? { externalRideId } : {}),
+          ...(paidVia ? { paidVia } : {}),
+          ...(stableId(L.spendPendingId) ? { spendPendingId: stableId(L.spendPendingId) } : {}),
+          ...(stableId(L.carSpendPendingId) ? { carSpendPendingId: stableId(L.carSpendPendingId) } : {}),
+          ...(numField(L.ticketFare) !== undefined ? { ticketFare: numField(L.ticketFare) } : {}),
+          ...(numField(L.carFare) !== undefined ? { carFare: numField(L.carFare) } : {}),
+          ...(numField(L.departedRealMs) !== undefined ? { departedRealMs: numField(L.departedRealMs) } : {}),
+          ...(numField(L.ownPaid) !== undefined ? { ownPaid: numField(L.ownPaid) } : {}),
+          ...(numField(L.allowancePaid) !== undefined ? { allowancePaid: numField(L.allowancePaid) } : {}),
+          ...(statusField(L.origTicketStatus) ? { origTicketStatus: statusField(L.origTicketStatus) } : {}),
+          ...(statusField(L.origCarStatus) ? { origCarStatus: statusField(L.origCarStatus) } : {}),
         };
       }
     }
@@ -1702,6 +1761,15 @@ export class StateStore {
           ...(partyCheck ? { partyCheck } : {}),
           inviteId: typeof o.inviteId === 'string' ? o.inviteId.slice(0, 32) : '',
           acceptedAt: o.acceptedAt,
+          acceptedAtRealMs: typeof o.acceptedAtRealMs === 'number' && Number.isFinite(o.acceptedAtRealMs)
+            ? o.acceptedAtRealMs
+            : (Number.isFinite(Date.parse(o.acceptedAt)) ? Date.parse(o.acceptedAt) : undefined),
+          notifiedBailedPetIds: Array.isArray(o.notifiedBailedPetIds)
+            ? o.notifiedBailedPetIds.filter((x): x is string => typeof x === 'string' && !!x).slice(0, 16)
+            : undefined,
+          knownMemberPetIds: Array.isArray(o.knownMemberPetIds)
+            ? o.knownMemberPetIds.filter((x): x is string => typeof x === 'string' && !!x).slice(0, 16)
+            : undefined,
           arrivedAt: arrived,
           ...(meetCityId ? { meetCityId, meetArrivedAt: meetArrived, ...(meetSeenAt ? { meetSeenAt } : {}) } : {}),
           ...(modeId ? { modeId } : {}),
@@ -1964,6 +2032,41 @@ export class StateStore {
       announceModeId: typeof r.announceModeId === 'string' && r.announceModeId && modeById(r.announceModeId as ModeId) ? r.announceModeId : null,
       announceModeWord: typeof r.announceModeWord === 'string' && r.announceModeWord ? r.announceModeWord : null,
       announceReturn: r.announceReturn === true,
+      pendingReturnChoice: (() => {
+        const o = r.pendingReturnChoice;
+        if (!o || typeof o !== 'object') return null;
+        const q = o as Record<string, unknown>;
+        if (typeof q.askedAtIso !== 'string' || !Number.isFinite(Date.parse(q.askedAtIso))) return null;
+        if (typeof q.fromCityId !== 'string' || !cityById(q.fromCityId)) return null;
+        return {
+          askedAtIso: q.askedAtIso,
+          fromCityId: q.fromCityId,
+          reason: typeof q.reason === 'string' ? q.reason.slice(0, 32) : 'done',
+        };
+      })(),
+      pendingLegCancel: (() => {
+        const o = r.pendingLegCancel;
+        if (!o || typeof o !== 'object') return null;
+        const q = o as Record<string, unknown>;
+        if (typeof q.legId !== 'string' || !q.legId) return null;
+        if (typeof q.refundPendingId !== 'string' || !q.refundPendingId.startsWith('lp-tr-')) return null;
+        if (typeof q.cancelKey !== 'string' || !q.cancelKey.startsWith('leg-cancel:')) return null;
+        return {
+          legId: q.legId,
+          refundPendingId: q.refundPendingId,
+          cancelKey: q.cancelKey,
+          ...(typeof q.carRefundPendingId === 'string' && q.carRefundPendingId.startsWith('lp-tr-')
+            ? { carRefundPendingId: q.carRefundPendingId } : {}),
+          ...(q.phase === 'awaiting_orig_receipt' || q.phase === 'refunding' || q.phase === 'settled' || q.phase === 'failed'
+            ? { phase: q.phase } : {}),
+          ...(typeof q.failureReason === 'string' && q.failureReason ? { failureReason: q.failureReason.slice(0, 160) } : {}),
+          ...(q.destId === null ? { destId: null }
+            : typeof q.destId === 'string' && cityById(q.destId) ? { destId: q.destId } : {}),
+          ...(typeof q.modeWord === 'string' && q.modeWord ? { modeWord: q.modeWord.slice(0, 24) } : {}),
+          startedRealMs: typeof q.startedRealMs === 'number' && Number.isFinite(q.startedRealMs)
+            ? q.startedRealMs : 0,
+        };
+      })(),
       eveningStayCheckedKey: typeof r.eveningStayCheckedKey === 'string' && r.eveningStayCheckedKey
         ? r.eveningStayCheckedKey
         : null,

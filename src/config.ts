@@ -162,6 +162,13 @@ export interface JourneyConfigSection extends WorldSection {
    * 想自己掌控的人打开就是。
    */
   askBeforeDepart: boolean;
+  /**
+   * 发车模式（单 41）：`pet_decide` 由鱼自主决定（默认，只提醒不私自买票）、
+   * `ask_user` 出发前先问用户（覆盖离家与异地换城/返程）、`auto` 保留旧自动逻辑。
+   *
+   * 老配置没这一格时按 `askBeforeDepart` 折算（见 `resolveDepartMode`）。
+   */
+  departMode?: 'pet_decide' | 'ask_user' | 'auto';
   /** 一次连续旅行最多几个月，到了就强制回家。压住「一直旅行半年」这个上限。 */
   /**
    * 一次出门最多在外几周。
@@ -570,6 +577,7 @@ export const JOURNEY_DEFAULTS = (): JourneyConfigSection => ({
   memoryDir: '',
   restDays: 3,
   askBeforeDepart: false,
+  departMode: 'pet_decide',
   // 26 周 ≈ 半年，和原来的「6 个月」等价。
   maxTripWeeks: 26,
   meetUrl: '',
@@ -708,10 +716,20 @@ export function journeyConfigGroups(): ConfigGroup[] {
             enum: [1, 4, 24],
             'x-hot': true,
           },
+          'worlds.journey.departMode': {
+            type: 'string',
+            title: '发车模式？',
+            description: '由鱼自主决定（默认）：休整期满只温和提醒，由鱼自己调用工具决定，绝不私自买票发车；'
+              + '出发前先问我：离家与异地换城/返程都先在你面板确认再走；'
+              + '按天自动发车（旧模式）：沿用原来的自动发车逻辑。问号处说明三种模式的区别。',
+            enum: ['pet_decide', 'ask_user', 'auto'],
+            default: 'pet_decide',
+            'x-hot': true,
+          },
           'worlds.journey.askBeforeDepart': {
             type: 'boolean',
-            title: '出门等你点头',
-            description: '打开后她不会自己走，只在面板上按「让她出发」才动身。关着就一直自己走。',
+            title: '出门等你点头（旧开关）',
+            description: '老配置的兼容开关：只在没设「发车模式」时生效，打开等同于「出发前先问我」。已经选过发车模式的以模式为准。',
             'x-hot': true,
           },
           'worlds.journey.beatGap': {
@@ -1120,4 +1138,16 @@ export function journeyConfigGroups(): ConfigGroup[] {
       },
     },
   ];
+}
+
+/**
+ * 发车模式的唯一解析口（单 41）。显式 `departMode` 优先；老配置没这一格时
+ * 按 `askBeforeDepart` 折算：开过「出门等你点头」＝「出发前先问我」，否则由鱼自主决定。
+ */
+export function resolveDepartMode(
+  cfg: Pick<JourneyConfigSection, 'departMode' | 'askBeforeDepart'>,
+): 'pet_decide' | 'ask_user' | 'auto' {
+  const explicit = cfg.departMode;
+  if (explicit === 'pet_decide' || explicit === 'ask_user' || explicit === 'auto') return explicit;
+  return cfg.askBeforeDepart === true ? 'ask_user' : 'pet_decide';
 }

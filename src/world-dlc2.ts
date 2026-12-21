@@ -12,7 +12,8 @@ import { cityById } from './geo/cities.ts';
 import { ROOM_TYPES, roomTypeOf, withRoomType, lodgingLabel, type Lodging } from './plan/lodging.ts';
 import {
   writePendingTicket, removePendingTicket, readTerminalReceipts,
-  archiveConsumedReceipt, pendingTicketPath, makePendingId, type PendingTicket, type LocatedReceipt,
+  archiveConsumedReceipt, pendingTicketPath, makePendingId, isTransportPendingId,
+  type PendingTicket, type LocatedReceipt,
 } from './life-pending.ts';
 import {
   TRAVEL_SLEEP_TTL_MS, buildTravelSleepSlice, isOvernightSleeperLeg, lifeIsAsleep,
@@ -440,6 +441,12 @@ export const dlc2Methods: Record<string, any> = {
     };
 
     for (const [pid, group] of groups) {
+      /*
+       * 单 41：交通票/租车票（lp-tr-*）由在途撤改状态机自己收口。
+       * 住宿对账器（含旧 failed 分支）必须在写 handled 或归档之前整类跳过，
+       * 否则一张车票回执会被当作 unknown failed 票吞掉、永久丢失退款凭据。
+       */
+      if (isTransportPendingId(pid)) continue;
       if (this.isPendingReceiptHandled(pid)) {
         for (const l of group) archiveLoc(l);
         continue;

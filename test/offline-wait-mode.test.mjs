@@ -53,6 +53,7 @@ async function bootWorld({
   const world = new JourneyWorld({
     cfg: {
       ...JOURNEY_DEFAULTS(),
+      departMode: 'auto',
       enabled: true,
       homeCity: '兰州',
       speed: 1,
@@ -117,6 +118,7 @@ test('默认配置保持兼容，新增配置键落位合理', () => {
   assert.equal(d.waitMode, false);
   assert.equal(d.waitDayMinMinutes, 60);
   assert.equal(d.weekdaySpotMode, 'normal');
+  assert.equal(d.departMode, 'pet_decide');
 });
 
 test('模块 A & C：同日二次上线分段补记（含 7.5h 离线无双条 awayNote），且方案 A 带白天补拍实况', async () => {

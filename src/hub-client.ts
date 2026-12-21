@@ -890,6 +890,8 @@ export interface HubPartyMember {
 export interface HubPartyStatus {
   readonly inviteId: string;
   readonly inviteStatus: string;
+  /** 服务端真实 UTC 时刻（单 41）；旧服没有这一格，下游回退 Date.now()。 */
+  readonly serverNow?: string;
   readonly fromCity: string;
   readonly meetCity: string;
   readonly toCity: string;
@@ -976,6 +978,8 @@ export async function hubFetchPartyStatus(
     data: {
       inviteId: flatStr(d.inviteId, 32) || id,
       inviteStatus: flatStr(d.inviteStatus, 24) || 'open',
+      ...(typeof d.serverNow === 'string' && Number.isFinite(Date.parse(d.serverNow))
+        ? { serverNow: d.serverNow.slice(0, 40) } : {}),
       fromCity: flatStr(d.fromCity, 64),
       meetCity: flatStr(d.meetCity, 64),
       toCity: flatStr(d.toCity, 64),

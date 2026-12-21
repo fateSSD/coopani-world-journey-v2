@@ -629,15 +629,10 @@ test('她睡着的时候接的约：不叫醒她，等醒了再走', async () =>
   } finally { restore(); }
 });
 
-test('一个人接了她发的那条：不当天走 —— 还空着位置，明早再出发', async () => {
+test('一个人接了她发的那条：重开今日决策，不再强等凑满六人', async () => {
   /*
-   * 2026-12-11 Mr.Q：「以前决定过的一次旅游最多六个鱼，可是现在变成只要一个鱼接单
-   * 就直接出发了」。
-   *
-   * 原来这条无条件重开今天的决策：第一只鱼接下，她当天收拾东西就走，
-   * 剩下五个位置形同虚设 —— 别人还没看见那条邀约，人已经不在城里了。
-   *
-   * 新规矩：**接满 `PARTY_MAX - 1` 个人才当天走；没满就明早照常出发**。
+   * 单 41 修订：发起方只要已有接单人，就不再锁到次日 08:00 凑满 `PARTY_MAX - 1`。
+   * 重开今日决策 ≠ 立刻上车（买不起票、路不通仍会拦下），但决策额度当天要还回来。
    */
   const { world, clock, one, restore } = await bootTakeToday(NOW);
   try {
@@ -648,11 +643,11 @@ test('一个人接了她发的那条：不当天走 —— 还空着位置，明
     globalThis.fetch = inviteReadyServer(one, clock, [one]);
     await world.claimTakenInvite(world.meetOptions(), clock.now);
     assert.equal(world.st.pledge?.inviteId, one.id, '约定本身得写进去');
-    assert.equal(world.st.decidedOn, '2026-11-05', '只来一个人就当天动身，剩下五个位置等于白留');
+    assert.notEqual(world.st.decidedOn, '2026-11-05', '已有接单人，今天这次决策要还回来');
 
     clock.now = new Date(clock.now.getTime() + 60_000);
     await world.tick();
-    assert.equal(world.st.phase, 'staying', `不该当天出发：${world.st.phase}`);
+    assert.notEqual(world.st.decidedOn, '2026-11-05', '决策重开后不该又被旧额度锁死');
   } finally { restore(); }
 });
 

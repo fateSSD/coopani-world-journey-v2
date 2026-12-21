@@ -39,7 +39,7 @@ async function boot(trip, nowISO) {
   const origFetch = globalThis.fetch;
   globalThis.fetch = async () => { throw new Error('offline'); };
   const world = new JourneyWorld({
-    cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '兰州' },
+    cfg: { ...JOURNEY_DEFAULTS(), departMode: 'auto', enabled: true, homeCity: '兰州' },
     dataDir: dir,
     botName: '大肥鱼',
     now: () => new Date(nowISO),

@@ -15,6 +15,50 @@ export const LIFE_PENDING_DIR = 'life-pending';
 export const LIFE_PENDING_RECEIPTS_DIR = 'receipts';
 export const LIFE_PENDING_DONE_DIR = 'done';
 
+/**
+ * 在途交通票的统一前缀（单 41）。住宿对账器与失败票对账器一律按这个前缀整类跳过，
+ * 绝不把车票/租车票当作住宿票吞掉或归档。
+ */
+export const TRANSPORT_PENDING_PREFIX = 'lp-tr-';
+export function isTransportPendingId(id: unknown): boolean {
+  return typeof id === 'string' && id.startsWith(TRANSPORT_PENDING_PREFIX);
+}
+/** 四个独立持久 ID：同一段路的购票 / 车票退款 / 内置租车 / 租车退款互不串号。 */
+export const transportBuyId = (legId: string): string => `lp-tr-buy-${legId}`;
+export const transportRefundId = (legId: string): string => `lp-tr-refund-${legId}`;
+export const transportCarId = (legId: string): string => `lp-tr-car-${legId}`;
+export const transportCarRefundId = (legId: string): string => `lp-tr-car-refund-${legId}`;
+
+/** 15 分钟安全撤改窗口：含恰好 15:00，+1ms 即拒绝；缺 departedRealMs 一律拒绝。 */
+export const LEG_CANCEL_WINDOW_MS = 15 * 60_000;
+export function isWithinCancelWindow(realNowMs: number, departedRealMs: unknown): boolean {
+  return typeof departedRealMs === 'number'
+    && Number.isFinite(departedRealMs)
+    && Number.isFinite(realNowMs)
+    && realNowMs >= departedRealMs
+    && realNowMs - departedRealMs <= LEG_CANCEL_WINDOW_MS;
+}
+/**
+ * 撤改退款路径严格按购票期锁死的 `paidVia` 分流，撤改期切开关绝不改变结果。
+ */
+export function refundPlanForLeg(leg: {
+  paidVia?: string; spendPendingId?: string; carSpendPendingId?: string;
+}): { mode: 'none' | 'local' | 'life' | 'refuse'; reason?: string } {
+  switch (leg.paidVia) {
+    case 'untracked':
+      return { mode: 'none' };
+    case 'local':
+      return { mode: 'local' };
+    case 'life':
+      return leg.spendPendingId
+        ? { mode: 'life' }
+        : { mode: 'refuse', reason: '这张票没有稳定的购票票号，不能安全自动退票（老档需人工处理）' };
+    case 'legacy':
+    default:
+      return { mode: 'refuse', reason: '购票时的支付渠道未知（老档），不做跨票盲退' };
+  }
+}
+
 export type PendingTicketKind = 'travel_basic' | 'travel_refund';
 
 let pendingIdSeq = 0;
@@ -42,9 +86,10 @@ export interface PendingTicket {
   kind: PendingTicketKind;
   amount: number;
   note: string;
-  stayKey: string;
-  changeVersion: number;
-  nightDateKeys: string[];
+  /** 只有住宿票必填；`lp-tr-*` 交通票/租车票不带住宿字段。 */
+  stayKey?: string;
+  changeVersion?: number;
+  nightDateKeys?: string[];
   compKey?: string;
   refundKey?: string;
   paymentRefs?: { pendingId: string; dateKey: string }[];
@@ -152,10 +197,16 @@ export function readTerminalReceipts(dataDir: string): LocatedReceipt[] {
       const filePath = join(receiptsDir, file);
       try {
         const raw = JSON.parse(readFileSync(filePath, 'utf8')) as Record<string, unknown>;
+        // 单 41：只认精确的终态。未知/缺失/损坏的 status 一律跳过并告警，
+        // 保留原文件现场（不归档、不入账），绝不把一张没结论的票当成 applied。
+        if (raw?.status !== 'applied' && raw?.status !== 'rejected') {
+          console.warn(`[life-pending] 回执 ${file} 的 status 不是 applied/rejected（${String(raw?.status)}），跳过等待核查。`);
+          continue;
+        }
         const pendingId = typeof raw?.pendingId === 'string' && raw.pendingId
           ? raw.pendingId
           : file.replace(/\.json$/, '');
-        const status = raw?.status === 'rejected' ? 'rejected' : 'applied';
+        const status = raw.status;
         const nightShares = normalizeNightShares(raw?.nightShares);
         out.push({
           filePath,

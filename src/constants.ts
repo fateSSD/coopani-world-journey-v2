@@ -109,7 +109,10 @@ export const MEET_WAIT_WINDOW_MS = 3 * 86_400_000;
  * 1x 下对应 12 小时真实时间，4x 下对应 3 小时真实时间，24x 下对应 30 分钟真实时间。
  * 正常巡检间隔（最多推进 15 分钟世界时间）远低于此门限，不会误扣。
  */
-export const PLEDGE_OFFLINE_THRESHOLD_MS = 12 * 3_600_000;
+/** 单 41：门槛从 12h 降到 2h，每天 8h 关机也能折算进约定窗口。 */
+export const PLEDGE_OFFLINE_THRESHOLD_MS = 2 * 3_600_000;
+/** 发起方认领宽限（真实 UTC）：刚接单那一小会儿 profile 尚未回写，不误判 bailed。 */
+export const PARTY_CLAIM_GRACE_MS = 90 * 60_000;
 
 /**
  * 她问出口的那件事，等多久算没人答。

@@ -44,7 +44,7 @@ async function boot(trip, nowIso = NOW, speed = 1) {
   const origRandom = Math.random;
   Math.random = () => 0.99;
   const world = new JourneyWorld({
-    cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '兰州', speed },
+    cfg: { ...JOURNEY_DEFAULTS(), departMode: 'auto', enabled: true, homeCity: '兰州', speed },
     dataDir: dir,
     botName: '大肥鱼',
     now: () => new Date(nowIso),

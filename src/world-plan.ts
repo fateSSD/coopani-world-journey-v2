@@ -143,7 +143,7 @@ export interface MealFeedCtx {
       fitnessDelta?: number;
       moodlet?: { text: string; kind: 'good' | 'bad'; hours: number };
     },
-  ) => void;
+  ) => boolean | void;
 }
 
 type LifeEffect = Parameters<NonNullable<MealFeedCtx['queueLifeEffect']>>[1];
@@ -171,11 +171,30 @@ function claimLifeEffect(ctx: MealFeedCtx, key: string): boolean {
   return true;
 }
 
-/** 所有五维反哺的统一出口：先判重，再递条子（amount 恒 0，由 `queueLifeEffect` 保证）。 */
+/**
+ * 所有五维反哺的统一出口（单 41）：**先送、确认送达后才占去重键**。
+ *
+ * 原来先 `claimLifeEffect` 再递条子，投递返回 `null`（没装 Life / 写盘失败）时键已经占死 ——
+ * 早餐被误判「已吃」，早饭永远不再重试，鱼还没吃就被发车。现在只有明确送达才落键。
+ */
 export function queueLifeEffectOnce(ctx: MealFeedCtx, key: string, note: string, effect: LifeEffect): boolean {
-  if (!claimLifeEffect(ctx, key)) return false;
-  ctx.queueLifeEffect?.(note, effect);
-  return true;
+  if (!key || hasLifeEffectSent(ctx, key)) return false;
+  const delivered = ctx.queueLifeEffect ? ctx.queueLifeEffect(note, effect) !== false : true;
+  if (!delivered) return false;
+  return claimLifeEffect(ctx, key);
+}
+
+/** 当日早餐的「确认成功键」——只有投递成功/节拍确实发出后才写入。 */
+export function breakfastSuccessKey(dateKey: string, cityId: string): string {
+  return `${dateKey}|${cityId}|period:breakfast`;
+}
+/** stayTick 用这个判「今天的早饭落实了没有」，绝不拿提前预记的 sentBeatKeys 当证据。 */
+export function isBreakfastConfirmed(ctx: MealFeedCtx, dateKey: string, cityId: string): boolean {
+  return hasLifeEffectSent(ctx, breakfastSuccessKey(dateKey, cityId));
+}
+/** 只在早餐节拍确实发出（或 Life 投递确认）后调用，占上成功键。 */
+export function confirmBreakfastSent(ctx: MealFeedCtx, dateKey: string, cityId: string): boolean {
+  return claimLifeEffect(ctx, breakfastSuccessKey(dateKey, cityId));
 }
 
 /** 当天同城的主洗浴（含保底洗漱）是否已经结算过。 */
@@ -1555,6 +1574,8 @@ export const planMethods: Record<string, any> = {
       (lifeSch?.vitals?.food !== null && lifeSch?.vitals?.food !== undefined && lifeSch.vitals.food >= 88)
       || (lifeSch?.activity && ['eat', 'feast', 'cook', 'supper'].includes(lifeSch.activity.id)),
     );
+    /* 单 41：没装 Life 时早饭只能靠「节拍确实发出」确认，绝不拿预记的 sentBeatKeys 顶替。 */
+    const pendingNoLifeBreakfast: string[] = [];
     for (const b of newlyDue) {
       /* 预约餐用稳定 mealId 判重；普通格用日期|城市|kind|at，不用易变钟点当预约唯一键。 */
       const mealKey = b.mealId ? `meal:${b.mealId}` : `${dateKey}|${city.id}|${b.kind}|${b.at}`;
@@ -1570,10 +1591,16 @@ export const planMethods: Record<string, any> = {
         const vitalsDelta = skipFood
           ? { social: hasMate ? 5 : 2 }
           : { food: 22, social: hasMate ? 5 : 2 };
-        if (feedMealToLife(this, mealKey, '旅途早饭', { vitalsDelta })) {
+        const feedOk = feedMealToLife(this, mealKey, '旅途早饭', { vitalsDelta });
+        if (feedOk) {
           if (periodKey) claimLifeEffect(this, periodKey);
           this.markBeatSent?.(b);
+        } else if (periodKey && typeof this.hasLifeSpendChannel === 'function' && !this.hasLifeSpendChannel()) {
+          // 只看 Life 账本在不在，不看 life-public.json —— 后者只是广播，收不了票。
+          pendingNoLifeBreakfast.push(periodKey);
         }
+        // 只拦「真的试过投递、但没拿到成功确认」的那一顿；没轮到投递的不算。
+        if (periodKey) this.breakfastAttemptPendingKey = feedOk ? null : periodKey;
       } else if (b.kind === 'lunch' || b.kind === 'dinner') {
         const richMeal = tier === 'luxury' || this.purseRich();
         const vitalsDelta = skipFood
@@ -1751,6 +1778,10 @@ export const planMethods: Record<string, any> = {
 
       const reviewText = planTogetherText(`${city.name}，当地 ${fmtHour(localNow)}。你离开的这 ${awayLabel}里，${summaryParts}。${tail}${reviewOfferTail}`, Boolean(this.cfg.withUser));
       await this.push('journey.beat', reviewKey, reviewText, 'flush', undefined, { tags: ['snapshot'] });
+      // 无 Life 的早餐：节拍确实发出后才落成功键，失败/未发一律保留重试资格。
+      for (const pk of pendingNoLifeBreakfast) {
+        if (claimLifeEffect(this, pk)) this.breakfastAttemptPendingKey = null;
+      }
 
       if (canBackfillPhoto) {
         if (typeof this.triggerAutoPhoto === 'function') {
@@ -1835,6 +1866,8 @@ export const planMethods: Record<string, any> = {
         return planTogetherText(baseText + liveOffer, Boolean(this.cfg.withUser));
       },
     });
+    // 无 Life 的早餐：节拍确实发出后才落成功键，失败/未发一律保留重试资格。
+    for (const pk of pendingNoLifeBreakfast) claimLifeEffect(this, pk);
 
     // 拍一张：只在「出去逛」这个节点，一天一次。**不 await** ——
     // 生图要十几秒，等它会把这个巡检卡住，后面该推的节点全被推迟。

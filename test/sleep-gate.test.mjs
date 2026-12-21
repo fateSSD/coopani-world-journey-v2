@@ -48,7 +48,7 @@ function seedStayed() {
 }
 
 const makeWorld = (dir) => new JourneyWorld({
-  cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '兰州' },
+  cfg: { ...JOURNEY_DEFAULTS(), departMode: 'auto', enabled: true, homeCity: '兰州' },
   dataDir: dir,
   botName: '大肥鱼',
   now: () => NOW,
@@ -137,7 +137,7 @@ test('在家睡着：也不出门（不出发也不弹 askToDepart）', async ()
   }));
 
   const w = new JourneyWorld({
-    cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '兰州', restDays: 0 },
+    cfg: { ...JOURNEY_DEFAULTS(), departMode: 'auto', enabled: true, homeCity: '兰州', restDays: 0 },
     dataDir: dir,
     botName: '大肥鱼',
     now: () => NOW,
