@@ -525,6 +525,45 @@ test('返修③ 原票终态 persist 失败：回执不归档、状态不脏', a
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('返修⑤ 真实 moveOn 路径 store.save 失败：spent/leg/car/票文件零变化且标志复位', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'jr-realpath-'));
+  try {
+    withLifeLedger(dir);
+    seed(dir, {
+      phase: 'staying', hereId: 'chengdu', homeId: 'lanzhou',
+      spent: 500, car: null, tripStartedAt: '2026-12-01T02:00:00Z',
+      stayStartedAt: '2026-12-15T02:00:00Z', stayDateKey: '2026-12-21',
+    });
+    const w = await boot(dir, { moneyEnabled: true, payFromLife: true });
+    // 真实购票入口：模拟 store.save 失败（而不是手工构造 before 再调 persistPurchase）。
+    w.store.save = () => 'disk full';
+    w.effectiveHasLicense = () => true;
+    const before = {
+      spent: w.st.spent,
+      leg: w.st.leg,
+      car: JSON.stringify(w.st.car),
+      phase: w.st.phase,
+      hereId: w.st.hereId,
+    };
+    await w.moveOn(NOW, w.cityOrNull('chengdu'), { to: w.cityOrNull('xian'), modeWord: '自驾' });
+    assert.equal(w.st.spent, before.spent, '真实路径失败后 spent 不能残留购票增量');
+    assert.equal(w.st.leg, before.leg, '真实路径失败后 leg 不能残留');
+    assert.equal(JSON.stringify(w.st.car), before.car, '真实路径失败后 car 不能残留');
+    assert.equal(w.st.phase, before.phase);
+    assert.equal(w.st.hereId, before.hereId);
+    assert.equal(w.suppressDeferredFlush, false, '购票窗口标志要复位');
+    assert.equal(w.deferredTransportTickets.length, 0, '待投递队列要清空');
+    const spendDir = join(dir, 'life-spend');
+    assert.equal(existsSync(spendDir) ? readdirSync(spendDir).filter((f) => f.startsWith('lp-tr-')).length : 0, 0);
+
+    // 同入口改成 save 成功：确认这条路径真的会买票扣钱，上面不是「压根没走到购票」。
+    w.store.save = () => null;
+    await w.moveOn(NOW, w.cityOrNull('chengdu'), { to: w.cityOrNull('xian'), modeWord: '自驾' });
+    assert.ok(w.st.spent > before.spent, 'save 成功时这条路径确实扣了购票/租车钱');
+    assert.ok(existsSync(spendDir) && readdirSync(spendDir).some((f) => f.startsWith('lp-tr-')), 'save 成功后应写出稳定票');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('返修④ persist 成功但归档前崩溃：重启只归档一次，金额/份额不丢', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'jr-archiveonce-'));
   try {

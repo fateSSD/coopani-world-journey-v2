@@ -2206,6 +2206,9 @@ export class JourneyWorld implements World {
     }
     // 走鱼鱼出行租房车成交时，租金已由对方单源入账：跨城路费仅按普通油电费 1.0x 结算，不再叠加 1.5x 房车溢价。
     const buyGrade = externalRv && grade ? { ...grade, mult: 1 } : grade;
+    // 单 41 复核：回滚基点必须在 buyTicket / 租车 addSpent 之前捕获，含本次 spent 与 car。
+    const purchaseState = this.st;
+    const purchasePlan = this.plan;
     const leg = this.buyTicket(buildJourney({ from, to, mode, km, at: now, speed: this.speedNow(), grade: buyGrade }));
     // 记下这一趟是从哪个家出发的 —— 用户途中改家时，面板要靠它说清「人没跟家一起搬」。
     this.st = { ...this.st, tripHomeId: home.id };
@@ -2271,7 +2274,6 @@ export class JourneyWorld implements World {
       ? this.st.tripVisited
       : [...this.st.tripVisited, to.id];
 
-    const purchaseState = this.st;
     this.st = {
       ...this.st,
       phase: 'traveling',
@@ -2302,7 +2304,7 @@ export class JourneyWorld implements World {
     this.pendingBackfillPhoto = null;
     this.st = { ...this.st, eveningStayCheckedKey: null };
     this.plan = null;
-    if (!this.persistPurchase(purchaseState)) return;
+    if (!this.persistPurchase(purchaseState, purchasePlan)) return;
     void this.syncHubJourneyProfile(true);
 
     const via = leg.viaIds.map((id) => this.cityName(id));
@@ -4729,6 +4731,9 @@ export class JourneyWorld implements World {
     }
 
     const buyGrade = externalRv && grade ? { ...grade, mult: 1 } : grade;
+    // 单 41 复核：回滚基点必须在 buyTicket / 租车 addSpent 之前捕获，含本次 spent 与 car。
+    const purchaseState = this.st;
+    const purchasePlan = this.plan;
     const leg = this.buyTicket(buildJourney({ from, to, mode, km, at: now, speed: this.speedNow(), grade: buyGrade }));
 
     if (mode.id === 'car') {
@@ -4772,7 +4777,6 @@ export class JourneyWorld implements World {
     }
 
     if (this.st.phase === 'staying') (this as any).finalizeLodgingOnLeave?.(now, from);
-    const purchaseState = this.st;
     this.st = {
       ...this.st,
       phase: 'traveling',
@@ -4800,7 +4804,7 @@ export class JourneyWorld implements World {
     this.pendingReviewDateKey = null;
     this.pendingBackfillPhoto = null;
     this.plan = null;
-    if (!this.persistPurchase(purchaseState)) return;
+    if (!this.persistPurchase(purchaseState, purchasePlan)) return;
     void this.syncHubJourneyProfile(true);
 
     await this.push(
@@ -4928,11 +4932,15 @@ export class JourneyWorld implements World {
 
 
   /** 单 41 返修：购票/租车落盘失败时回滚内存，保证「零票零脏状态」。 */
-  private persistPurchase(oldState: TripState): boolean {
+  private persistPurchase(oldState: TripState, oldPlan?: unknown): boolean {
     // 到位了：这次 persist 才允许把稳定票文件真正写出来。
     this.suppressDeferredFlush = false;
     if (this.persist()) return true;
+    // 回滚基点必须在 buyTicket / 租车 addSpent 之前捕获，否则 spent 增量会残留。
     this.st = oldState;
+    if (oldPlan !== undefined) this.plan = oldPlan as typeof this.plan;
+    this.deferredTransportTickets = [];
+    this.suppressDeferredFlush = false;
     this.log?.warn('购票状态没能落盘，已回滚内存，没有写出任何交通票。');
     return false;
   }
@@ -6145,12 +6153,14 @@ export class JourneyWorld implements World {
     const grade = noUpgrade
       ? gradesFor(mode, leg.km, { from, to: dest })[0]
       : this.pickSeatFor(mode.id, leg.km, this.legCrossBorder({ fromId: from.id, toId: dest.id } as Journey), wanted, { from, to: dest });
+    // 单 41 复核：回滚基点必须在 buyTicket 之前捕获（buyTicket 内部 addSpent 已改 spent）。
+    const purchaseState = this.st;
+    const purchasePlan = this.plan;
     const fresh = this.buyTicket(buildJourney({
       from, to: dest, mode, km: leg.km, at: now, speed: this.speedNow(), grade,
     }));
-    const purchaseState = this.st;
     this.st = { ...this.st, leg: fresh };
-    if (!this.persistPurchase(purchaseState)) {
+    if (!this.persistPurchase(purchaseState, purchasePlan)) {
       return { text: '改签状态没能落盘，这一趟原样保留，没有写新票。', isError: true };
     }
 
