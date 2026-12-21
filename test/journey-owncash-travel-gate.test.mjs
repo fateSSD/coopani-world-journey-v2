@@ -1,0 +1,455 @@
+/**
+ * 自有资金出游硬门槛（单 43，2026-12-21）
+ *
+ * 守的是《life-journey-schedule-panel-and-travel-gate.md》判据 3：
+ *   - 只看 ownCash、不算零花钱，与 moneyEnabled / willingnessEnabled / payFromLife 解耦；
+ *   - 12 组受管入口一律硬拦并报精确差额，goTo 赶在跨城包车引导之前拦；
+ *   - 持久策略 + 严格更新时间戳守卫：旧零 / 同毫秒零 / 过期零都冲不掉持久正门槛；
+ *   - 文件缺失 / 损坏 / 无效 ownCash / 过期：持久正门槛时 fail-closed 并区分原因；
+ *   - 5 条返程回家路径无条件豁免；已确认的跨城包车票据照常履约。
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const { JourneyWorld } = await import('../src/world.ts');
+const { JOURNEY_DEFAULTS } = await import('../src/config.ts');
+const { cityById } = await import('../src/geo/cities.ts');
+const { evaluateLifeTravelGate, LIFE_GATE_FRESH_MS } = await import('../src/travel-gate.ts');
+const { applyAgreedStop } = await import('../src/duo-trip-bridge.ts');
+const { BRIDGE_SCHEMA, LIVE_FILE } = await import('../src/bridge.ts');
+const { initialState, StateStore } = await import('../src/state.ts');
+
+const NOW = new Date('2026-12-17T04:00:00Z'); // 兰州当地 12:00
+const T = NOW.getTime();
+const quietLogger = { trace() {}, debug() {}, info() {}, warn() {}, error() {} };
+const STAY = {
+  phase: 'staying', tripStartedAt: '2026-12-15T00:00:00Z', stayDateKey: '2026-12-17',
+};
+
+function makeHost(events) {
+  return {
+    log: quietLogger,
+    pushEvent: async (e) => { events.push(e); return { ...e, cursor: events.length, blobs: [] }; },
+    pushDeferred() {},
+    pushCandidate: async () => null,
+    broadcastState() {},
+    drainPendingEvents: async () => [],
+    store: {},
+  };
+}
+
+function writeGate(dir, { ownCash = 1500, allowanceCash = 5000, minOwnCash = 2000, updatedAtMs = T } = {}) {
+  writeFileSync(join(dir, 'life-public.json'), JSON.stringify({
+    schema: 2,
+    updatedAt: new Date(updatedAtMs).toISOString(),
+    ledger: { cash: ownCash + allowanceCash, ownCash, allowanceCash, travelAllowance: 12000, currency: 'CNY' },
+    travelGate: { minOwnCash, updatedAt: new Date(updatedAtMs).toISOString(), updatedAtMs },
+  }), 'utf8');
+}
+
+function makeWorld({ dir, cfg = {}, state = {}, life = null } = {}) {
+  const dataDir = dir ?? mkdtempSync(join(tmpdir(), 'jr-gate-'));
+  if (life) writeGate(dataDir, life);
+  const events = [];
+  const w = new JourneyWorld({
+    cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '兰州', meetUrl: 'https://meet.test', restDays: 0, ...cfg },
+    dataDir,
+    botName: '大肥鱼',
+    now: () => NOW,
+  });
+  w.host = makeHost(events);
+  w.bootedAt = T - 10 * 60_000;
+  w.st = { ...w.st, phase: 'home', hereId: 'lanzhou', restingUntil: null, restUntil: null, spent: 0, earned: 0, returning: false, ...state };
+  return { w, events, dir: dataDir };
+}
+
+/** 关掉记账与意愿分档：证明门槛与它们解耦。 */
+const DECOUPLED = { moneyEnabled: false, willingnessEnabled: false, payFromLife: false };
+
+function installFetchMock() {
+  const orig = globalThis.fetch;
+  const calls = [];
+  const invite = { id: 'a1b2c3d4e5f60718', pet: '小满', petId: 'p'.repeat(16), to: 'xian', days: 2, note: '', fromCity: 'xian', pace: 1 };
+  globalThis.fetch = async (input, init) => {
+    const u = String(input instanceof URL ? input : (input?.url ?? input));
+    calls.push(`${init?.method ?? 'GET'} ${u}`);
+    if (u.includes('/accept')) {
+      return { ok: true, status: 200, json: async () => ({ ok: true, with: invite.pet, to: invite.to, days: invite.days, meet: 'xian', pace: 1, petId: invite.petId }) };
+    }
+    if (u.includes('/invite')) {
+      return { ok: true, status: 200, json: async () => ({ ok: true, list: [invite], pool: 0 }) };
+    }
+    if (u.includes('open-meteo')) return { ok: true, status: 200, json: async () => ({ daily: { time: [], weather_code: [] } }) };
+    return { ok: true, status: 200, json: async () => ({ ok: true, status: '0', message: 'stub', list: [], pool: 0, pois: [], forecasts: [], lives: [] }) };
+  };
+  return { calls, restore: () => { globalThis.fetch = orig; } };
+}
+
+/* ---------------- 纯判定矩阵 ---------------- */
+
+const snap = (o) => ({ readState: 'ok', ownCash: 1500, minOwnCash: 2000, updatedAtMs: T, ...o });
+
+test('状态 1：从未见过 Life 且文件不存在 → 放行', () => {
+  const v = evaluateLifeTravelGate(null, { readState: 'missing', ownCash: null, minOwnCash: null, updatedAtMs: null }, T);
+  assert.equal(v.ok, true);
+  assert.equal(v.code, 'NO_LIFE');
+});
+
+test('状态 3：新鲜快照同步策略；不足硬拦并报精确差额 ¥500，不把 allowanceCash 算进来', () => {
+  const v = evaluateLifeTravelGate(null, snap(), T);
+  assert.equal(v.ok, false);
+  assert.equal(v.code, 'OWN_CASH_GATE');
+  assert.match(v.reason, /还差 ¥500/);
+  assert.deepEqual(v.policy, { minOwnCash: 2000, syncedAtMs: T, lifeSeen: true });
+  assert.equal(v.policyChanged, true);
+  assert.equal(evaluateLifeTravelGate(null, snap({ ownCash: 2000 }), T).ok, true);
+  assert.equal(evaluateLifeTravelGate(null, snap({ ownCash: 9999 }), T).ok, true);
+});
+
+test('守卫：旧 / 同毫秒 / 过期的 0 都清不掉持久正门槛，且一律硬拦不放行', () => {
+  const policy = { minOwnCash: 2000, syncedAtMs: T, lifeSeen: true };
+  for (const [label, updatedAtMs] of [
+    ['旧（<T，未过期）', T - 60_000],
+    ['同毫秒（===T）', T],
+    ['过期（>30m）', T - LIFE_GATE_FRESH_MS - 1000],
+  ]) {
+    const v = evaluateLifeTravelGate(policy, snap({ minOwnCash: 0, updatedAtMs }), T);
+    assert.equal(v.ok, false, `${label} 的 0 不得放行`);
+    assert.equal(v.policy.minOwnCash, 2000, `${label} 的 0 不得清零持久门槛`);
+    assert.equal(v.policyChanged, false);
+  }
+  // 过期的 0 连策略都不许碰（minOwnCash 留在 2000）
+  const expired = evaluateLifeTravelGate(policy, snap({ minOwnCash: 0, updatedAtMs: T - LIFE_GATE_FRESH_MS - 1000 }), T);
+  assert.equal(expired.policy.syncedAtMs, T);
+  assert.match(expired.reason, /超过 30 分钟未更新/);
+  // 正门槛：>= 可同步（同毫秒取高者），更旧的忽略
+  const same = evaluateLifeTravelGate(policy, snap({ minOwnCash: 900, updatedAtMs: T }), T);
+  assert.equal(same.policy.minOwnCash, 2000);
+  const up = evaluateLifeTravelGate(policy, snap({ minOwnCash: 3000, updatedAtMs: T + 1 }), T + 1);
+  assert.equal(up.policy.minOwnCash, 3000);
+  assert.equal(up.policy.syncedAtMs, T + 1);
+  const older = evaluateLifeTravelGate(policy, snap({ minOwnCash: 3000, updatedAtMs: T - 1000 }), T);
+  assert.equal(older.policy.minOwnCash, 2000);
+  // 只有新鲜且严格更新的 0 才清零
+  const clear = evaluateLifeTravelGate(policy, snap({ minOwnCash: 0, updatedAtMs: T + 1 }), T + 1);
+  assert.equal(clear.ok, true);
+  assert.deepEqual(clear.policy, { minOwnCash: 0, syncedAtMs: T + 1, lifeSeen: true });
+});
+
+test('状态 4：持久正门槛 + 文件缺失 / 损坏 / 缺 ownCash / 过期 → fail-closed 且区分原因', () => {
+  const policy = { minOwnCash: 2000, syncedAtMs: T, lifeSeen: true };
+  const base = { ownCash: 0, minOwnCash: null, updatedAtMs: null };
+  const miss = evaluateLifeTravelGate(policy, { ...base, readState: 'missing' }, T);
+  assert.equal(miss.ok, false);
+  assert.match(miss.reason, /同步文件缺失/);
+  const bad = evaluateLifeTravelGate(policy, { ...base, readState: 'corrupt' }, T);
+  assert.equal(bad.ok, false);
+  assert.match(bad.reason, /读取损坏/);
+  const noCash = evaluateLifeTravelGate(policy, { readState: 'ok', ownCash: null, minOwnCash: 2000, updatedAtMs: T }, T);
+  assert.equal(noCash.ok, false);
+  assert.match(noCash.reason, /缺少有效的自有资金/);
+  const old = evaluateLifeTravelGate(policy, { readState: 'ok', ownCash: 0, minOwnCash: 2000, updatedAtMs: T - LIFE_GATE_FRESH_MS - 1000 }, T);
+  assert.equal(old.ok, false);
+  assert.match(old.reason, /超过 30 分钟未更新/);
+  // 快照本身是正门槛、即使没有持久策略，过期也拦
+  const snapOnly = evaluateLifeTravelGate(null, { readState: 'ok', ownCash: 0, minOwnCash: 500, updatedAtMs: T - LIFE_GATE_FRESH_MS - 1 }, T);
+  assert.equal(snapOnly.ok, false);
+});
+
+test('状态 2：收到新鲜且严格更新的 0 之后文件缺失 → 按「已明确不限制」放行；全新未见也放行', () => {
+  const cleared = evaluateLifeTravelGate({ minOwnCash: 2000, syncedAtMs: T, lifeSeen: true }, snap({ minOwnCash: 0, updatedAtMs: T + 1 }), T + 1).policy;
+  const v = evaluateLifeTravelGate(cleared, { readState: 'missing', ownCash: null, minOwnCash: null, updatedAtMs: null }, T + 5000);
+  assert.equal(v.ok, true);
+  assert.equal(v.code, 'NO_LIMIT_REMEMBERED');
+  // 老夹具（无 travelGate）+ 无持久策略：照常放行
+  const legacy = evaluateLifeTravelGate(null, snap({ minOwnCash: null }), T);
+  assert.equal(legacy.ok, true);
+  assert.deepEqual(legacy.policy, { minOwnCash: 0, syncedAtMs: 0, lifeSeen: true }, '老夹具没有门槛字段，不推进同步时间');
+});
+
+/* ---------------- 12 组受管入口 ---------------- */
+
+test('ownCash=1500 / allowanceCash=5000 / minOwnCash=2000（关记账与意愿分档）：受管入口全拦并报差额 ¥500', async () => {
+  const mock = installFetchMock();
+  try {
+    // depart
+    {
+      const { w, events } = makeWorld({ cfg: DECOUPLED, life: {} });
+      w.pickNextLeg = () => ({ city: cityById('xian'), km: 502 });
+      await w.depart(NOW);
+      assert.equal(w.st.phase, 'home');
+      assert.equal(events.some((e) => e.type === 'journey.depart'), false);
+      assert.equal(w.st.lifeTravelGatePolicy?.minOwnCash, 2000, '新鲜快照的门槛已同步进持久策略');
+    }
+    // goTo（普通 + 跨城包车引导之前）
+    {
+      const { w } = makeWorld({ cfg: DECOUPLED, life: {} });
+      const goTo = w.tools().find((t) => t.name === 'journey_go_to').handler;
+      const r = await goTo({ city: '西安' });
+      assert.equal(r.isError, true);
+      assert.match(r.text, /还差 ¥500/);
+      assert.equal(w.st.phase, 'home');
+      const charter = await goTo({ city: '西安', mode: '跨城包车' });
+      assert.equal(charter.isError, true);
+      assert.doesNotMatch(charter.text, /鱼鱼出行|ride_quote/, '必须在引导跨城包车之前拦');
+      assert.match(charter.text, /还差 ¥500/);
+    }
+    // askToDepart / announceDepart
+    {
+      const { w } = makeWorld({ cfg: DECOUPLED, life: {} });
+      w.pickNextLeg = () => ({ city: cityById('xian'), km: 502 });
+      await w.askToDepart(NOW);
+      assert.equal(w.st.ask ?? null, null);
+      await w.announceDepart(NOW, cityById('lanzhou'));
+      assert.equal(w.st.announceDepartOn ?? null, null);
+    }
+    // moveOn 非返程
+    {
+      const { w } = makeWorld({ cfg: DECOUPLED, life: {}, state: { ...STAY, hereId: 'lanzhou' } });
+      await w.moveOn(NOW, cityById('lanzhou'));
+      assert.equal(w.st.phase, 'staying');
+      assert.equal(w.st.hereId, 'lanzhou');
+    }
+    // stayTick：拦新出发，但吃饭节拍照常推进（不被吞）
+    {
+      const { w } = makeWorld({ cfg: DECOUPLED, life: {}, state: { ...STAY, hereId: 'lanzhou' } });
+      w.pickNextLeg = () => ({ city: cityById('xian'), km: 502 });
+      let beats = 0;
+      const origBeats = w.advanceBeats.bind(w);
+      w.advanceBeats = (...a) => { beats += 1; return origBeats(...a); };
+      await w.stayTick(NOW);
+      assert.equal(w.st.phase, 'staying');
+      assert.equal(w.st.hereId, 'lanzhou');
+      assert.equal(beats, 1, '吃饭/活动节拍照常推进，不被门槛吞掉');
+    }
+    // inviteSomeone / takeInvite（零 /accept、不写 pledge）/ listNearbyInvites 标不可接
+    {
+      const { w } = makeWorld({ cfg: DECOUPLED, life: {}, state: { ...STAY, hereId: 'lanzhou' } });
+      const inv = await w.inviteSomeone('西安', 2, '');
+      assert.equal(inv.isError, true);
+      assert.match(inv.text, /还差 ¥500/);
+      assert.equal(mock.calls.some((c) => c.includes('/invite') && c.startsWith('POST')), false, '发约请求不得发出');
+    }
+    {
+      const { w } = makeWorld({ cfg: DECOUPLED, life: {}, state: { ...STAY, hereId: 'lanzhou' } });
+      const r = await w.takeInvite('a1b2c3d4e5f60718', true);
+      assert.equal(r.isError, true);
+      assert.match(r.text, /还差 ¥500/);
+      assert.equal(w.st.pledge ?? null, null, '拒绝时不得写 pledge');
+      assert.equal(mock.calls.some((c) => c.includes('/accept')), false, '不得调用 /accept');
+      const list = await w.listNearbyInvites();
+      assert.match(String(list?.text ?? list), /自有资金还没到出游门槛/, String(list?.text));
+    }
+    // claimTakenInvite：门槛不足不认领新接单
+    {
+      const { w } = makeWorld({ cfg: DECOUPLED, life: {}, state: { ...STAY, hereId: 'lanzhou' } });
+      await w.claimTakenInvite(w.meetOptions(), NOW);
+      assert.equal(w.st.pledge ?? null, null);
+    }
+    // 双宠协商：写 rejected 回执
+    {
+      const { w } = makeWorld({ cfg: DECOUPLED, life: {}, state: { ...STAY, hereId: 'lanzhou' } });
+      const r = await applyAgreedStop(w, {
+        agreementId: 'agr-1', transportMode: '', budgetSplit: '', withPetId: 'p-1', withPetName: '小满', withPetIds: [], withPetNames: [],
+      }, { stopIndex: 0, cityId: 'xian', city: '西安', days: 2 }, NOW);
+      assert.equal(r.status, 'rejected');
+      assert.equal(r.code, 'OWN_CASH_GATE');
+      assert.match(r.reason, /还差 ¥500/);
+      assert.equal(w.st.pledge ?? null, null);
+    }
+    // journey-public.json 同步输出只读切片
+    {
+      const { w, dir } = makeWorld({ cfg: DECOUPLED, life: {} });
+      w.writePublic();
+      const pub = JSON.parse(readFileSync(join(dir, 'journey-public.json'), 'utf8'));
+      assert.deepEqual(pub.travelGate, { blocked: true, minOwnCash: 2000, ownCash: 1500, reason: pub.travelGate.reason });
+      assert.equal(pub.pledgeSummary, null);
+    }
+  } finally { mock.restore(); }
+});
+
+test('rebookLeg / rebookMode 非返程硬拦；返程票改签豁免', async () => {
+  const pledge = { cityId: 'xian', days: 2, withPet: '小满', inviteId: 'a1b2c3d4e5f60718', acceptedAt: new Date(T - 3600_000).toISOString(), arrivedAt: null };
+  const leg = {
+    id: 'leg-1', fromId: 'lanzhou', toId: 'xian', modeId: 'train', km: 502, seatId: 'second-class', seat: '二等座', seatMult: 1,
+    durationWorldHours: 4, departedAt: '2026-12-17T02:00:00.000Z', arriveAt: '2026-12-17T06:00:00.000Z', speed: 1, viaIds: [],
+    createdAt: '2026-12-17T02:00:00.000Z', fare: 100,
+  };
+  {
+    const { w } = makeWorld({ cfg: DECOUPLED, life: {}, state: { phase: 'traveling', hereId: 'lanzhou', leg } });
+    const r = await w.rebookLeg(NOW, cityById('xian'), '飞机');
+    assert.equal(r.isError, true);
+    assert.match(r.text, /还差 ¥500/);
+    const m = await w.rebookMode(NOW, pledge, cityById('xian'), '飞机');
+    assert.equal(m.isError, true);
+    assert.match(m.text, /还差 ¥500/);
+  }
+  {
+    const homeLeg = { ...leg, toId: 'lanzhou', fromId: 'xian' };
+    const { w } = makeWorld({ cfg: DECOUPLED, life: { ownCash: 0 }, state: { phase: 'traveling', hereId: 'xian', leg: homeLeg, returning: true } });
+    assert.doesNotMatch(String((await w.rebookLeg(NOW, cityById('lanzhou'), '火车')).text), /出游门槛/, '返程票改签不受门槛影响');
+  }
+});
+
+test('ownCash >= 2000：全放行，快照输出 blocked=false', async () => {
+  const mock = installFetchMock();
+  try {
+    const life = { ownCash: 2000 };
+    {
+      const { w } = makeWorld({ cfg: DECOUPLED, life });
+      w.pickNextLeg = () => ({ city: cityById('xian'), km: 502 });
+      await w.depart(NOW);
+      assert.equal(w.st.phase, 'traveling');
+    }
+    {
+      const { w } = makeWorld({ cfg: DECOUPLED, life, state: { ...STAY, hereId: 'xian' } });
+      const r = await w.takeInvite('a1b2c3d4e5f60718', true);
+      assert.notEqual(r.isError, true, `门槛够了不该拦：${r.text}`);
+      assert.ok(w.st.pledge, '接约应写 pledge');
+    }
+    {
+      const { w, dir } = makeWorld({ cfg: DECOUPLED, life, state: { ...STAY, hereId: 'lanzhou' } });
+      await w.takeInvite('a1b2c3d4e5f60718', true);
+      w.writePublic();
+      const pub = JSON.parse(readFileSync(join(dir, 'journey-public.json'), 'utf8'));
+      assert.deepEqual(pub.travelGate, { blocked: false, minOwnCash: 2000, ownCash: 2000 });
+      assert.equal(pub.pledgeSummary?.targetDateKey, null, '无可证日期来源必须为 null');
+      assert.equal(pub.pledgeSummary?.cityId, 'xian');
+    }
+  } finally { mock.restore(); }
+});
+
+test('持久正门槛 + 文件缺失 / 损坏 / 过期：世界层 fail-closed，直到新鲜严格更新的 0 才按不限制放行', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'jr-gate-policy-'));
+  writeFileSync(join(dir, 'life-state.json'), JSON.stringify({ version: 1 }), 'utf8');
+  const policy = { minOwnCash: 2000, syncedAtMs: T, lifeSeen: true };
+  const boot = (state = {}) => {
+    const { w } = makeWorld({ dir, cfg: DECOUPLED, state: { ...STAY, hereId: 'lanzhou', lifeTravelGatePolicy: policy, ...state } });
+    w.pickNextLeg = () => ({ city: cityById('xian'), km: 502 });
+    return w;
+  };
+  // 文件缺失
+  rmSync(join(dir, 'life-public.json'), { force: true });
+  {
+    const w = boot();
+    const r = await w.tools().find((t) => t.name === 'journey_go_to').handler({ city: '西安' });
+    assert.equal(r.isError, true);
+    assert.match(r.text, /同步文件缺失/);
+    assert.equal(w.st.lifeTravelGatePolicy.minOwnCash, 2000);
+  }
+  // 损坏 JSON
+  writeFileSync(join(dir, 'life-public.json'), '{not json', 'utf8');
+  {
+    const w = boot();
+    const r = await w.tools().find((t) => t.name === 'journey_go_to').handler({ city: '西安' });
+    assert.equal(r.isError, true);
+    assert.match(r.text, /读取损坏/);
+  }
+  // 过期 >30m 的 0：既不清零也不放行
+  writeGate(dir, { minOwnCash: 0, updatedAtMs: T - LIFE_GATE_FRESH_MS - 1000 });
+  {
+    const w = boot();
+    const r = await w.tools().find((t) => t.name === 'journey_go_to').handler({ city: '西安' });
+    assert.equal(r.isError, true);
+    assert.match(r.text, /超过 30 分钟未更新/);
+    assert.equal(w.st.lifeTravelGatePolicy.minOwnCash, 2000);
+  }
+  // 新鲜且严格更新的 0：清零；之后文件缺失也按「已明确不限制」放行
+  writeGate(dir, { ownCash: 0, minOwnCash: 0, updatedAtMs: T + 1 });
+  {
+    const w = boot();
+    const r = await w.tools().find((t) => t.name === 'journey_go_to').handler({ city: '西安' });
+    assert.notEqual(r.isError, true, `明确不限制后不该拦：${r.text}`);
+    assert.equal(w.st.lifeTravelGatePolicy.minOwnCash, 0);
+    assert.equal(w.st.lifeTravelGatePolicy.lifeSeen, true);
+  }
+  rmSync(join(dir, 'life-public.json'), { force: true });
+  {
+    const w = boot({ lifeTravelGatePolicy: { minOwnCash: 0, syncedAtMs: T + 1, lifeSeen: true } });
+    const r = await w.tools().find((t) => t.name === 'journey_go_to').handler({ city: '西安' });
+    assert.notEqual(r.isError, true, `文件缺失但已明确不限制：${r.text}`);
+  }
+  // 冷重启：策略从存档恢复
+  {
+    const dir2 = mkdtempSync(join(tmpdir(), 'jr-gate-restore-'));
+    new StateStore(dir2).save({ ...initialState('lanzhou'), lifeTravelGatePolicy: policy });
+    assert.deepEqual(new StateStore(dir2).load('lanzhou').state.lifeTravelGatePolicy, policy, '冷重启后策略仍在');
+  }
+});
+
+test('5 条返程回家路径：ownCash=0 或文件过期都无条件放行', async () => {
+  const mock = installFetchMock();
+  try {
+    for (const [label, life] of [['ownCash=0', { ownCash: 0 }], ['文件过期', { ownCash: 0, updatedAtMs: T - LIFE_GATE_FRESH_MS - 1000 }]]) {
+      // stayTick 返程分支 + moveOn 目标为家
+      {
+        const { w } = makeWorld({ cfg: DECOUPLED, life, state: { ...STAY, hereId: 'xian', returning: true, returnReason: 'broke' } });
+        const home = w.activeReturnHome();
+        await w.moveOn(NOW, cityById('xian'), { toward: home });
+        assert.equal(w.st.phase, 'traveling', `${label}：返程被门槛卡住（应豁免）`);
+      }
+      // beginReturn / goHome：journey_return_home
+      {
+        const { w } = makeWorld({ cfg: DECOUPLED, life, state: { ...STAY, hereId: 'xian' } });
+        const r = await w.tools().find((t) => t.name === 'journey_return_home').handler({ mode: 'travel' });
+        assert.notEqual(r.isError, true, `${label}：journey_return_home 不该受限：${r.text}`);
+      }
+      // settleHome
+      {
+        const { w } = makeWorld({ cfg: DECOUPLED, life, state: { phase: 'traveling', hereId: 'xian', returning: true, leg: null } });
+        await w.settleHome(NOW, cityById('xian'), 'done', 500);
+        assert.equal(w.st.phase, 'home', `${label}：到家结算不该受限`);
+      }
+    }
+  } finally { mock.restore(); }
+});
+
+test('全新未见 Life（无文件、无策略）→ 放行；goTo 目的地是家也走返程不受限', async () => {
+  {
+    const { w } = makeWorld({ cfg: DECOUPLED, allowance: null, state: { ...STAY, hereId: 'xian' } });
+    const r = await w.tools().find((t) => t.name === 'journey_go_to').handler({ city: '兰州' });
+    assert.doesNotMatch(String(r.text), /出游门槛/, '回家路径不经过门槛');
+  }
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'jr-gate-none-'));
+    const { w } = makeWorld({ dir, cfg: DECOUPLED });
+    w.pickNextLeg = () => ({ city: cityById('xian'), km: 502 });
+    await w.depart(NOW);
+    assert.equal(w.st.phase, 'traveling', '没装模拟鱼生照常出门');
+    w.writePublic();
+    assert.deepEqual(JSON.parse(readFileSync(join(dir, 'journey-public.json'), 'utf8')).travelGate, { blocked: false, minOwnCash: 0, ownCash: null });
+  }
+});
+
+test('夹具：已确认发车的跨城包车票据在门槛拦截下照常履约（切城入账，不吞单）', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'jr-gate-charter-'));
+  writeGate(dir, { ownCash: 0, updatedAtMs: Date.parse('2026-12-17T02:05:00.000Z') });
+  const events = [];
+  const w = new JourneyWorld({
+    cfg: {
+      ...JOURNEY_DEFAULTS(), departMode: 'auto', enabled: true, homeCity: '兰州', moneyEnabled: true, payFromLife: true, budget: 8000,
+      amapKey: '', hubUrl: '', sightUrl: '',
+    },
+    dataDir: dir,
+    botName: '大肥鱼',
+    now: () => new Date('2026-12-17T02:05:00.000Z'),
+  });
+  await w.start(makeHost(events));
+  try {
+    w.st = { ...w.st, ...STAY, hereId: 'chengdu', tripStartedAt: '2026-12-08T00:00:00.000Z', stayStartedAt: '2026-12-09T00:00:00.000Z' };
+    assert.equal(w.lifeTravelGateCheck('go_to').ok, false, '前提：门槛处于硬拦');
+    writeFileSync(join(dir, LIVE_FILE), JSON.stringify({
+      schema: BRIDGE_SCHEMA, active: true, id: 'cc-trip-001', service: 'charter', status: 'in_trip', crossCity: true,
+      fromCityId: 'chengdu', toCityId: 'chongqing', distanceKm: 308, hours: 4,
+      worldStartedAt: '2026-12-17T02:00:00.000Z', worldArriveAt: '2026-12-17T06:00:00.000Z', expiresAt: '2026-12-17T10:00:00.000Z',
+    }), 'utf8');
+    await w.tick();
+    assert.equal(w.st.phase, 'traveling', '既成包车票据应照常进入在途');
+    assert.equal(w.st.leg?.crossCityCharter, true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

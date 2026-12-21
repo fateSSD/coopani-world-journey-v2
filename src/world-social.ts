@@ -1069,6 +1069,8 @@ export const socialMethods: Record<string, any> = {
       );
       return;
     }
+    /* 单 43：自有资金未到出游门槛，暂不认领新接单（门槛够了下一拍再认领）。 */
+    if (typeof this.lifeTravelGateCheck === 'function' && !this.lifeTravelGateCheck('accept').ok) return;
     const one = fresh[0];
     const same = r.list.filter((x) => x.id === one.id);
     const ackPairs = same.filter((x) => x.petId).map((x) => ({ inviteId: one.id, memberPetId: x.petId! }));
@@ -1356,6 +1358,11 @@ export const socialMethods: Record<string, any> = {
         isError: true,
       };
     }
+    /* 单 43：自有资金出游硬门槛（与旅费分档解耦）。 */
+    {
+      const lifeGate = typeof this.lifeTravelGateCheck === 'function' ? this.lifeTravelGateCheck('invite') : { ok: true, reason: '' };
+      if (!lifeGate.ok) return { text: `这趟约发不出去：${lifeGate.reason}`, isError: true };
+    }
     /* 单 25：旅费意愿分档 —— stay/near 不发跨城约，short/long 超天数/距离/票种/上限也拒发。 */
     if (typeof this.travelWillingLeft === 'function' && this.travelWillingLeft() !== null) {
       const wc = this.travelWillingCheck({
@@ -1490,7 +1497,9 @@ export const socialMethods: Record<string, any> = {
           const age = x.postedAt ? agoText(x.postedAt, this.realNow()) : '';
           const destCity = dest ?? null;
           let cantTake = '';
-          if (destCity && typeof this.travelWillingLeft === 'function' && this.travelWillingLeft() !== null) {
+          const lifeGate = typeof this.lifeTravelGateCheck === 'function' ? this.lifeTravelGateCheck('accept') : { ok: true, reason: '' };
+          if (!lifeGate.ok) cantTake = '（自有资金还没到出游门槛，她眼下接不了）';
+          else if (destCity && typeof this.travelWillingLeft === 'function' && this.travelWillingLeft() !== null) {
             const kmTo = Math.round(distanceKm(here, destCity));
             const wc = this.travelWillingCheck({
               legs: [{ km: kmTo, crossBorder: here.country !== destCity.country, from: here, to: destCity }],
@@ -1963,6 +1972,11 @@ export const socialMethods: Record<string, any> = {
           + '（要把花销关掉、或者把预算调大，这条才会放开。）',
         isError: true,
       };
+    }
+    /* 单 43：自有资金出游硬门槛——赶在 `/accept` 之前硬拒，不写 pledge。 */
+    {
+      const lifeGate = typeof this.lifeTravelGateCheck === 'function' ? this.lifeTravelGateCheck('accept') : { ok: true, reason: '' };
+      if (!lifeGate.ok) return { text: `这趟先接不了：${lifeGate.reason}`, isError: true };
     }
     /* 单 25：旅费意愿分档 —— stay/near 拒接跨城约，short/long 超档也拒接；拒绝时不写 pledge。 */
     if (typeof this.travelWillingLeft === 'function' && this.travelWillingLeft() !== null) {

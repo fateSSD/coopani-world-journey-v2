@@ -302,7 +302,7 @@ interface ApplyResult {
   cityId?: string;
 }
 
-async function applyAgreedStop(
+export async function applyAgreedStop(
   world: any,
   agreement: DuoAgreementLike,
   stop: DuoAgreementStop,
@@ -328,6 +328,9 @@ async function applyAgreedStop(
   const km = Math.round(distanceKm(here, dest));
   const crossBorder = here.country !== dest.country;
   const modeId = mapDuoTransportMode(agreement.transportMode);
+  /* 单 43：自有资金出游硬门槛，拒绝时写 rejected 回执、不落约定。 */
+  const lifeGate = typeof world.lifeTravelGateCheck === 'function' ? world.lifeTravelGateCheck('accept') : { ok: true, code: '', reason: '' };
+  if (!lifeGate.ok) return reject(String(lifeGate.code), String(lifeGate.reason), stop.cityId);
   const wc = world.travelWillingCheck({
     legs: [{ from: here, to: dest, km, crossBorder }],
     days: daysNum,

@@ -25,6 +25,7 @@ import { cityById } from './geo/cities.ts';
 import type { ModeId } from './geo/modes.ts';
 import { modeById } from './geo/modes.ts';
 import { APPLIED_KEEP, type RideApplied } from './bridge.ts';
+import type { LifeTravelGatePolicy } from './travel-gate.ts';
 // 伙伴记忆跟着人走，和「去过 / 想去 / 花销」同一份文件。
 import {
   normalizePets, normalizeTaste, emptyTaste,
@@ -1062,6 +1063,8 @@ export interface TripState {
   spotPlanMarkers?: Readonly<Record<string, SpotPlanMarker>>;
   /** 单 34：同行约定偏好景点与桥接状态（含单 33 preferredSpots 置顶）。 */
   duoBridge?: DuoBridgeState | null;
+  /** 单 43：从模拟鱼生同步来的自有资金出游门槛（防 Life 停摆/文件丢失后退回不限制）。 */
+  lifeTravelGatePolicy?: LifeTravelGatePolicy | null;
   /**
    * 已经**提醒过她**的邀约 id（每条只提醒一次，最多留 50 条）。
    *
@@ -2240,6 +2243,14 @@ export class StateStore {
         const kept: Record<string, SpotPlanMarker> = {};
         for (const k of keys) kept[k] = parsed[k]!;
         return kept;
+      })(),
+      lifeTravelGatePolicy: (() => {
+        const g = r.lifeTravelGatePolicy;
+        if (!g || typeof g !== 'object' || Array.isArray(g)) return null;
+        const minOwnCash = Number(g.minOwnCash);
+        const syncedAtMs = Number(g.syncedAtMs);
+        if (!Number.isFinite(minOwnCash) || !Number.isFinite(syncedAtMs)) return null;
+        return { minOwnCash: Math.max(0, Math.round(minOwnCash)), syncedAtMs, lifeSeen: g.lifeSeen === true };
       })(),
       duoBridge: (() => {
         const d = r.duoBridge;

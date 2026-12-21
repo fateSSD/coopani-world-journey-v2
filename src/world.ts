@@ -2155,6 +2155,7 @@ export class JourneyWorld implements World {
      */
     const tripPledge = pledged ?? this.pledgeFor(to);
     const plannedMode = opts.mode ?? this.pledgedMode(tripPledge, from, to, km);
+    if (!this.lifeTravelGateCheck('depart').ok) return;
     if (this.travelWillingLeft() !== null) {
       const wc = this.travelWillingCheck({
         legs: this.travelWillingLegs(from, to, km, true),
@@ -2534,6 +2535,7 @@ export class JourneyWorld implements World {
       this.log?.warn('没有可去的地方，这一轮连问都不用问。');
       return;
     }
+    if (!this.lifeTravelGateCheck('ask').ok) return;
     if (this.travelWillingLeft() !== null) {
       const wc = this.travelWillingCheck({
         legs: this.travelWillingLegs(from, picked.city, picked.km, true),
@@ -4459,6 +4461,7 @@ export class JourneyWorld implements World {
       return;
     }
     /* 单 25：不宣布超出当前旅费档位的下一站（钱不够就先不预告，明天再看）。 */
+    if (!this.lifeTravelGateCheck('announce').ok) return;
     if (this.travelWillingLeft() !== null) {
       const wc = this.travelWillingCheck({
         legs: this.travelWillingLegs(here, picked.city, picked.km, true),
@@ -4733,6 +4736,11 @@ export class JourneyWorld implements World {
      * **回落 / `returning` / `toward home` 一律豁免** —— 不能把她困在外面回不了家。
      */
     const willExempt = Boolean(target) || this.st.returning || to.id === home.id;
+    /* 单 43：自有资金出游硬门槛，只拦新出发/换城，返程同上豁免。 */
+    if (!willExempt && !this.lifeTravelGateCheck('move_on').ok) {
+      this.log?.info(`自有资金未到出游门槛，换下一站先不走，留在${from.name}。`);
+      return;
+    }
     if (!willExempt && this.travelWillingLeft() !== null) {
       const wc = this.travelWillingCheck({
         legs: this.travelWillingLegs(from, to, km, true),
@@ -5996,6 +6004,10 @@ export class JourneyWorld implements World {
       };
     }
 
+    /* 单 43：自有资金出游硬门槛——赶在引导跨城包车之前拦；返程回家在上面已分流、不受影响。 */
+    const ownGate = this.lifeTravelGateCheck('go_to');
+    if (!ownGate.ok) return { text: ownGate.reason, isError: true };
+
     if (isCrossCityCharterWord(modeWord)) {
       if (departWhen === 'tomorrow') {
         return {
@@ -6417,6 +6429,10 @@ export class JourneyWorld implements World {
      * 买不买得起新票 —— 按**现价**判，不是按旧票抵完之后的余钱。
      * 退款是结果，不是筹码：先看这一张买不买得起，买不起就别退旧票。
      */
+    /* 单 43：自有资金出游硬门槛，返程票改签豁免。 */
+    const rebookGate = this.st.returning || this.st.leg?.toId === this.resolveHome().city.id
+      ? null : this.lifeTravelGateCheck('rebook');
+    if (rebookGate && !rebookGate.ok) return { text: rebookGate.reason, isError: true };
     /* 单 25：stay 档不接新段；short 及以下不改坐飞机、不升舱。 */
     const willInfo = typeof this.travelWillingTierInfo === 'function' ? this.travelWillingTierInfo() : null;
     if (willInfo?.tier === 'stay') {
@@ -6510,6 +6526,9 @@ export class JourneyWorld implements World {
         isError: true,
       };
     }
+    /* 单 43：自有资金出游硬门槛，返程走法豁免。 */
+    const modeGate = this.st.returning ? null : this.lifeTravelGateCheck('rebook_mode');
+    if (modeGate && !modeGate.ok) return { text: modeGate.reason, isError: true };
     /* 单 25：记走法前过意愿分档（stay 不接新段；short 及以下不选飞机/超档）。 */
     if (typeof this.travelWillingTierInfo === 'function' && this.travelWillingTierInfo()) {
       const wc = this.travelWillingCheck({

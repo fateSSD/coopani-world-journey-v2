@@ -22,6 +22,7 @@ import { bodyFeeling, climateOfCity } from './geo/climate.ts';
 import { bearingDeg } from './geo/distance.ts';
 import { readNowPlaying, songLine, cityMentioned, type NowPlaying } from './music-peer.ts';
 import { rollTrouble } from './easter.ts';
+import { evaluateLifeTravelGate, type LifeTravelGateVerdict } from './travel-gate.ts';
 import { makeSchedule, scheduleText } from './plan/timetable.ts';
 import { join, dirname, resolve } from 'node:path';
 import { planDay, fmtHour, pickFood, CAR_TIERS, type DayPlan, type Beat, type BeatKind } from './plan/dayplan.ts';
@@ -201,6 +202,9 @@ export function writeLifeSpendTicketFile(
     return true;
   } catch { return false; }
 }
+
+/** 单 43：门槛日志每个 world 只记一次同态，免得 stayTick 每拍刷屏。 */
+const gateLogKeys = new WeakMap<object, string>();
 
 export const purseMethods: Record<string, any> = {
   /**
@@ -546,6 +550,59 @@ export const purseMethods: Record<string, any> = {
       this.log?.warn(`BUDGET_UNAVAILABLE: 读取或解析 life-public.json 失败 (${e instanceof Error ? e.message : String(e)})`);
     }
     return null;
+  },
+
+  /**
+   * 模拟鱼生自有资金出游硬门槛（单 43）。`null` = 放行；否则是给鱼看的拦截原因。
+   *
+   * 只在「新出发 / 换城 / 发约接约」前调；返程回家的路径一律不调，天然豁免。
+   * 每次调用顺手把快照里的门槛按更新时间戳守卫同步进 `lifeTravelGatePolicy`。
+   */
+  lifeTravelGateCheck(kind: string): { ok: boolean; code: string; reason: string } {
+    const verdict = this.lifeTravelGateVerdict();
+    if (verdict.ok) {
+      const key = `pass|${verdict.code}`;
+      if (verdict.reason && gateLogKeys.get(this) !== key) {
+        gateLogKeys.set(this, key);
+        this.log?.info(`LIFE_GATE_PASS[${kind}]: ${verdict.reason}`);
+      }
+      return { ok: true, code: verdict.code, reason: '' };
+    }
+    if (gateLogKeys.get(this) !== verdict.code) {
+      gateLogKeys.set(this, verdict.code);
+      this.log?.info(`LIFE_GATE_BLOCK[${kind}]: ${verdict.reason}`);
+    }
+    return { ok: false, code: verdict.code, reason: verdict.reason };
+  },
+
+  lifeTravelGateVerdict(sync = true): LifeTravelGateVerdict {
+    const file = join(this.opts.dataDir, 'life-public.json');
+    let snap: Parameters<typeof evaluateLifeTravelGate>[1];
+    if (!existsSync(file)) {
+      snap = { readState: 'missing', ownCash: null, minOwnCash: null, updatedAtMs: null };
+    } else {
+      try {
+        const raw = JSON.parse(readFileSync(file, 'utf8'));
+        const gate = raw?.travelGate;
+        const own = Number(raw?.ledger?.ownCash);
+        const upd = Number(gate?.updatedAtMs ?? raw?.updatedAtMs ?? Date.parse(String(raw?.updatedAt ?? '')));
+        snap = {
+          readState: 'ok',
+          ownCash: raw?.ledger?.ownCash !== undefined && raw?.ledger?.ownCash !== null && Number.isFinite(own)
+            ? Math.max(0, Math.round(own)) : null,
+          minOwnCash: gate?.minOwnCash !== undefined && gate.minOwnCash !== null && Number.isFinite(Number(gate.minOwnCash))
+            ? Math.max(0, Math.round(Number(gate.minOwnCash))) : null,
+          updatedAtMs: Number.isFinite(upd) ? upd : null,
+        };
+      } catch {
+        snap = { readState: 'corrupt', ownCash: null, minOwnCash: null, updatedAtMs: null };
+      }
+    }
+    const verdict = evaluateLifeTravelGate(
+      this.st.lifeTravelGatePolicy ?? null, snap, (this.realNow ? this.realNow() : new Date()).getTime(),
+    );
+    if (sync && verdict.policyChanged) this.st.lifeTravelGatePolicy = verdict.policy;
+    return verdict;
   },
 
   /**
@@ -1739,6 +1796,25 @@ export const purseMethods: Record<string, any> = {
         ? (this as any).dlc2PublicProjection() as Record<string, unknown>
         : {};
       Object.assign(snap, dlc2);
+      /* 单 43：只读出游门槛切片 + 进行中同行约定（无可证日期来源，targetDateKey 恒 null）。 */
+      const gate = this.lifeTravelGateVerdict(false);
+      snap.travelGate = {
+        blocked: !gate.ok,
+        minOwnCash: gate.minOwnCash,
+        ownCash: gate.ownCash,
+        ...(gate.ok ? {} : { reason: gate.reason }),
+      };
+      snap.pledgeSummary = pl
+        ? {
+          inviteId: pl.inviteId,
+          cityId: pl.cityId,
+          cityName: this.cityName(pl.cityId),
+          meetCityName: pl.meetCityId ? this.cityName(pl.meetCityId) : null,
+          targetDateKey: null,
+          days: pl.days,
+          withPets: partyNames,
+        }
+        : null;
       const file = join(this.opts.dataDir, PUBLIC_FILE);
       const tmp = `${file}.tmp`;
       writeFileSync(tmp, `${JSON.stringify(snap, null, 2)}\n`, 'utf8');
