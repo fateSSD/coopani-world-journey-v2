@@ -1,5 +1,18 @@
 # 更新日志
 
+## 2.22.0 — 2026-12-22（第十一批：中文三档发车模式、lp-tr-* 撤改与真实分账、同行防放鸽子、第267城赛里木湖与自有资金出游硬门槛）
+
+- **新增：中文三档发车模式**（单 41，`src/config.ts`、`src/ui.ts`、`src/world.ts`、`src/world-webui.ts`、`dist/webui.js`）：`departMode` 默认 `pet_decide`（由鱼自主决定，只提醒不私自买票），另有 `ask_user`（出发前先问我）与 `auto`（按天自动发车旧模式）；旧配置按 `askBeforeDepart` 折算，面板与设置页提供中文三档选项（`enumLabels` / `DEPART_MODE_OPTIONS`）及「?」说明，`away_depart` 文案补中文。
+- **修：早餐成功键与失败重试**（单 41）：早餐投递失败不占成功键，确认后占键；超时 `lunchHour-0.5` 放行，不永久卡住酒店；失败独立待投递记录支持恢复重试与超时清理（不清水位）。
+- **修：回程问答持久化**（单 41）：`returnHomeMode=ask` 的 `pendingReturnChoice` 跨重启保留，显式 `mode` 登录后清除。
+- **修：统一 `lp-tr-*` 稳定 ID、15 分钟撤改与真实 Life 分账通道**（单 41，`src/life-pending.ts`、`src/world.ts`、`src/state.ts`）：交通购票/退款/租车/租车退款四类挂单统一 `lp-tr-*` 前缀，住宿三键不再必填；两个对账器整类跳过并只认簿终态，原票应用先持久化后归档，终态回执按稳定 ID 幂等补投一次；在途 15 分钟撤改按严格边界（`≤15:00` 允许、`+1ms` 拒绝，缺失时间拒绝），逐票分账（买票拒只退租车、租车拒付不发原票），旧锁与金额校验、本地租车免扣减、异地 `ask_user` 预告先落盘再确认。
+- **修：同行防放鸽子**（单 41，`src/world-social.ts`、`src/duo-trip-bridge.ts`）：多段同行逐段禁飞；`serverNow` 缺失回退本机时间并放宽 90 分钟宽限；多段邀约不互相覆盖，`/accept` 前拦截；每日 8h 关机折算门槛降至 2h。
+- **新增：第 267 城赛里木湖（`sailimuhu`）与旧伊犁存档平滑迁移**（单 42，`src/geo/cities.ts`、`data/city-play.json`、`site/pets.html`、`cloud/sight-cf/src/pets-page.js`）：补齐 12 张表与 `SPOT_LOOK` / `SPOT_META`、2 条夜间去处；伊犁移除重复的赛里木湖景点，旧档 `planPatches` / `spotVisits` / `duoBridge.preferredSpots` / 日记平滑兼容；pets 管理页同步 267 城。
+- **新增：自有资金出游硬门槛**（单 43，`src/travel-gate.ts`、`src/state.ts`、`src/world.ts`、`src/world-purse.ts`、`src/world-plan.ts`）：四态判定与严格时间戳守卫（旧/同毫秒/过期 0 快照清不掉持久正门槛，缺失/损坏/缺字段/过期 fail-closed 并区分原因），12 个入口统一拦截并报差额，5 条返程回家路径无条件豁免；持久化 `lifeTravelGatePolicy`，`journey-public.json` 只读输出 `travelGate` 与 `pledgeSummary`；与日程及面板提示联动。
+- **修：已住补款达上限且退款未到时挂起欠额**（已验收 6251580）：退款到账只补一次，跨城/重启保留 `awaitingRefund` 账本。
+- **修：终审 4 项 P1**：回家基准、发车面板、在途门槛与原票回执收口。
+- **兼容/校验**：`ENV_PROMPT.md` 与 2.21.2 逐字节一致；`dist/webui.js` 与 `cloud/sight-cf/src/pets-page.js` `node --check` 通过；新增 `test/journey-depart-mode-and-party-stability.test.mjs`、`test/journey-owncash-travel-gate.test.mjs`、`test/journey-audit-p1-fixes.test.mjs`、`test/sayram-lake.test.mjs`、`test/dlc2-settle-awaiting-refund.test.mjs`。
+
 ## 2.21.2 — 2026-12-20（洗浴读条联动、兜底景点五维与拍照反哺修复）
 
 - **修：酒店洗浴接入 life 30 分钟读条**（P1）：`journey_hotel_night(what="bath")` 与自动专属 bath 格在装有 life 时改发 `{ amount: 0, act: 'wash' }` 纯状态票（不叠 `vitalsDelta`），回执改为进行态提示；复刻服务区小憩前置检查，life 正忙/正睡直接 `isError` 并报剩余分钟，不推 beat、不标 `bathDoneDays`；`chat` / `rest` 等非占场所活动自动回落 `vitalsDelta`，不发必被拒收的 wash 票；`pool` / `onsen` / `spa` 保持原数值口径，防双洗与 21:00 保底洗漱按 `clean < 85` 与 wash 读条跳过。
