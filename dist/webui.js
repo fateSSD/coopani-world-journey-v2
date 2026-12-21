@@ -127,6 +127,15 @@ const TEXT = {
     pledgeAway: '{who} · 说好去 {city}',
     partyStatus: '同行动态',
     homeTitle: '她在家',
+    departModeLabel: '发车模式',
+    departModeHintPet: '由鱼自主决定：休整期满只温和提醒，什么时候走她自己定，绝不私自买票发车。',
+    departModeHintAsk: '出发前先问我：离家、异地换城和返程都会先在这里等你确认。',
+    departModeHintAuto: '按天自动发车（旧模式）：到点她按原来的自动逻辑出发。',
+    departModeHelpMark: '?',
+    departModeHelpTitle: '三种发车模式有什么区别？',
+    departModeHelpPet: '由鱼自主决定：休整期满只温和提醒，由鱼自己调用工具决定，绝不私自买票发车。',
+    departModeHelpAsk: '出发前先问我：离家与异地换城/返程都先在你面板确认再走。',
+    departModeHelpAuto: '按天自动发车（旧模式）：沿用原来的自动发车逻辑。',
     askToggle: '出门等我点头',
     departBtn: '让她出发',
     departSelf: '什么时候走，她自己定。',
@@ -426,6 +435,15 @@ const TEXT = {
     pledgeAway: '{who} · off to {city}',
     partyStatus: 'Party',
     homeTitle: 'She is home',
+    departModeLabel: 'Depart mode',
+    departModeHintPet: 'Pet decides: on rest end she only nudges and decides herself — never buys a ticket on her own.',
+    departModeHintAsk: 'Ask me first: going out, changing city away from home and heading home all wait for your confirmation here.',
+    departModeHintAuto: 'Auto by day (legacy): she departs on the original automatic schedule.',
+    departModeHelpMark: '?',
+    departModeHelpTitle: 'What is the difference between the three depart modes?',
+    departModeHelpPet: 'Pet decides: she only nudges when rested and decides via her own tools, never buying a ticket unasked.',
+    departModeHelpAsk: 'Ask me first: going out, changing city away from home and returning all wait for your confirmation here.',
+    departModeHelpAuto: 'Auto by day (legacy): keeps the original automatic departure logic.',
     askToggle: 'Wait for my go',
     departBtn: 'Send her off',
     departSelf: 'She decides when to leave.',
@@ -1914,28 +1932,73 @@ const panels = {
           homeNote.textContent = '';
           homeBox.hidden = s.mode !== 'home';
           if (s.mode === 'home') {
-            const pending = !!(s.askBeforeDepart);
+            const fallbackModeOptions = [
+              { value: 'pet_decide', label: '由鱼自主决定' },
+              { value: 'ask_user', label: '出发前先问我' },
+              { value: 'auto', label: '按天自动发车（旧模式）' },
+            ];
+            const modeOptions = Array.isArray(s.departModeOptions) && s.departModeOptions.length
+              ? s.departModeOptions
+              : fallbackModeOptions;
+            const currentMode = s.departMode || 'pet_decide';
+            const currentModeLabel = s.departModeLabel
+              || modeOptions.find((o) => o.value === currentMode)?.label
+              || '由鱼自主决定';
+            const modeHint = currentMode === 'ask_user'
+              ? T.departModeHintAsk
+              : currentMode === 'auto'
+                ? T.departModeHintAuto
+                : T.departModeHintPet;
             homeBox.append(el('h2', 'jr-next-title', T.homeTitle));
 
-            const toggleRow = el('label', 'jr-toggle');
-            const box = el('input');
-            box.type = 'checkbox';
-            box.checked = pending;
-            const knob = el('span', 'jr-toggle-knob');
-            const labelText = el('span', 'jr-toggle-text', T.askToggle);
-            toggleRow.append(box, knob, labelText);
-            box.addEventListener('change', () => {
-              box.disabled = true;
+            const modeRow = el('div', 'jr-home-actions');
+            modeRow.append(el('span', 'jr-toggle-text', `${T.departModeLabel}：${currentModeLabel}`));
+            const modeSel = el('select', 'jr-recall');
+            modeSel.title = modeHint;
+            modeSel.setAttribute('aria-label', `${T.departModeLabel}：${currentModeLabel}`);
+            for (const opt of modeOptions) {
+              const o = document.createElement('option');
+              o.value = String(opt.value);
+              o.textContent = String(opt.label);
+              if (opt.value === currentMode) o.selected = true;
+              modeSel.append(o);
+            }
+            modeSel.addEventListener('change', () => {
+              const nextVal = modeSel.value;
+              if (typeof ctx.setConfig !== 'function') return;
+              modeSel.disabled = true;
               // 只写这一个字段：配置面接受部分提交（未提交的字段保持不变）。
-              ctx.setConfig('journey.pace', { 'worlds.journey.askBeforeDepart': box.checked })
-                .then(load)
-                .catch(() => { box.checked = !box.checked; })
-                .finally(() => { box.disabled = false; });
+              ctx.setConfig('journey.pace', { 'worlds.journey.departMode': nextVal })
+                .then(() => (typeof ctx.invoke === 'function' ? ctx.invoke('snapshot') : null))
+                .then(render)
+                .catch(() => { modeSel.disabled = false; });
             }, { signal: ctx.signal });
-            homeBox.append(toggleRow);
+            modeRow.append(modeSel);
+            homeBox.append(modeRow);
+            homeBox.append(el('p', 'jr-hint', modeHint));
 
-            // 开关关着的时候按钮不出现 —— 她自己会走，按了也没有意义。
-            if (pending) {
+            const modeHelp = el('details', 'jr-help');
+            modeHelp.append(el('summary', null, T.departModeHelpMark));
+            modeHelp.append(el('p', 'jr-help-which', T.departModeHelpTitle));
+            const helpList = el('ul');
+            for (const opt of modeOptions) {
+              const helpBody = opt.value === 'pet_decide'
+                ? T.departModeHelpPet
+                : opt.value === 'ask_user'
+                  ? T.departModeHelpAsk
+                  : opt.value === 'auto'
+                    ? T.departModeHelpAuto
+                    : '';
+              if (!helpBody) continue;
+              const li = el('li');
+              li.append(el('b', null, String(opt.label)), document.createTextNode('　' + helpBody));
+              helpList.append(li);
+            }
+            if (helpList.children.length) modeHelp.append(helpList);
+            homeBox.append(modeHelp);
+
+            // 「出发前先问我」给手动发车按钮；另两档由鱼自己决定/按天自动。
+            if (currentMode === 'ask_user') {
               const go = el('button', 'jr-btn jr-btn-primary', T.departBtn);
               go.type = 'button';
               go.disabled = !s.canDepart;

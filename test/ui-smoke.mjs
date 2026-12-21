@@ -277,13 +277,20 @@ const homeSnap = {
   sunrise: null,
   timeline: [{ at: '08:00', what: '早饭', kind: 'breakfast', past: false }],
   askBeforeDepart: true,
+  departMode: 'ask_user',
+  departModeLabel: '出发前先问我',
+  departModeOptions: [
+    { value: 'pet_decide', label: '由鱼自主决定' },
+    { value: 'ask_user', label: '出发前先问我' },
+    { value: 'auto', label: '按天自动发车（旧模式）' },
+  ],
   canDepart: true,
   restUntil: null,
   homeChanged: false,
   tripHome: '兰州',
 };
 
-test('前端产物：她在家且「等点头」开着，会出现开关和出发按钮', async () => {
+test('前端产物：她在家且发车模式为「出发前先问我」，会出现中文三档选择器和出发按钮', async () => {
   const restore = installDom();
   try {
     const bundle = (await import('../dist/webui.js')).default;
@@ -291,10 +298,12 @@ test('前端产物：她在家且「等点头」开着，会出现开关和出�
     const ctx = makeCtx(root, async () => homeSnap);
     await bundle.panels.now.mount(ctx);
 
-    const toggle = root.find((n) => String(n.className).includes('jr-toggle'));
-    assert.ok(toggle, '没有开关');
-    const checkbox = toggle.find((n) => n.tagName === 'INPUT');
-    assert.equal(checkbox.checked, true, '开关状态没跟随配置');
+    const sel = root.find((n) => n.tagName === 'SELECT');
+    assert.ok(sel, '没有发车模式选择器');
+    const opts = sel.all((n) => n.tagName === 'OPTION');
+    assert.deepEqual(opts.map((o) => o.textContent), ['由鱼自主决定', '出发前先问我', '按天自动发车（旧模式）']);
+    assert.equal(opts.find((o) => o.value === 'ask_user')?.selected, true, '选择器未跟随配置');
+    assert.ok(root.find((n) => n.tagName === 'SUMMARY' && n.textContent === '?'), '缺「?」说明');
 
     const go = root.find((n) => n.tagName === 'BUTTON' && n.textContent.includes('让她出发'));
     assert.ok(go, '没有出发按钮');
@@ -302,17 +311,22 @@ test('前端产物：她在家且「等点头」开着，会出现开关和出�
   } finally { restore(); }
 });
 
-test('前端产物：开关关着时不放出发按钮（她自己会走）', async () => {
+test('前端产物：发车模式为「由鱼自主决定」时不放出发按钮（她自己定）', async () => {
   const restore = installDom();
   try {
     const bundle = (await import('../dist/webui.js')).default;
     const root = new FakeNode('div');
-    const ctx = makeCtx(root, async () => ({ ...homeSnap, askBeforeDepart: false }));
+    const ctx = makeCtx(root, async () => ({
+      ...homeSnap,
+      askBeforeDepart: false,
+      departMode: 'pet_decide',
+      departModeLabel: '由鱼自主决定',
+    }));
     await bundle.panels.now.mount(ctx);
-    assert.ok(root.find((n) => String(n.className).includes('jr-toggle')), '开关应该在（用来打开）');
+    assert.ok(root.find((n) => n.tagName === 'SELECT'), '发车模式选择器应该在');
     const go = root.find((n) => n.tagName === 'BUTTON' && n.textContent.includes('让她出发'));
-    assert.equal(go, null, '开关关着还给了出发按钮');
-    assert.match(root.text, /她自己定/, '没说清现在是自动模式');
+    assert.equal(go, null, '由鱼自主决定时还给了出发按钮');
+    assert.match(root.text, /她自己定/, '没说清现在由她自己决定');
   } finally { restore(); }
 });
 

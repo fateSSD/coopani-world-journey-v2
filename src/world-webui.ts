@@ -1693,7 +1693,9 @@ export const webUiMethods: Record<string, any> = {
       ask: (() => {
         const a = this.st.ask;
         if (!a) return null;
-        const city = this.cityName(a.cityId);
+        const away = a.kind === 'away_depart';
+        const awayReturn = away && !a.cityId;
+        const city = awayReturn ? this.activeReturnHome().name : this.cityName(a.cityId);
         /*
          * 赴约和「想出门」不是一件事，面板上也得分开说（2026-11-12）。
          *
@@ -1706,9 +1708,13 @@ export const webUiMethods: Record<string, any> = {
         const line = a.kind === 'accept'
           ? `${a.withPet ?? '有人'}想一起去${city}，待 ${a.days ?? 2} 天`
             + `${a.note ? `——「${a.note}」` : ''}。去不去？`
-          : pledged && a.cityId === this.pledgeStop(pledged)
-            ? `跟${this.whoOfPledge(pledged)}约好了去${city}。动身？`
-            : `想出门了，去${city}。让我走吗？`;
+          : awayReturn
+            ? `按昨天说好的，今天该回家了 —— 回${city}。让我走吗？`
+            : away
+              ? `按昨天说好的，今天要动身去${city}。让我走吗？`
+              : pledged && a.cityId === this.pledgeStop(pledged)
+                ? `跟${this.whoOfPledge(pledged)}约好了去${city}。动身？`
+                : `想出门了，去${city}。让我走吗？`;
         return {
           kind: a.kind,
           city,

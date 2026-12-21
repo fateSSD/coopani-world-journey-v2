@@ -1562,6 +1562,8 @@ export class JourneyWorld implements World {
       try {
         // 单 41 返修：每轮巡检先补投「save 成功、写票前崩溃」遗漏的稳定票。
         this.ensureTransportTickets();
+        // 单 41 审计：正常巡检收口在途原票/租车票终态回执，并清掉无主历史回执。
+        this.reconcileTransportOrigReceipts();
         // 单 41 退修：撤改后还没执行完的改道意图，重启/下轮巡检继续执行到完成。
         if (this.st.pendingLegRedirect) {
           if (this.st.leg || this.st.phase !== 'staying') {
@@ -5474,6 +5476,25 @@ export class JourneyWorld implements World {
     for (const { loc } of matched) archiveConsumedReceipt(this.opts.dataDir, loc.filePath, loc.source);
   }
 
+  /**
+   * 单 41 审计：正常巡检也要收口在途原票/租车票终态回执（原先只在撤改路径收），
+   * 并归档无主的历史 lp-tr-buy 与 lp-tr-car 终态回执（到站后腿已清）；未知状态不碰。
+   */
+  private reconcileTransportOrigReceipts(): void {
+    const leg = this.st.leg;
+    if (leg?.paidVia === 'life') this.captureTransportOrigReceipt(leg);
+    const live = new Set<string>();
+    if (leg?.spendPendingId) live.add(leg.spendPendingId);
+    if (leg?.carSpendPendingId) live.add(leg.carSpendPendingId);
+    for (const loc of readTerminalReceipts(this.opts.dataDir)) {
+      if (loc.source !== 'receipts') continue;
+      const pid = loc.receipt.pendingId;
+      const isOrigCar = pid.startsWith('lp-tr-car-') && !pid.startsWith('lp-tr-car-refund-');
+      if ((!pid.startsWith('lp-tr-buy-') && !isOrigCar) || live.has(pid)) continue;
+      archiveConsumedReceipt(this.opts.dataDir, loc.filePath, loc.source);
+    }
+  }
+
   /** 用持久化的稳定 ID 发票；已到终态就不发；崩溃后重入见文件已在不重发，绝不换新号。 */
   private writeTransportRefundTicket(leg: Journey, id: string, refundKey: string, refPendingId: string, amount: number): void {
     if (existsSync(pendingTicketPath(this.opts.dataDir, id))) return;
@@ -5510,7 +5531,7 @@ export class JourneyWorld implements World {
       : 0;
     const snapshot = this.st;
     const home = this.activeReturnHome();
-    const isHome = !dest || dest.id === home.city?.id;
+    const isHome = !dest || dest.id === home.id;
     this.st = {
       ...this.st,
       phase: 'staying',
@@ -5555,7 +5576,7 @@ export class JourneyWorld implements World {
     if (isHome) {
       return {
         text: moved
-          ? `已经把这一趟撤了，从${from.name}立刻回${home.city?.name ?? home.id}。${refundNote}`
+          ? `已经把这一趟撤了，从${from.name}立刻回${home.name}。${refundNote}`
           : `这一趟撤了，但回程还没走成，先留在${from.name}（意图已记下，下一轮继续）。${refundNote}`,
       };
     }
@@ -5574,7 +5595,7 @@ export class JourneyWorld implements World {
     const home = this.activeReturnHome();
     const dest = pr.destId ? this.cityOrNull(pr.destId) : null;
     const from = this.cityOrNull(this.st.hereId) ?? this.resolveHome().city;
-    if (!dest || dest.id === (home.city?.id ?? '')) {
+    if (!dest || dest.id === home.id) {
       await this.goHome(now, from, 'called', { travelMode: 'instant' });
       const okHome = this.st.phase === 'home' || this.st.phase === 'staying';
       if (okHome) {
@@ -5655,7 +5676,7 @@ export class JourneyWorld implements World {
       ? (existing.destId === null ? null : (cityById(existing.destId) ?? dest))
       : dest;
     let resolvedMode: TravelMode | null | undefined = mode ?? (effectiveWord ? undefined : null);
-    const homeCityNow = this.activeReturnHome().city ?? this.resolveHome().city;
+    const homeCityNow = this.activeReturnHome();
     if (effectiveDest && effectiveDest.id !== homeCityNow.id) {
       if (!resolvedMode && existing?.modeId) resolvedMode = modeById(existing.modeId as ModeId) ?? null;
       if (resolvedMode === undefined && effectiveWord) {
@@ -5850,9 +5871,14 @@ export class JourneyWorld implements World {
         const storedDest = lock.destId === null ? null : (lock.destId ? cityById(lock.destId) ?? null : dest);
         return await this.cancelLegAndRedirect(now, storedDest, lock.modeWord ?? modeWord);
       }
-      const homeCity = this.activeReturnHome().city ?? this.resolveHome().city;
+      const homeCity = this.activeReturnHome();
       const inWindow = isWithinCancelWindow(this.realNow().getTime(), this.st.leg.departedRealMs);
       if (dest.id === homeCity.id || inWindow) {
+        // 单 41 审计：非回家改道先过自有资金门槛，拒绝时保留原在途腿/票，不撤不改道。
+        if (dest.id !== homeCity.id) {
+          const gate = this.lifeTravelGateCheck('go_to');
+          if (!gate.ok) return { text: gate.reason, isError: true };
+        }
         // 单 41 退修：改道前先解析并校验指定交通方式，非法/走不通/禁飞/没钱直接拒绝。
         let resolved: TravelMode | undefined;
         if (dest.id !== homeCity.id && modeWord.trim()) {
