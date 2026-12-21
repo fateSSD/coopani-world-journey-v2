@@ -451,3 +451,100 @@ test('⑥-7 Hub party-status serverNow（契约：客户端能解码 ISO，旧�
   // 旧服没有 serverNow 时解析得到 NaN，调用方回退 realNow()
   assert.equal(Number.isFinite(Date.parse(undefined)), false);
 });
+
+/* ==================== 返修：先落盘再写票 / 先落盘再归档 ==================== */
+
+function withLifeLedger(dir) {
+  writeFileSync(join(dir, 'life-state.json'), JSON.stringify({ updatedAt: NOW.toISOString() }));
+}
+
+test('返修① 购票 persist 失败：零票文件、零状态变更（含 spent）', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'jr-buyfail-'));
+  try {
+    withLifeLedger(dir);
+    seed(dir, { phase: 'staying', hereId: 'chengdu', homeId: 'lanzhou', spent: 500 });
+    const w = await boot(dir, { moneyEnabled: true, payFromLife: true });
+    const before = w.st;
+    w.persist = () => false;
+    const leg = w.buyTicket(makeLeg({ paidVia: 'life', spendPendingId: transportBuyId(legIdOf(dir)) }));
+    w.st = { ...w.st, phase: 'traveling', leg, spent: before.spent + Math.round(leg.ticketFare ?? 0) };
+    assert.equal(w.persistPurchase(before), false);
+    assert.equal(w.st.leg, before.leg, '存盘失败要回滚 leg');
+    assert.equal(w.st.spent, before.spent, '存盘失败要回滚 spent');
+    const spendDir = join(dir, 'life-spend');
+    assert.equal(existsSync(spendDir) ? readdirSync(spendDir).filter((f) => f.startsWith('lp-tr-')).length : 0, 0);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+function legIdOf(_dir) { return 'leg-persist-1'; }
+
+test('返修② persist 成功但票文件未写：重启按同一稳定 ID 补投一次，不重复扣', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'jr-redeliver-'));
+  try {
+    withLifeLedger(dir);
+    const id = transportBuyId('leg-redeliver');
+    const leg = makeLeg({
+      id: 'leg-redeliver', paidVia: 'life', spendPendingId: id,
+      origTicketStatus: 'pending', ticketFare: 300, departedRealMs: NOW.getTime(),
+    });
+    seed(dir, { phase: 'traveling', hereId: 'chengdu', homeId: 'lanzhou', spent: 500, leg });
+    const w = await boot(dir, { moneyEnabled: true, payFromLife: true });
+    const spendDir = join(dir, 'life-spend');
+    const file = join(spendDir, `${id}.json`);
+    // 模拟「状态已 save、票文件写入前崩溃」：先把票写出来再删掉，spent 保持已扣。
+    w.persist();
+    assert.equal(existsSync(file), false, '前提：缺票文件');
+    const beforeSpent = w.st.spent;
+    w.ensureTransportTickets();
+    assert.equal(existsSync(file), true, '应按原稳定 ID 补投');
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).id, id, '不能换号');
+    assert.equal(w.st.spent, beforeSpent, '补投不得重复扣钱');
+    w.ensureTransportTickets();
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).amount, 300, '重入不重复写票');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('返修③ 原票终态 persist 失败：回执不归档、状态不脏', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'jr-receiptfail-'));
+  try {
+    const id = transportBuyId('leg-receiptfail');
+    const leg = makeLeg({ id: 'leg-receiptfail', paidVia: 'life', spendPendingId: id, origTicketStatus: 'pending' });
+    seed(dir, { phase: 'traveling', hereId: 'chengdu', homeId: 'lanzhou', leg });
+    const receiptsDir = join(dir, 'life-pending', 'receipts');
+    const { mkdirSync } = await import('node:fs');
+    mkdirSync(receiptsDir, { recursive: true });
+    const receiptFile = join(receiptsDir, `${id}.json`);
+    writeFileSync(receiptFile, JSON.stringify({ pendingId: id, status: 'applied', kind: 'travel_basic', ownPaid: 200, allowancePaid: 100 }));
+    const w = await boot(dir, {});
+    w.persist = () => false;
+    const liveLeg = w.st.leg;
+    w.captureTransportOrigReceipt(liveLeg);
+    assert.equal(existsSync(receiptFile), true, '存盘失败不能归档回执');
+    assert.equal(liveLeg.origTicketStatus, 'pending', '存盘失败要回滚内存状态');
+    assert.equal(liveLeg.ownPaid, undefined, '存盘失败不能留下半截份额');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('返修④ persist 成功但归档前崩溃：重启只归档一次，金额/份额不丢', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'jr-archiveonce-'));
+  try {
+    const id = transportBuyId('leg-archive');
+    const leg = makeLeg({ id: 'leg-archive', paidVia: 'life', spendPendingId: id, origTicketStatus: 'pending' });
+    seed(dir, { phase: 'traveling', hereId: 'chengdu', homeId: 'lanzhou', leg });
+    const receiptsDir = join(dir, 'life-pending', 'receipts');
+    const { mkdirSync } = await import('node:fs');
+    mkdirSync(receiptsDir, { recursive: true });
+    const receiptFile = join(receiptsDir, `${id}.json`);
+    writeFileSync(receiptFile, JSON.stringify({ pendingId: id, status: 'applied', kind: 'travel_basic', ownPaid: 200, allowancePaid: 100 }));
+    const w = await boot(dir, {});
+    w.captureTransportOrigReceipt(w.st.leg);
+    assert.equal(existsSync(receiptFile), false, '成功后回执应归档');
+    assert.equal(existsSync(join(receiptsDir, 'done', `${id}.json`)), true);
+    assert.equal(w.st.leg.origTicketStatus, 'applied');
+    assert.equal(w.st.leg.ownPaid, 200);
+    assert.equal(w.st.leg.allowancePaid, 100);
+    const doneBefore = readdirSync(join(receiptsDir, 'done')).length;
+    w.captureTransportOrigReceipt(w.st.leg);
+    assert.equal(readdirSync(join(receiptsDir, 'done')).length, doneBefore, '重启重入不得重复归档');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

@@ -83,6 +83,10 @@ export interface Journey {
   readonly allowancePaid?: number;
   /** 内置租车退款时原票回执带回的份额（与 ownPaid/allowancePaid 分开记）。 */
   readonly carOwnPaid?: number;
+  readonly carAllowancePaid?: number;
+  /** 原票/租车票的拒因（先持久化再归档回执）。 */
+  readonly ticketReason?: string;
+  readonly carReason?: string;
 }
 
 /** 目的地的距离档。比例是「多数时候不会走得太疯」。 */

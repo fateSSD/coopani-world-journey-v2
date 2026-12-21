@@ -166,7 +166,7 @@ export interface JourneyWorldOptions {
 import { socialMethods } from './world-social.ts';
 import { photoMethods } from './world-photo.ts';
 import { planMethods, queueLifeEffectOnce, isBreakfastConfirmed, confirmBreakfastSent } from './world-plan.ts';
-import { purseMethods } from './world-purse.ts';
+import { purseMethods, writeLifeSpendTicketFile } from './world-purse.ts';
 import { duoBridgeMethods } from './duo-trip-bridge.ts';
 import { webUiMethods } from './world-webui.ts';
 import { dlc2Methods } from './world-dlc2.ts';
@@ -206,6 +206,11 @@ export class JourneyWorld implements World {
 
   /** 单 41：本轮投递失败、还没确认成功的早餐成功键（只在内存，跨拍重算）。 */
   private breakfastAttemptPendingKey: string | null = null;
+
+  /** 单 41 返修：已扣内存 spent、但必须等状态 persist 成功后才落票文件的交通票。 */
+  private deferredTransportTickets: { id: string; amount: number; note: string }[] = [];
+  /** 购票窗口内的中间 persist（如离店结算）不得提前把票写出去。 */
+  private suppressDeferredFlush = false;
 
   private readonly weather: AmapWeather;
 
@@ -1443,7 +1448,13 @@ export class JourneyWorld implements World {
      * 之后中途切 payFromLife / moneyEnabled 都不改变本腿退款路径。
      */
     const buyId = transportBuyId(leg.id);
-    const ticketRef = fare > 0 ? this.addSpent(fare, '路费', { pendingId: buyId }) : null;
+    // 购票窗口开始，中间任何 persist 都不许提前投递票文件。
+    this.suppressDeferredFlush = true;
+    // 先只记内存 spent 并锁定稳定 ID；票文件等调用方 persist 状态成功后才写。
+    const ticketRef = fare > 0
+      ? this.addSpent(fare, '路费', { pendingId: buyId, deferTicket: true })
+      : null;
+    if (ticketRef) this.deferredTransportTickets.push({ id: buyId, amount: fare, note: '路费' });
     const paidVia: NonNullable<Journey['paidVia']> = !this.cfg.moneyEnabled
       ? 'untracked'
       : this.cfg.payFromLife === false
@@ -1545,9 +1556,11 @@ export class JourneyWorld implements World {
      * 2026-10-31 的三十天压缩模拟第一次抓到它（3 条重复），生产环境里表现是
      * 「她偶尔把同一件事说两遍」，而且日志上完全看不出问题。
      */
-    if (this.ticking) return;
-    this.ticking = true;
-    try {
+      if (this.ticking) return;
+      this.ticking = true;
+      try {
+        // 单 41 返修：每轮巡检先补投「save 成功、写票前崩溃」遗漏的稳定票。
+        this.ensureTransportTickets();
       // 若设置页热写了新密钥进 cfg，先及时搬进 .env 并更新内存/客户端。
       if ((this.cfg.amapKey ?? '').trim() || (this.cfg.imageKey ?? '').trim()) {
         this.adoptKeys();
@@ -2233,7 +2246,8 @@ export class JourneyWorld implements World {
           if (!fromHome && this.cfg.moneyEnabled) {
             // 单 41：内置租车与车票同绑本腿，退款时按同一稳定 ID 精准退回。
             const carId = transportCarId(leg.id);
-            const carRef = this.addSpent(600, '租车', { pendingId: carId });
+            const carRef = this.addSpent(600, '租车', { pendingId: carId, deferTicket: true });
+            if (carRef) this.deferredTransportTickets.push({ id: carId, amount: 600, note: '租车' });
             Object.assign(leg, {
               ...(carRef ? { carSpendPendingId: carId, origCarStatus: 'pending' } : {}),
               carFare: 600,
@@ -2257,6 +2271,7 @@ export class JourneyWorld implements World {
       ? this.st.tripVisited
       : [...this.st.tripVisited, to.id];
 
+    const purchaseState = this.st;
     this.st = {
       ...this.st,
       phase: 'traveling',
@@ -2287,7 +2302,7 @@ export class JourneyWorld implements World {
     this.pendingBackfillPhoto = null;
     this.st = { ...this.st, eveningStayCheckedKey: null };
     this.plan = null;
-    this.persist();
+    if (!this.persistPurchase(purchaseState)) return;
     void this.syncHubJourneyProfile(true);
 
     const via = leg.viaIds.map((id) => this.cityName(id));
@@ -4737,7 +4752,8 @@ export class JourneyWorld implements World {
         } else {
           if (this.cfg.moneyEnabled) {
             const carId = transportCarId(leg.id);
-            const carRef = this.addSpent(600, '租车', { pendingId: carId });
+            const carRef = this.addSpent(600, '租车', { pendingId: carId, deferTicket: true });
+            if (carRef) this.deferredTransportTickets.push({ id: carId, amount: 600, note: '租车' });
             Object.assign(leg, {
               ...(carRef ? { carSpendPendingId: carId, origCarStatus: 'pending' } : {}),
               carFare: 600,
@@ -4756,6 +4772,7 @@ export class JourneyWorld implements World {
     }
 
     if (this.st.phase === 'staying') (this as any).finalizeLodgingOnLeave?.(now, from);
+    const purchaseState = this.st;
     this.st = {
       ...this.st,
       phase: 'traveling',
@@ -4783,7 +4800,7 @@ export class JourneyWorld implements World {
     this.pendingReviewDateKey = null;
     this.pendingBackfillPhoto = null;
     this.plan = null;
-    this.persist();
+    if (!this.persistPurchase(purchaseState)) return;
     void this.syncHubJourneyProfile(true);
 
     await this.push(
@@ -4910,6 +4927,16 @@ export class JourneyWorld implements World {
   }
 
 
+  /** 单 41 返修：购票/租车落盘失败时回滚内存，保证「零票零脏状态」。 */
+  private persistPurchase(oldState: TripState): boolean {
+    // 到位了：这次 persist 才允许把稳定票文件真正写出来。
+    this.suppressDeferredFlush = false;
+    if (this.persist()) return true;
+    this.st = oldState;
+    this.log?.warn('购票状态没能落盘，已回滚内存，没有写出任何交通票。');
+    return false;
+  }
+
   private persist(): boolean {
     if ((this as any)._suppressPersist) return true;
     const err = this.store.save(this.st);
@@ -4919,6 +4946,8 @@ export class JourneyWorld implements World {
        * 调用方负责恢复内存对象（这一步没法替它决定）。
        */
       this.log?.warn(err);
+      // 单 41 返修：状态没落盘就绝不写交通票，丢弃本轮待投递队列（调用方负责回滚内存）。
+      this.deferredTransportTickets = [];
       return false;
     }
     /*
@@ -4939,6 +4968,15 @@ export class JourneyWorld implements World {
     if (bad) this.log?.warn(bad);
     // 公开快照跟着一起写。三个写点同一个出口，才不会出现「快照落后于状态」的窗口。
     this.writePublic();
+    /*
+     * 单 41 返修：状态（含 leg / paidVia / spent / 稳定 ID）落盘成功后才写交通票文件。
+     * 崩溃在「save 之后、写票之前」时，重启巡检按同一稳定 ID 幂等补投（见 ensureTransportTickets）。
+     */
+    if (!this.suppressDeferredFlush) {
+      const pending = this.deferredTransportTickets;
+      this.deferredTransportTickets = [];
+      for (const t of pending) writeLifeSpendTicketFile(this.opts.dataDir, t.id, t.amount, t.note);
+    }
     return true;
   }
 
@@ -5200,11 +5238,36 @@ export class JourneyWorld implements World {
   /* ---------------- 单 41：在途 15 分钟安全撤改 ---------------- */
 
   /**
+   * 单 41 返修：崩溃在「状态 save 成功、票文件写入前」时，巡检按同一稳定 ID 补投一次。
+   * 已有票文件、已有终态回执、或支付渠道不是 life（off/local）时一律不重发、不重复扣。
+   */
+  private ensureTransportTickets(): void {
+    const leg = this.st.leg;
+    if (!leg || leg.paidVia !== 'life') return;
+    if (typeof this.hasLifeSpendChannel === 'function' && !this.hasLifeSpendChannel()) return;
+    const receipts = readTerminalReceipts(this.opts.dataDir);
+    const hasReceipt = (id: string): boolean => receipts.some((l) => l.receipt.pendingId === id);
+    const ensure = (id: string | undefined, amount: number | undefined, note: string): void => {
+      if (!id || !Number.isFinite(amount)) return;
+      if (existsSync(join(this.opts.dataDir, 'life-spend', `${id}.json`))) return;
+      if (hasReceipt(id)) return;
+      writeLifeSpendTicketFile(this.opts.dataDir, id, amount ?? 0, note);
+    };
+    if (leg.spendPendingId && leg.origTicketStatus === 'pending') {
+      ensure(leg.spendPendingId, leg.ticketFare ?? leg.fare, '路费');
+    }
+    if (leg.carSpendPendingId && leg.origCarStatus === 'pending') {
+      ensure(leg.carSpendPendingId, leg.carFare, '租车');
+    }
+  }
+
+  /**
    * 原票/租车票终态先持久化到 leg（含实付份额），再归档回执文件。
    * 住宿对账器已经跳过 lp-tr-*，所以只有这里消费交通回执。
    */
   private captureTransportOrigReceipt(leg: Journey): void {
-    let changed = false;
+    const matched: { loc: (ReturnType<typeof readTerminalReceipts>[number]) }[] = [];
+    const snapshot = { ...leg };
     for (const loc of readTerminalReceipts(this.opts.dataDir)) {
       const rc = loc.receipt;
       const isBuy = rc.pendingId === leg.spendPendingId;
@@ -5215,15 +5278,29 @@ export class JourneyWorld implements World {
             origTicketStatus: rc.status,
             ...(Number.isFinite(rc.ownPaid) ? { ownPaid: rc.ownPaid } : {}),
             ...(Number.isFinite(rc.allowancePaid) ? { allowancePaid: rc.allowancePaid } : {}),
+            ...(typeof rc.reason === 'string' && rc.reason ? { ticketReason: rc.reason } : {}),
           }
         : {
             origCarStatus: rc.status,
             ...(Number.isFinite(rc.ownBack) ? { carOwnPaid: rc.ownBack } : {}),
+            ...(Number.isFinite(rc.allowBack) ? { carAllowancePaid: rc.allowBack } : {}),
+            ...(typeof rc.reason === 'string' && rc.reason ? { carReason: rc.reason } : {}),
           });
-      archiveConsumedReceipt(this.opts.dataDir, loc.filePath, loc.source);
-      changed = true;
+      matched.push({ loc });
     }
-    if (changed) this.persist();
+    if (!matched.length) return;
+    /*
+     * 单 41 返修：先把状态与份额/拒因落盘，只有 persist 成功才归档回执。
+     * persist 失败则回滚内存、保留回执文件，下一轮巡检重试，绝不丢凭据。
+     */
+    if (!this.persist()) {
+      for (const k of Object.keys(leg) as (keyof Journey)[]) {
+        if (!(k in snapshot)) delete (leg as Record<string, unknown>)[k as string];
+      }
+      Object.assign(leg, snapshot);
+      return;
+    }
+    for (const { loc } of matched) archiveConsumedReceipt(this.opts.dataDir, loc.filePath, loc.source);
   }
 
   /** 用持久化的稳定 ID 发票；崩溃后重入见文件已在不重发，绝不换新号。 */
@@ -5252,6 +5329,7 @@ export class JourneyWorld implements World {
     dest: City | null,
     modeWord: string,
     how: 'none' | 'local' | 'life',
+    archiveAfter?: ReturnType<typeof readTerminalReceipts>,
   ): Promise<{ text: string; isError?: boolean }> {
     const back = how === 'local'
       ? Math.max(0, Math.round((leg.ticketFare ?? leg.fare ?? 0) + (leg.carFare ?? 0)))
@@ -5276,6 +5354,8 @@ export class JourneyWorld implements World {
       announceReturn: false,
     };
     if (!this.persist()) return { text: '撤改状态没能落盘，先原地停住，不会重复扣退。', isError: true };
+    // 单 41 返修：解锁/份额落盘成功后才归档退款回执；失败则回执留着下轮重试。
+    for (const loc of archiveAfter ?? []) archiveConsumedReceipt(this.opts.dataDir, loc.filePath, loc.source);
     void this.syncHubJourneyProfile?.(true);
     const home = this.activeReturnHome();
     const refundNote = how === 'local'
@@ -5374,9 +5454,8 @@ export class JourneyWorld implements World {
       this.persist();
       return { text: '退票单已经递出，等回执到账后自动完成改道；这段期间不会重复扣退。' };
     }
-    // 全部结清：份额先跟着腿落盘，再归档回执，最后解锁完成。
-    for (const loc of locs) archiveConsumedReceipt(this.opts.dataDir, loc.filePath, loc.source);
-    return await this.finishLegCancel(now, leg, from, dest, modeWord, 'life');
+    // 全部结清：份额与解锁先落盘，成功后才归档退款回执（避免归档了却没解锁）。
+    return await this.finishLegCancel(now, leg, from, dest, modeWord, 'life', locs);
   }
 
   private async goTo(cityName: string, modeWord: string, when?: string): Promise<{ text: string; isError?: boolean }> {
@@ -6069,8 +6148,11 @@ export class JourneyWorld implements World {
     const fresh = this.buyTicket(buildJourney({
       from, to: dest, mode, km: leg.km, at: now, speed: this.speedNow(), grade,
     }));
+    const purchaseState = this.st;
     this.st = { ...this.st, leg: fresh };
-    this.persist();
+    if (!this.persistPurchase(purchaseState)) {
+      return { text: '改签状态没能落盘，这一趟原样保留，没有写新票。', isError: true };
+    }
 
     const left = humanHours(fresh.durationWorldHours);
     await this.push(

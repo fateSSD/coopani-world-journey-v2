@@ -155,6 +155,53 @@ export function readLifeScheduleFromDir(dataDir: string, nowMs: number): LifeSch
   }
 }
 
+/**
+ * 单 41：按稳定 ID 写 life-spend 票文件。文件已存在就跳过（崩溃重启幂等补投不换号）。
+ * 独立自由函数，不依赖 `this` 上还有哪些方法；没装 Life / 没账本时一律不写。
+ */
+export function writeLifeSpendTicketFile(
+  dataDir: string,
+  id: string,
+  amount: number,
+  note: string,
+  opts?: {
+    kind?: 'spend' | 'refund';
+    effect?: {
+      act?: 'nap' | 'wash';
+      vitalsDelta?: Partial<Record<'food' | 'energy' | 'clean' | 'fun' | 'social', number>>;
+      fitnessDelta?: number;
+      moodlet?: { text: string; kind: 'good' | 'bad'; hours: number };
+    };
+    meta?: { dateKey?: string; ref?: string };
+  },
+  realNow: () => Date = () => new Date(),
+): boolean {
+  // 没装 Life 就不能建目录/递条子：这条红线由这里统一守住。
+  if (!existsSync(join(dataDir, 'life-state.json'))) return false;
+  const dir = join(dataDir, 'life-spend');
+  const file = join(dir, `${id}.json`);
+  // 文件已存在就是崩溃后重入：绝不换号、不重复写、不重复扣。
+  if (existsSync(file)) return false;
+  try {
+    mkdirSync(dir, { recursive: true });
+    const { effect, kind, meta } = opts ?? {};
+    writeFileSync(file, JSON.stringify({
+      id,
+      at: realNow().toISOString(),
+      ...(kind === 'refund' ? { kind: 'refund' } : {}),
+      ...(meta?.dateKey ? { dateKey: String(meta.dateKey).slice(0, 16) } : {}),
+      ...(meta?.ref ? { ref: String(meta.ref).slice(0, 64) } : {}),
+      amount,
+      note: String(note || '').slice(0, 60),
+      ...(effect?.act ? { act: effect.act } : {}),
+      ...(effect?.vitalsDelta ? { vitalsDelta: effect.vitalsDelta } : {}),
+      ...(effect?.fitnessDelta ? { fitnessDelta: effect.fitnessDelta } : {}),
+      ...(effect?.moodlet ? { moodlet: effect.moodlet } : {}),
+    }, null, 2), 'utf8');
+    return true;
+  } catch { return false; }
+}
+
 export const purseMethods: Record<string, any> = {
   /**
    * 记一笔。
@@ -237,7 +284,7 @@ export const purseMethods: Record<string, any> = {
    * 迟早写坏一次，而那次一定是她的账 —— 所以这里只递条子（`life-spend/<id>.json`），
    * 由 life 下次 tick 消费、去重、落盘。见 `references/20-跨扩展联动.md`。
    */
-  addSpent(n: number, note = '', meta?: { dateKey?: string; ref?: string; pendingId?: string }): string | null {
+  addSpent(n: number, note = '', meta?: { dateKey?: string; ref?: string; pendingId?: string; deferTicket?: boolean }): string | null {
     if (!(n > 0)) return null;
     const amount = Math.round(n);
     if (this.cfg.moneyEnabled) this.st = { ...this.st, spent: this.st.spent + amount };
@@ -265,43 +312,46 @@ export const purseMethods: Record<string, any> = {
       moodlet?: { text: string; kind: 'good' | 'bad'; hours: number };
     },
     kind: 'spend' | 'refund' = 'spend',
-    meta?: { dateKey?: string; ref?: string; pendingId?: string },
+    meta?: { dateKey?: string; ref?: string; pendingId?: string; deferTicket?: boolean },
   ): string | null {
     if (amount > 0 && (!this.cfg.moneyEnabled || this.cfg.payFromLife === false)) return null;
     try {
       if (!existsSync(join(this.opts.dataDir, 'life-state.json'))) return null;
-      /*
-       * 递条子之前顺手清一次旧的 —— **不另起一个轮询**。
-       * 她那边处理完会把 id 写进 `life-spend-settled.json`；这份回执是我们读的、
-       * 条子是我们自己的文件，所以也由我们删（谁的文件谁删）。
-       */
-      this.cleanupSpendTickets();
-      const dir = join(this.opts.dataDir, 'life-spend');
       const stamp = this.realNow().getTime().toString(36);
       // 单 41：在途交通票由调用方给定稳定 ID（lp-tr-*），崩溃重启按同号幂等补投。
       const id = meta?.pendingId || `sp-${stamp}-${Math.random().toString(36).slice(2, 6)}`;
-      mkdirSync(dir, { recursive: true });
-      writeFileSync(
-        join(dir, `${id}.json`),
-        JSON.stringify({
-          id,
-          at: this.realNow().toISOString(),
-          ...(kind === 'refund' ? { kind: 'refund' } : {}),
-          ...(meta?.dateKey ? { dateKey: String(meta.dateKey).slice(0, 16) } : {}),
-          ...(meta?.ref ? { ref: String(meta.ref).slice(0, 64) } : {}),
-          amount,
-          note: String(note || '').slice(0, 60),
-          ...(effect?.act ? { act: effect.act } : {}),
-          ...(effect?.vitalsDelta ? { vitalsDelta: effect.vitalsDelta } : {}),
-          ...(effect?.fitnessDelta ? { fitnessDelta: effect.fitnessDelta } : {}),
-          ...(effect?.moodlet ? { moodlet: effect.moodlet } : {}),
-        }, null, 2),
-      );
-      return id;
+      /*
+       * 单 41 返修：deferTicket 时只分配稳定 ID、不写票文件。
+       * 调用方先 persist 状态（leg/paidVia/spent），成功后才用 writeLifeSpendTicket 落票。
+       */
+      if (meta?.deferTicket) return id;
+      this.cleanupSpendTickets();
+      return writeLifeSpendTicketFile(this.opts.dataDir, id, amount, note, { kind, effect, meta }, () => this.realNow()) ? id : null;
     } catch (e) {
       this.log?.warn(`这一笔没能递给她那边：${(e as Error)?.message ?? e}`);
       return null;
     }
+  },
+
+  /**
+   * 单 41：按稳定 ID 写 life-spend 票文件（走独立自由函数，兼容只拷了部分方法的轻桩）。
+   */
+  writeLifeSpendTicket(
+    id: string,
+    amount: number,
+    note: string,
+    opts?: {
+      kind?: 'spend' | 'refund';
+      effect?: {
+        act?: 'nap' | 'wash';
+        vitalsDelta?: Partial<Record<'food' | 'energy' | 'clean' | 'fun' | 'social', number>>;
+        fitnessDelta?: number;
+        moodlet?: { text: string; kind: 'good' | 'bad'; hours: number };
+      };
+      meta?: { dateKey?: string; ref?: string };
+    },
+  ): boolean {
+    return writeLifeSpendTicketFile(this.opts.dataDir, id, amount, note, opts, () => this.realNow());
   },
 
   /** 纯状态反哺给 life（不扣钱，请客模式下同样生效）。 */
