@@ -50,6 +50,16 @@ function writeGate(dir, { ownCash = 1500, allowanceCash = 5000, minOwnCash = 200
   }), 'utf8');
 }
 
+function writeRawLife(dir, { ownCash = 1500, minOwnCash = 2000, updatedAtMs = T, updatedAt = null } = {}) {
+  const iso = updatedAt ?? (updatedAtMs === null ? 'not-a-date' : new Date(updatedAtMs).toISOString());
+  writeFileSync(join(dir, 'life-public.json'), JSON.stringify({
+    schema: 2,
+    updatedAt: iso,
+    ledger: { cash: 5000, ownCash, allowanceCash: 5000, travelAllowance: 12000, currency: 'CNY' },
+    travelGate: { minOwnCash, updatedAt: iso, updatedAtMs },
+  }), 'utf8');
+}
+
 function makeWorld({ dir, cfg = {}, state = {}, life = null } = {}) {
   const dataDir = dir ?? mkdtempSync(join(tmpdir(), 'jr-gate-'));
   if (life) writeGate(dataDir, life);
@@ -421,6 +431,106 @@ test('全新未见 Life（无文件、无策略）→ 放行；goTo 目的地是
     assert.equal(w.st.phase, 'traveling', '没装模拟鱼生照常出门');
     w.writePublic();
     assert.deepEqual(JSON.parse(readFileSync(join(dir, 'journey-public.json'), 'utf8')).travelGate, { blocked: false, minOwnCash: 0, ownCash: null });
+  }
+});
+
+test('P0 首见正门槛 + 余额缺失/非法或时间戳无效：守住当前正门槛硬拦并落盘策略', async () => {
+  const goOf = (w) => w.tools().find((t) => t.name === 'journey_go_to').handler({ city: '西安' });
+  const cases = [
+    ['余额 null', { ownCash: null, minOwnCash: 2000, updatedAtMs: T }],
+    ['余额空串', { ownCash: '', minOwnCash: 2000, updatedAtMs: T }],
+    ['余额布尔', { ownCash: true, minOwnCash: 2000, updatedAtMs: T }],
+    ['时间戳无效', { ownCash: 1500, minOwnCash: 2000, updatedAtMs: null }],
+  ];
+  for (const [label, life] of cases) {
+    const { w, dir } = makeWorld({ cfg: DECOUPLED });
+    writeRawLife(dir, life);
+    const r = await goOf(w);
+    assert.equal(r.isError, true, `${label}：正门槛下余额/时间不明确必须硬拦`);
+    assert.match(r.text, /出游门槛/);
+    assert.equal(w.st.phase, 'home', `${label}：不得发车`);
+    assert.equal(w.st.lifeTravelGatePolicy?.minOwnCash, 2000, `${label}：正门槛应同步持久化`);
+    // 删除同步文件后冷重启，策略仍守住
+    rmSync(join(dir, 'life-public.json'), { force: true });
+    const u = makeWorld({ dir, cfg: DECOUPLED }).w;
+    await u.start(makeHost([]));
+    const r2 = await goOf(u);
+    assert.equal(r2.isError, true, `${label}：重启后仍应硬拦`);
+    assert.match(r2.text, /同步文件缺失/);
+  }
+});
+
+test('P0 拒单 / 仅写公开快照也立即落盘策略：删 life-public.json 重启继续拦截', async () => {
+  for (const mode of ['reject', 'writePublic', 'persist']) {
+    const dir = mkdtempSync(join(tmpdir(), 'jr-gate-reboot-'));
+    writeGate(dir, { ownCash: 1500, minOwnCash: 2000, updatedAtMs: T });
+    const { w } = makeWorld({ dir, cfg: DECOUPLED });
+    await w.start(makeHost([]));
+    const go = w.tools().find((t) => t.name === 'journey_go_to').handler;
+    if (mode === 'reject') {
+      const r = await go({ city: '西安' });
+      assert.equal(r.isError, true, '前提：1500/2000 应被拒');
+    } else if (mode === 'writePublic') {
+      w.writePublic();
+    } else {
+      assert.equal((await go({ city: '西安' })).isError, true);
+      w.persist();
+    }
+    const disk = new StateStore(dir).load('lanzhou').state.lifeTravelGatePolicy;
+    assert.equal(disk?.minOwnCash, 2000, `${mode}：策略必须已写进 state.json`);
+    rmSync(join(dir, 'life-public.json'), { force: true });
+    const u = makeWorld({ dir, cfg: DECOUPLED }).w;
+    await u.start(makeHost([]));
+    const r2 = await u.tools().find((t) => t.name === 'journey_go_to').handler({ city: '西安' });
+    assert.equal(r2.isError, true, `${mode}：重启后仍须硬拦`);
+    assert.match(r2.text, /同步文件缺失/);
+    assert.equal(u.st.phase, 'home');
+  }
+});
+
+test('P0 非法值不强转清零；严格更新的正门槛可下调，同毫秒正冲突取高', async () => {
+  const goOf = (w) => w.tools().find((t) => t.name === 'journey_go_to').handler({ city: '西安' });
+  // 先由新鲜 2000 拦 1500，落盘策略 2000
+  {
+    const { w, dir } = makeWorld({ cfg: DECOUPLED });
+    writeRawLife(dir, { ownCash: 1500, minOwnCash: 2000, updatedAtMs: T });
+    assert.equal((await goOf(w)).isError, true);
+    // 晚 10ms 的空字符串不得被强转成 0 清门槛
+    writeRawLife(dir, { ownCash: 1500, minOwnCash: '', updatedAtMs: T + 10 });
+    const r = await goOf(w);
+    assert.equal(r.isError, true, '空串门槛不得清零');
+    assert.equal(w.st.lifeTravelGatePolicy.minOwnCash, 2000);
+    // 非法余额（空串）按未知处理，守住正门槛
+    writeRawLife(dir, { ownCash: '', minOwnCash: 0, updatedAtMs: T + 20 });
+    const r2 = await goOf(w);
+    assert.equal(r2.isError, true, '非法余额不得当 0');
+    assert.match(r2.text, /缺少有效的自有资金/);
+    assert.equal(w.st.lifeTravelGatePolicy.minOwnCash, 2000);
+    // 同毫秒冲突：正门槛取高，0 不清除
+    writeRawLife(dir, { ownCash: 1500, minOwnCash: 1000, updatedAtMs: T });
+    assert.equal((await goOf(w)).isError, true, '同毫秒正冲突保守取高');
+    assert.equal(w.st.lifeTravelGatePolicy.minOwnCash, 2000);
+  }
+  // 严格更新（晚 1ms）的正门槛 1000 可下调并放行余额 1500
+  {
+    const { w, dir } = makeWorld({ cfg: DECOUPLED });
+    writeRawLife(dir, { ownCash: 1500, minOwnCash: 2000, updatedAtMs: T });
+    assert.equal((await goOf(w)).isError, true);
+    writeRawLife(dir, { ownCash: 1500, minOwnCash: 1000, updatedAtMs: T + 1 });
+    const r = await goOf(w);
+    assert.notEqual(r.isError, true, `严格更新下调后 1500>=1000 应放行：${r.text}`);
+    assert.equal(w.st.lifeTravelGatePolicy.minOwnCash, 1000);
+    assert.equal(w.st.lifeTravelGatePolicy.syncedAtMs, T + 1);
+  }
+  // 新鲜同毫秒 0 + 余额 5000：持久正门槛不得被清零（余额够则按 2000 生效放行，策略仍 2000）
+  {
+    const { w, dir } = makeWorld({ cfg: DECOUPLED });
+    writeRawLife(dir, { ownCash: 5000, minOwnCash: 2000, updatedAtMs: T });
+    assert.notEqual((await goOf(w)).isError, true);
+    const w2 = makeWorld({ dir, cfg: DECOUPLED, state: { lifeTravelGatePolicy: { minOwnCash: 2000, syncedAtMs: T, lifeSeen: true } } }).w;
+    writeRawLife(dir, { ownCash: 5000, minOwnCash: 0, updatedAtMs: T });
+    await goOf(w2);
+    assert.equal(w2.st.lifeTravelGatePolicy.minOwnCash, 2000, '同毫秒 0 不得清掉持久正门槛');
   }
 });
 

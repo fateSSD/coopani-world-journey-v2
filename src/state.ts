@@ -2247,10 +2247,11 @@ export class StateStore {
       lifeTravelGatePolicy: (() => {
         const g = r.lifeTravelGatePolicy;
         if (!g || typeof g !== 'object' || Array.isArray(g)) return null;
-        const minOwnCash = Number(g.minOwnCash);
-        const syncedAtMs = Number(g.syncedAtMs);
-        if (!Number.isFinite(minOwnCash) || !Number.isFinite(syncedAtMs)) return null;
-        return { minOwnCash: Math.max(0, Math.round(minOwnCash)), syncedAtMs, lifeSeen: g.lifeSeen === true };
+        const minOwnCash = g.minOwnCash;
+        const syncedAtMs = g.syncedAtMs;
+        if (typeof minOwnCash !== 'number' || !Number.isFinite(minOwnCash) || !Number.isInteger(minOwnCash) || minOwnCash < 0) return null;
+        if (typeof syncedAtMs !== 'number' || !Number.isFinite(syncedAtMs) || syncedAtMs < 0) return null;
+        return { minOwnCash, syncedAtMs, lifeSeen: g.lifeSeen === true };
       })(),
       duoBridge: (() => {
         const d = r.duoBridge;

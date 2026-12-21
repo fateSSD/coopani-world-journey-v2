@@ -584,15 +584,28 @@ export const purseMethods: Record<string, any> = {
       try {
         const raw = JSON.parse(readFileSync(file, 'utf8'));
         const gate = raw?.travelGate;
-        const own = Number(raw?.ledger?.ownCash);
-        const upd = Number(gate?.updatedAtMs ?? raw?.updatedAtMs ?? Date.parse(String(raw?.updatedAt ?? '')));
+        /* 严格数字校验：不把 ""/null/boolean/NaN 强转成 0。 */
+        const numOrNull = (v: unknown): number | null =>
+          typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null;
+        const ownCash = raw?.ledger?.ownCash === null || raw?.ledger?.ownCash === undefined
+          ? null : numOrNull(raw.ledger.ownCash);
+        const gateMinRaw = gate?.minOwnCash;
+        const minOwnCash = typeof gateMinRaw === 'number' && Number.isInteger(gateMinRaw) && gateMinRaw >= 0 ? gateMinRaw : null;
+        const rawMs = gate?.updatedAtMs;
+        let upd: number | null = null;
+        if (rawMs !== undefined && rawMs !== null) {
+          if (typeof rawMs === 'number' && Number.isFinite(rawMs) && rawMs > 0) upd = rawMs;
+        } else if (typeof raw?.updatedAtMs === 'number' && Number.isFinite(raw.updatedAtMs) && raw.updatedAtMs > 0) {
+          upd = raw.updatedAtMs;
+        } else if (typeof raw?.updatedAt === 'string') {
+          const parsed = Date.parse(raw.updatedAt);
+          if (Number.isFinite(parsed) && parsed > 0) upd = parsed;
+        }
         snap = {
           readState: 'ok',
-          ownCash: raw?.ledger?.ownCash !== undefined && raw?.ledger?.ownCash !== null && Number.isFinite(own)
-            ? Math.max(0, Math.round(own)) : null,
-          minOwnCash: gate?.minOwnCash !== undefined && gate.minOwnCash !== null && Number.isFinite(Number(gate.minOwnCash))
-            ? Math.max(0, Math.round(Number(gate.minOwnCash))) : null,
-          updatedAtMs: Number.isFinite(upd) ? upd : null,
+          ownCash: ownCash === null ? null : Math.max(0, Math.round(ownCash)),
+          minOwnCash,
+          updatedAtMs: upd,
         };
       } catch {
         snap = { readState: 'corrupt', ownCash: null, minOwnCash: null, updatedAtMs: null };
@@ -601,7 +614,12 @@ export const purseMethods: Record<string, any> = {
     const verdict = evaluateLifeTravelGate(
       this.st.lifeTravelGatePolicy ?? null, snap, (this.realNow ? this.realNow() : new Date()).getTime(),
     );
-    if (sync && verdict.policyChanged) this.st.lifeTravelGatePolicy = verdict.policy;
+    if (sync && verdict.policyChanged) {
+      this.st.lifeTravelGatePolicy = verdict.policy;
+      /* 单独落盘状态，不递归走 persist()（writePublic 也在 persist 的调用链里）；拒绝早退后重启仍守得住。 */
+      const err = this.store?.save?.(this.st);
+      if (err) this.log?.warn(err);
+    }
     return verdict;
   },
 
@@ -1797,7 +1815,8 @@ export const purseMethods: Record<string, any> = {
         : {};
       Object.assign(snap, dlc2);
       /* 单 43：只读出游门槛切片 + 进行中同行约定（无可证日期来源，targetDateKey 恒 null）。 */
-      const gate = this.lifeTravelGateVerdict(false);
+      /* 公开快照也同步策略并落盘，避免只走 writePublic 时重启丢门槛。 */
+      const gate = this.lifeTravelGateVerdict(true);
       snap.travelGate = {
         blocked: !gate.ok,
         minOwnCash: gate.minOwnCash,
