@@ -87,6 +87,8 @@ export interface Journey {
   /** 原票/租车票的拒因（先持久化再归档回执）。 */
   readonly ticketReason?: string;
   readonly carReason?: string;
+  /** 本腿新租的车（local/内置租车都算）；撤改结清时仅释放本腿新租，保留此前已有车。 */
+  readonly carRentedHere?: boolean;
 }
 
 /** 目的地的距离档。比例是「多数时候不会走得太疯」。 */

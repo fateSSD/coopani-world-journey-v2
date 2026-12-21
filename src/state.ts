@@ -215,7 +215,7 @@ export interface Pledge {
  */
 export interface Ask {
   /** `depart` = 自己想出门；`accept` = 想接别人的邀约。 */
-  readonly kind: 'depart' | 'accept';
+  readonly kind: 'depart' | 'accept' | 'away_depart';
   /** 想去的那座城。 */
   readonly cityId: string;
   /** 待几天（只有 `accept` 有）。 */
@@ -1018,11 +1018,31 @@ export interface TripState {
     carRefundPendingId?: string;
     startedRealMs: number;
     /** 原票未决时冻结到站，等终态回执才衔接退票。 */
-    phase?: 'awaiting_orig_receipt' | 'refunding' | 'settled' | 'failed';
+    phase?: 'awaiting_orig_receipt' | 'refunding' | 'settled' | 'failed' | 'redirecting';
     failureReason?: string;
     /** 撤改目标（null = 回家），崩溃重启后照原意继续。 */
     destId?: string | null;
+    modeId?: string;
     modeWord?: string;
+  } | null;
+  /** 撤改结清后待执行的改道意图；持久化到真正执行完成才清。 */
+  pendingLegRedirect?: {
+    destId: string | null;
+    modeId?: string;
+    modeWord?: string;
+    startedRealMs?: number;
+  } | null;
+  /** 单 41 退修：早餐失败的可重试待投递记录（含无 Life 节拍推送），重启可续、超时清理。 */
+  pendingBreakfastDelivery?: {
+    dateKey: string;
+    cityId: string;
+    periodKey: string;
+    mealKey: string;
+    at: number;
+    vitalsDelta: Record<string, number>;
+    needPush: boolean;
+    text?: string;
+    attempts?: number;
   } | null;
   /** 等你模式下当日夜间重摇/撤回的持久化防抖键（`dateKey|waitDays`），避免重启或 60 秒后反悔重判。 */
   eveningStayCheckedKey?: string | null;
@@ -1135,6 +1155,8 @@ export function initialState(homeId: string): TripState {
     announceReturn: false,
     pendingReturnChoice: null,
     pendingLegCancel: null,
+    pendingLegRedirect: null,
+    pendingBreakfastDelivery: null,
     eveningStayCheckedKey: null,
     dayDigests: [],
     lastDayDigest: null,
@@ -1673,8 +1695,10 @@ export class StateStore {
         const a = r.ask;
         if (!a || typeof a !== 'object') return null;
         const o = a as Record<string, unknown>;
-        if (o.kind !== 'depart' && o.kind !== 'accept') return null;
-        if (typeof o.cityId !== 'string' || !cityById(o.cityId)) return null;
+        if (o.kind !== 'depart' && o.kind !== 'accept' && o.kind !== 'away_depart') return null;
+        // away_depart 可能回家（cityId 为空串），其余仍要求合法城市。
+        if (o.kind !== 'away_depart' && (typeof o.cityId !== 'string' || !cityById(o.cityId))) return null;
+        if (o.kind === 'away_depart' && typeof o.cityId !== 'string') return null;
         if (typeof o.askedAt !== 'string' || !Number.isFinite(Date.parse(o.askedAt))) return null;
         return {
           kind: o.kind,
@@ -2057,14 +2081,52 @@ export class StateStore {
           cancelKey: q.cancelKey,
           ...(typeof q.carRefundPendingId === 'string' && q.carRefundPendingId.startsWith('lp-tr-')
             ? { carRefundPendingId: q.carRefundPendingId } : {}),
-          ...(q.phase === 'awaiting_orig_receipt' || q.phase === 'refunding' || q.phase === 'settled' || q.phase === 'failed'
+          ...(q.phase === 'awaiting_orig_receipt' || q.phase === 'refunding' || q.phase === 'settled' || q.phase === 'failed' || q.phase === 'redirecting'
             ? { phase: q.phase } : {}),
           ...(typeof q.failureReason === 'string' && q.failureReason ? { failureReason: q.failureReason.slice(0, 160) } : {}),
           ...(q.destId === null ? { destId: null }
             : typeof q.destId === 'string' && cityById(q.destId) ? { destId: q.destId } : {}),
+          ...(typeof q.modeId === 'string' && q.modeId ? { modeId: q.modeId.slice(0, 24) } : {}),
           ...(typeof q.modeWord === 'string' && q.modeWord ? { modeWord: q.modeWord.slice(0, 24) } : {}),
           startedRealMs: typeof q.startedRealMs === 'number' && Number.isFinite(q.startedRealMs)
             ? q.startedRealMs : 0,
+        };
+      })(),
+      pendingLegRedirect: (() => {
+        const o = r.pendingLegRedirect;
+        if (!o || typeof o !== 'object') return null;
+        const q = o as Record<string, unknown>;
+        if (q.destId !== null && !(typeof q.destId === 'string' && cityById(q.destId))) return null;
+        return {
+          destId: q.destId === null ? null : String(q.destId),
+          ...(typeof q.modeId === 'string' && q.modeId ? { modeId: q.modeId.slice(0, 24) } : {}),
+          ...(typeof q.modeWord === 'string' && q.modeWord ? { modeWord: q.modeWord.slice(0, 24) } : {}),
+          ...(typeof q.startedRealMs === 'number' && Number.isFinite(q.startedRealMs) ? { startedRealMs: q.startedRealMs } : {}),
+        };
+      })(),
+      pendingBreakfastDelivery: (() => {
+        const o = r.pendingBreakfastDelivery;
+        if (!o || typeof o !== 'object') return null;
+        const q = o as Record<string, unknown>;
+        if (typeof q.dateKey !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(q.dateKey)) return null;
+        if (typeof q.cityId !== 'string' || !cityById(q.cityId)) return null;
+        if (typeof q.periodKey !== 'string' || !q.periodKey) return null;
+        const vdRaw = q.vitalsDelta && typeof q.vitalsDelta === 'object' ? q.vitalsDelta as Record<string, unknown> : {};
+        const vitalsDelta: Record<string, number> = {};
+        for (const [k, v] of Object.entries(vdRaw)) {
+          const n = Number(v);
+          if (Number.isFinite(n)) vitalsDelta[k] = n;
+        }
+        return {
+          dateKey: q.dateKey,
+          cityId: q.cityId,
+          periodKey: q.periodKey.slice(0, 120),
+          mealKey: typeof q.mealKey === 'string' ? q.mealKey.slice(0, 120) : '',
+          at: Number.isFinite(Number(q.at)) ? Number(q.at) : 0,
+          vitalsDelta,
+          needPush: q.needPush === true,
+          ...(typeof q.text === 'string' ? { text: q.text.slice(0, 400) } : {}),
+          ...(Number.isFinite(Number(q.attempts)) ? { attempts: Number(q.attempts) } : {}),
         };
       })(),
       eveningStayCheckedKey: typeof r.eveningStayCheckedKey === 'string' && r.eveningStayCheckedKey

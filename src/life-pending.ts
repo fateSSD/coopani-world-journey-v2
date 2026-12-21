@@ -268,6 +268,78 @@ export function readTerminalReceipts(dataDir: string): LocatedReceipt[] {
   return out;
 }
 
+/**
+ * 单 41 退修：存量已走旧 `life-spend/<id>.json` 渠道的查询（只读）。
+ * 旧渠道只写 `life-spend-settled.json` 简表，不产 receipts；严禁换渠道盲重扣。
+ */
+export function readLegacySpendStatus(
+  dataDir: string,
+  id: string,
+): { inLegacyFile: boolean; settled?: 'applied' | 'rejected'; reason?: string } {
+  let inLegacyFile = false;
+  try { inLegacyFile = existsSync(join(dataDir, 'life-spend', `${id}.json`)); } catch { /* ignore */ }
+  try {
+    const raw = JSON.parse(readFileSync(join(dataDir, 'life-spend-settled.json'), 'utf8')) as { settled?: unknown };
+    const list = Array.isArray(raw?.settled) ? raw.settled : [];
+    for (const item of list) {
+      const o = item as { id?: unknown; status?: unknown; reason?: unknown };
+      if (o?.id !== id) continue;
+      const status = o.status === 'applied' || o.status === 'rejected' ? o.status : undefined;
+      return { inLegacyFile, ...(status ? { settled: status } : {}), ...(typeof o.reason === 'string' && o.reason ? { reason: o.reason } : {}) };
+    }
+  } catch { /* 没有简表 */ }
+  return { inLegacyFile };
+}
+
+/** 从 Life 的 pendingPayments 读取某笔票的实付份额（只读）；旧渠道也记在这里。 */
+export function readLifePendingPaymentShares(
+  dataDir: string,
+  id: string,
+): { ownPaid?: number; allowancePaid?: number; ownRefunded?: number; allowanceRefunded?: number } | null {
+  try {
+    const raw = JSON.parse(readFileSync(join(dataDir, 'life-state.json'), 'utf8')) as Record<string, unknown>;
+    const pp = (raw?.pendingPayments as Record<string, unknown> | undefined)?.[id];
+    if (!pp || typeof pp !== 'object') return null;
+    const o = pp as Record<string, unknown>;
+    const num = (v: unknown): number | undefined =>
+      typeof v === 'number' && Number.isFinite(v) ? Math.round(v * 100) / 100 : undefined;
+    const out = {
+      ...(num(o.ownPaid) !== undefined ? { ownPaid: num(o.ownPaid) } : {}),
+      ...(num(o.allowancePaid) !== undefined ? { allowancePaid: num(o.allowancePaid) } : {}),
+      ...(num(o.ownRefunded) !== undefined ? { ownRefunded: num(o.ownRefunded) } : {}),
+      ...(num(o.allowanceRefunded) !== undefined ? { allowanceRefunded: num(o.allowanceRefunded) } : {}),
+    };
+    return Object.keys(out).length ? out : null;
+  } catch { return null; }
+}
+
+/**
+ * 交通购票/租车票走可回执的 `life-pending/` 渠道（Life 会写 receipts/<id>.json 分账终态）。
+ * 稳定 ID 幂等：已有票文件、已有终态回执、或旧 life-spend 渠道已出现该 ID 时一律不再写。
+ */
+export function writeTransportBuyTicket(
+  dataDir: string,
+  id: string,
+  amount: number,
+  note: string,
+  atIso: string,
+): boolean {
+  if (!Number.isFinite(amount) || amount <= 0) return false;
+  if (existsSync(pendingTicketPath(dataDir, id))) return false;
+  if (readTerminalReceipts(dataDir).some((l) => l.receipt.pendingId === id)) return false;
+  const legacy = readLegacySpendStatus(dataDir, id);
+  if (legacy.inLegacyFile || legacy.settled) return false;
+  writePendingTicket(dataDir, {
+    id,
+    at: atIso,
+    source: 'journey',
+    kind: 'travel_basic',
+    amount: Math.round(amount),
+    note: String(note || '').slice(0, 60),
+  });
+  return true;
+}
+
 /** 归档/清理已消费回执文件：先 persist 成功后再调用。 */
 export function archiveConsumedReceipt(dataDir: string, filePath: string, source: 'receipts' | 'failed'): void {
   try {

@@ -723,6 +723,12 @@ export function journeyConfigGroups(): ConfigGroup[] {
               + '出发前先问我：离家与异地换城/返程都先在你面板确认再走；'
               + '按天自动发车（旧模式）：沿用原来的自动发车逻辑。问号处说明三种模式的区别。',
             enum: ['pet_decide', 'ask_user', 'auto'],
+            // 单 41 退修：枚举值仍是内部英文键，但给面板提供中文选项名实际渲染，不直接露原值。
+            enumLabels: {
+              pet_decide: '由鱼自主决定',
+              ask_user: '出发前先问我',
+              auto: '按天自动发车（旧模式）',
+            },
             default: 'pet_decide',
             'x-hot': true,
           },
@@ -1150,4 +1156,14 @@ export function resolveDepartMode(
   const explicit = cfg.departMode;
   if (explicit === 'pet_decide' || explicit === 'ask_user' || explicit === 'auto') return explicit;
   return cfg.askBeforeDepart === true ? 'ask_user' : 'pet_decide';
+}
+
+/** 单 41 退修：发车模式中文选项（面板/设置页实际渲染用，内部值只在 value 里）。 */
+export const DEPART_MODE_OPTIONS: readonly { value: 'pet_decide' | 'ask_user' | 'auto'; label: string }[] = [
+  { value: 'pet_decide', label: '由鱼自主决定' },
+  { value: 'ask_user', label: '出发前先问我' },
+  { value: 'auto', label: '按天自动发车（旧模式）' },
+];
+export function departModeLabel(mode: 'pet_decide' | 'ask_user' | 'auto'): string {
+  return DEPART_MODE_OPTIONS.find((o) => o.value === mode)?.label ?? '由鱼自主决定';
 }

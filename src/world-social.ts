@@ -114,7 +114,39 @@ export async function resolveMeetOpt(self: any): Promise<MeetOptions | null> {
   return typeof self?.meetOptionsAsync === 'function' ? await self.meetOptionsAsync() : (self?.meetOptions?.() ?? null);
 }
 
+/**
+ * 单 41 退修：同行路线逐段检查（有路 + 禁飞 + 驾照 + 买得起），take/claim/发车同口径。
+ * 独立函数便于只拷了部分方法的轻量桩也走同一套检查。
+ */
+export function checkPledgeLegsCore(
+  ctx: Record<string, any>,
+  legs: Array<{ from: City; to: City; km: number; crossBorder?: boolean }>,
+): { ok: boolean; error?: string } {
+  for (const leg of legs) {
+    if (!canTravel(leg.from, leg.to)) {
+      return { ok: false, error: `${leg.to.name}从${leg.from.name}这儿去不了（隔着海，或者那边没有机场）` };
+    }
+    const cross = leg.crossBorder ?? (leg.from.country !== leg.to.country);
+    const mode = pickMode(
+      leg.from, leg.to, leg.km, Math.random, ctx.isTight(), ctx.noFly(),
+      ctx.affordMode(leg.km, 0.5, cross, { from: leg.from, to: leg.to }),
+      typeof ctx.effectiveHasLicense === 'function' ? !ctx.effectiveHasLicense() : false,
+      typeof ctx.effectiveLifeEnergy === 'function' ? ctx.effectiveLifeEnergy() : undefined,
+    );
+    if (!mode) {
+      const why = ctx.noFly() ? '禁飞/当前旅费档位不坐飞机，买不起飞机票' : '没合适的走法或买不起票';
+      return { ok: false, error: `${leg.from.name}→${leg.to.name}这一段眼下走不通（${why}）` };
+    }
+  }
+  return { ok: true };
+}
+
 export const socialMethods: Record<string, any> = {
+  checkPledgeLegs(
+    legs: Array<{ from: City; to: City; km: number; crossBorder?: boolean }>,
+  ): { ok: boolean; error?: string } {
+    return checkPledgeLegsCore(this, legs);
+  },
   /**
    * 碰面的配置。**没填地址就返回 null**，整个功能不工作 —— 这是默认状态。
    *
@@ -1082,15 +1114,13 @@ export const socialMethods: Record<string, any> = {
             { from: dest, to: homeCity, km: Math.round(distanceKm(dest, homeCity)), crossBorder: dest.country !== homeCity.country },
           ];
       const trip = this.pledgeAffordable(legs, one.days + 1, dest);
-      const canLeg = (leg: (typeof legs)[number]): boolean => Boolean(
-        pickMode(leg.from, leg.to, leg.km, Math.random, this.isTight(), this.noFly(),
-          this.affordMode(leg.km, 0.5, leg.crossBorder, { from: leg.from, to: leg.to })),
-      );
-      if (!trip.ok || !legs.every(canLeg)) {
+      // 单 41 退修：与 takeInvite 共用逐段检查（中段禁飞同样拦）。
+      const legCheck = checkPledgeLegsCore(this, legs);
+      if (!trip.ok || !legCheck.ok) {
         await this.push(
           'journey.pledge',
           `invite-taken-unaffordable-${one.id}`,
-          `有人接了去${dest.name}的约，但完整往返（含回家）的盘缠/走法不够，这次先不认领，也不退掉对方的团。`,
+          `有人接了去${dest.name}的约，但完整往返（含回家）的盘缠/走法不够${legCheck.error ? `（${legCheck.error}）` : ''}，这次先不认领，也不退掉对方的团。`,
           'flush',
         );
         return;
@@ -1870,19 +1900,6 @@ export const socialMethods: Record<string, any> = {
      * 她答应了，第二天才发现自己到不了会合的地方。
      */
     const firstStop = useMeet ?? dest;
-    if (!canTravel(here, firstStop)) {
-      return {
-        text: `${firstStop.name}从${here.name}这儿去不了（隔着海，或者那边没有机场）。`
-          + '先别接 —— 答应了到不了，比不答应难看。',
-        isError: true,
-      };
-    }
-    if (useMeet && !canTravel(useMeet, dest)) {
-      return {
-        text: `从见面的${useMeet.name}没路去${dest.name}。先别接 —— 见上了也走不成。`,
-        isError: true,
-      };
-    }
     /*
      * **买不起的也不接。**
      *
@@ -1897,13 +1914,6 @@ export const socialMethods: Record<string, any> = {
       here, firstStop, km, Math.random, this.isTight(), this.noFly(),
       this.affordMode(km, 0.5, here.country !== firstStop.country, { from: here, to: firstStop }),
     );
-    if (!canGo) {
-      return {
-        text: `从${here.name}去${firstStop.name}这一趟的票钱她付不起（${km} 公里）。`
-          + '先别接 —— 答应了买不起票，第二天就得反悔，比不接难看。',
-        isError: true,
-      };
-    }
     /*
      * **整趟撑不住也不接**（2026-11-21，Mr.Q：「钱不够最好让她不要接邀约（花销开关打开的情况下）」）。
      *
@@ -1925,14 +1935,21 @@ export const socialMethods: Record<string, any> = {
      * 再叠 1 晚食宿缓冲。钱只够去、不够回来时，接了就是放鸽子。
      */
     legs.push({ from: dest, to: homeCity, km: Math.round(distanceKm(dest, homeCity)), crossBorder: dest.country !== homeCity.country });
-    const returnMode = pickMode(
-      dest, homeCity, legs[legs.length - 1]!.km, Math.random, this.isTight(), this.noFly(),
-      this.affordMode(legs[legs.length - 1]!.km, 0.5, dest.country !== homeCity.country, { from: dest, to: homeCity }),
-    );
-    if (!returnMode) {
+    /*
+     * 单 41 退修：逐段（含中段与回程）共用同一套「有路 + 禁飞 + 驾照 + 买得起」检查，
+     * take 与 claim 同口径，绝不只看首末段。
+     */
+    const legCheck = checkPledgeLegsCore(this, legs);
+    if (!legCheck.ok) {
       return {
-        text: `从${dest.name}回${homeCity.name}这一段眼下走不通（没路或买不起票）。`
-          + '先别接 —— 答应了却回不来，比不接难看。',
+        text: `${legCheck.error}。先别接 —— 答应了到不了/走不成，比不答应难看。`,
+        isError: true,
+      };
+    }
+    if (!canGo) {
+      return {
+        text: `从${here.name}去${firstStop.name}这一趟的票钱她付不起（${km} 公里）。`
+          + '先别接 —— 答应了买不起票，第二天就得反悔，比不接难看。',
         isError: true,
       };
     }
@@ -2384,7 +2401,15 @@ export const socialMethods: Record<string, any> = {
       if (newBailers.length) {
         const bailedDesc = newBailers.map((x) => `${x.member.displayName}（${x.reason}）`).join('、');
         const keyIds = newBailers.map((x) => x.member.petId).sort().join(',');
-        const msg = `${bailedDesc}退出了去${destName}的同行；已从同行名单中移出，继续等${keepNames.join('、')}。`;
+        /*
+         * 单 41 退修：先分类到达/完结再选话术 —— 人已到或已在约定城，绝不再说「继续等」。
+         */
+        const arrivedNow = activePeers.filter((x) => x.status === 'arrived').map((x) => x.member.displayName);
+        const selfArrived = Boolean(curPledge.arrivedAt);
+        const allArrived = arrivedNow.length === activePeers.length;
+        const msg = (selfArrived || allArrived)
+          ? `${bailedDesc}退出了去${destName}的同行；已到${targetName}：${(arrivedNow.length ? arrivedNow : keepNames).join('、')}，不用再等。`
+          : `${bailedDesc}退出了去${destName}的同行；已从同行名单中移出，继续等${keepNames.join('、')}。`;
         this.log?.info(`多人同行剔除爽约成员：${msg}`);
         await this.push('journey.pledge', `pledge-bailed-${p.inviteId}-${keyIds}`, msg, 'flush');
       }
@@ -2710,19 +2735,26 @@ export const socialMethods: Record<string, any> = {
      * `callLeave === false` 是对方正常完结（`done === true`）—— 一趟圆满结束，
      * 绝不能再给对方留一张「那趟我去不成了」的卡。
      */
-    const short = why.includes('钱') || why.includes('预算') || why.includes('旅费')
-      ? '钱不够了'
-      : why.includes('叫') || why.includes('回家') || why.includes('返程')
-        ? '得先回家'
-        : why.includes('上限') || why.includes('出门时间')
-          ? '出门时间到了'
-          : why.includes('改') || why.includes('改道') || why.includes('换城')
-            ? '改了行程'
-            : why.includes('撞期') || why.includes('超时') || why.includes('赶不上')
-              ? '时间撞上了'
-              : why.includes('出门上限')
-                ? '出门次数到了'
-                : '临时有变动';
+    // 按原因码分类，顺序从具体到一般：禁飞和没赶上不得被“钱/旅费”或兜底吞掉。
+    const short = /NO_FLY|noFly|不坐飞机|禁飞/.test(why)
+      ? '坐不了飞机/走法不合'
+      : /没赶上|过了.*还没到|超时未到|赶不上/.test(why)
+        ? '没赶上'
+        : /出门上限|出门次数/.test(why)
+          ? '出门次数到了'
+          : /钱不够|旅费不够|预算不够|买不起|盘缠不够/.test(why)
+            ? '钱不够了'
+            : /叫回|回家|返程/.test(why)
+              ? '得先回家'
+              : /出门时间|待满|超过.*周/.test(why)
+                ? '出门时间到了'
+                : /改道|改行程|改签|换城|换地方/.test(why)
+                  ? '改了行程'
+                  : /撞期|时间撞上/.test(why)
+                    ? '时间撞上了'
+                    : /拒绝|拒绝赴约|作罢|放鸽子/.test(why)
+                      ? '这趟没成'
+                      : '临时有变动';
     if (!callLeave) return;
     if (meet.mode === 'hub' && meet.token) {
       try {

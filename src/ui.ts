@@ -200,6 +200,10 @@ export interface UiSnapshot {
   readonly returning: boolean;
   /** 回家方式配置：ask 先问用户 / travel 真实在途 / instant 立刻飞回。 */
   readonly returnHomeMode?: 'ask' | 'travel' | 'instant';
+  /** 发车模式（单 41）：内部值 + 中文标签 + 中文选项列表。 */
+  readonly departMode?: 'pet_decide' | 'ask_user' | 'auto';
+  readonly departModeLabel?: string;
+  readonly departModeOptions?: readonly { value: 'pet_decide' | 'ask_user' | 'auto'; label: string }[];
   readonly work: {
     readonly city: string;
     readonly gig: string;

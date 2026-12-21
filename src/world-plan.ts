@@ -179,8 +179,12 @@ function claimLifeEffect(ctx: MealFeedCtx, key: string): boolean {
  */
 export function queueLifeEffectOnce(ctx: MealFeedCtx, key: string, note: string, effect: LifeEffect): boolean {
   if (!key || hasLifeEffectSent(ctx, key)) return false;
-  const delivered = ctx.queueLifeEffect ? ctx.queueLifeEffect(note, effect) !== false : true;
-  if (!delivered) return false;
+  // 只有明确 true（真的写成了票）才算送达；返回 null/false 一律不占键，留给下轮重试。
+  const raw = ctx.queueLifeEffect ? ctx.queueLifeEffect(note, effect) : true;
+  // 区分「明确缺席 false」（无 Life 通道，可由节拍推送确认）与「未知 null」（绝不占键/不降级确认）。
+  (ctx as { _lastLifeEffectDelivery?: 'ok' | 'absent' | 'unknown' })._lastLifeEffectDelivery =
+    raw === true ? 'ok' : raw === false ? 'absent' : 'unknown';
+  if (raw !== true) return false;
   return claimLifeEffect(ctx, key);
 }
 
@@ -1467,6 +1471,50 @@ export const planMethods: Record<string, any> = {
     /* 单 33：超时兜底节拍只更新 plan/摘要，不主动推 journey.beat。 */
     const due = allDue.filter((b) => b.fallback !== true);
     if (!due.length) return;
+    /*
+     * 单 41 退修：早餐可重试待投递记录。上次失败的早饭在故障恢复后继续重试，
+     * 跨过午饭前半小时超时清理，记录已持久化所以重启也能续上。
+     */
+    const pbd = this.st.pendingBreakfastDelivery;
+    if (pbd && pbd.dateKey === dateKey && pbd.cityId === city.id) {
+      const schedRetry = resolveDaySchedule(this.cfg);
+      if (localNow >= schedRetry.lunchHour - 0.5) {
+        this.st = { ...this.st, pendingBreakfastDelivery: null };
+        if (this.breakfastAttemptPendingKey === pbd.periodKey) this.breakfastAttemptPendingKey = null;
+        this.persist();
+      } else if (typeof this.hasLifeSpendChannel === 'function' && this.hasLifeSpendChannel()) {
+        if (hasLifeEffectSent(this, pbd.periodKey)) {
+          this.st = { ...this.st, pendingBreakfastDelivery: null };
+          if (this.breakfastAttemptPendingKey === pbd.periodKey) this.breakfastAttemptPendingKey = null;
+          this.persist();
+        } else {
+          const ok = this.queueLifeEffect
+            ? this.queueLifeEffect('旅途早饭', { vitalsDelta: pbd.vitalsDelta }) === true
+            : false;
+          if (ok) {
+            claimLifeEffect(this, pbd.periodKey);
+            if (pbd.mealKey) claimLifeEffect(this, pbd.mealKey);
+            this.st = { ...this.st, pendingBreakfastDelivery: null };
+            if (this.breakfastAttemptPendingKey === pbd.periodKey) this.breakfastAttemptPendingKey = null;
+            this.persist();
+          } else {
+            this.breakfastAttemptPendingKey = pbd.periodKey;
+          }
+        }
+      } else if (pbd.needPush && pbd.text) {
+        try {
+          await this.push('journey.beat', `beat-${dateKey}-breakfast-${pbd.at}`, pbd.text, 'debounce', undefined, { tags: ['snapshot'] });
+          claimLifeEffect(this, pbd.periodKey);
+          this.st = { ...this.st, pendingBreakfastDelivery: null };
+          if (this.breakfastAttemptPendingKey === pbd.periodKey) this.breakfastAttemptPendingKey = null;
+          this.persist();
+        } catch {
+          this.st = { ...this.st, pendingBreakfastDelivery: { ...pbd, attempts: (pbd.attempts ?? 1) + 1 } };
+          this.breakfastAttemptPendingKey = pbd.periodKey;
+          this.persist();
+        }
+      }
+    }
     const last = due[due.length - 1];
     const key = `${dateKey}|${last.kind}|${last.at}`;
     if (key === this.st.lastBeatKey) return;
@@ -1595,12 +1643,37 @@ export const planMethods: Record<string, any> = {
         if (feedOk) {
           if (periodKey) claimLifeEffect(this, periodKey);
           this.markBeatSent?.(b);
-        } else if (periodKey && typeof this.hasLifeSpendChannel === 'function' && !this.hasLifeSpendChannel()) {
-          // 只看 Life 账本在不在，不看 life-public.json —— 后者只是广播，收不了票。
-          pendingNoLifeBreakfast.push(periodKey);
+          if (periodKey) {
+            this.breakfastAttemptPendingKey = null;
+            if (this.st.pendingBreakfastDelivery?.periodKey === periodKey) {
+              this.st = { ...this.st, pendingBreakfastDelivery: null };
+            }
+          }
+        } else {
+          // 失败不预占 sentBeatKeys/成功键，拆出独立可重试记录，故障恢复后继续重试。
+          const bKey = `${dateKey}|breakfast|${b.at}`;
+          if (periodKey) {
+            this.st = {
+              ...this.st,
+              sentBeatKeys: (this.st.sentBeatKeys ?? []).filter((k) => k !== bKey),
+              ...(periodKey ? {
+                pendingBreakfastDelivery: {
+                  dateKey, cityId: city.id, periodKey, mealKey, at: b.at, vitalsDelta,
+                  needPush: false, attempts: 1,
+                },
+              } : {}),
+            };
+            this.breakfastAttemptPendingKey = periodKey;
+            this.persist();
+          }
+          if (periodKey
+            && typeof this.hasLifeSpendChannel === 'function' && !this.hasLifeSpendChannel()
+            && (this as { _lastLifeEffectDelivery?: string })._lastLifeEffectDelivery !== 'unknown') {
+            // 只看 Life 账本在不在，不看 life-public.json —— 后者只是广播，收不了票。
+            // 投递结果未知（null）时不降级为「节拍推送确认」，继续待重试。
+            pendingNoLifeBreakfast.push(periodKey);
+          }
         }
-        // 只拦「真的试过投递、但没拿到成功确认」的那一顿；没轮到投递的不算。
-        if (periodKey) this.breakfastAttemptPendingKey = feedOk ? null : periodKey;
       } else if (b.kind === 'lunch' || b.kind === 'dinner') {
         const richMeal = tier === 'luxury' || this.purseRich();
         const vitalsDelta = skipFood
@@ -1777,10 +1850,22 @@ export const planMethods: Record<string, any> = {
         : null;
 
       const reviewText = planTogetherText(`${city.name}，当地 ${fmtHour(localNow)}。你离开的这 ${awayLabel}里，${summaryParts}。${tail}${reviewOfferTail}`, Boolean(this.cfg.withUser));
-      await this.push('journey.beat', reviewKey, reviewText, 'flush', undefined, { tags: ['snapshot'] });
-      // 无 Life 的早餐：节拍确实发出后才落成功键，失败/未发一律保留重试资格。
-      for (const pk of pendingNoLifeBreakfast) {
-        if (claimLifeEffect(this, pk)) this.breakfastAttemptPendingKey = null;
+      try {
+        await this.push('journey.beat', reviewKey, reviewText, 'flush', undefined, { tags: ['snapshot'] });
+        // 无 Life 的早餐：节拍确实发出后才落成功键，失败/未发一律保留重试资格。
+        for (const pk of pendingNoLifeBreakfast) {
+          if (claimLifeEffect(this, pk)) this.breakfastAttemptPendingKey = null;
+        }
+      } catch {
+        // 宿主推送失败：把无 Life 的早饭记成待重试（保留文本，下轮/重启重试），绝不预占成功键。
+        const cur = this.st.pendingBreakfastDelivery;
+        if (cur) {
+          this.st = {
+            ...this.st,
+            pendingBreakfastDelivery: { ...cur, needPush: true, text: reviewText, attempts: (cur.attempts ?? 1) },
+          };
+          this.persist();
+        }
       }
 
       if (canBackfillPhoto) {
@@ -1824,6 +1909,7 @@ export const planMethods: Record<string, any> = {
     const offerTail = last.kind === 'activity' && typeof this.autoPhotoOfferLine === 'function'
       ? this.autoPhotoOfferLine(city, actHour, dateKey, actSpot, plan.weather, false, '')
       : '';
+    try {
     await this.push('journey.beat', senderKey, text + offerTail, trigger, undefined, {
       tags: ['snapshot'],
       deferredRender: () => {
@@ -1867,7 +1953,27 @@ export const planMethods: Record<string, any> = {
       },
     });
     // 无 Life 的早餐：节拍确实发出后才落成功键，失败/未发一律保留重试资格。
-    for (const pk of pendingNoLifeBreakfast) claimLifeEffect(this, pk);
+    for (const pk of pendingNoLifeBreakfast) {
+      if (claimLifeEffect(this, pk)) {
+        this.breakfastAttemptPendingKey = null;
+        if (this.st.pendingBreakfastDelivery?.periodKey === pk) {
+          this.st = { ...this.st, pendingBreakfastDelivery: null };
+          this.persist();
+        }
+      }
+    }
+    } catch {
+      // 宿主推送失败：无 Life 的早饭转成待重试（含文本），不预占成功键。
+      const cur = this.st.pendingBreakfastDelivery;
+      if (cur) {
+        this.st = {
+          ...this.st,
+          pendingBreakfastDelivery: { ...cur, needPush: true, text: text + offerTail, attempts: (cur.attempts ?? 1) },
+        };
+        this.persist();
+      }
+      this.breakfastAttemptPendingKey = cur?.periodKey ?? this.breakfastAttemptPendingKey;
+    }
 
     // 拍一张：只在「出去逛」这个节点，一天一次。**不 await** ——
     // 生图要十几秒，等它会把这个巡检卡住，后面该推的节点全被推迟。

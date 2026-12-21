@@ -24,6 +24,7 @@ import {
   writePendingTicket, pendingTicketPath, readTerminalReceipts, archiveConsumedReceipt,
   transportBuyId, transportRefundId, transportCarId, transportCarRefundId,
   isWithinCancelWindow, refundPlanForLeg, isTransportPendingId, type PendingTicket,
+  readLegacySpendStatus, readLifePendingPaymentShares, writeTransportBuyTicket,
 } from './life-pending.ts';
 import { cityByName, cityById, cityOfSpot, CITIES, terrainOf, type City } from './geo/cities.ts';
 import { spotKindLine } from './geo/spot-profile.ts';
@@ -1561,6 +1562,15 @@ export class JourneyWorld implements World {
       try {
         // 单 41 返修：每轮巡检先补投「save 成功、写票前崩溃」遗漏的稳定票。
         this.ensureTransportTickets();
+        // 单 41 退修：撤改后还没执行完的改道意图，重启/下轮巡检继续执行到完成。
+        if (this.st.pendingLegRedirect) {
+          if (this.st.leg || this.st.phase !== 'staying') {
+            this.st = { ...this.st, pendingLegRedirect: null };
+            this.persist();
+          } else {
+            await this.executePendingLegRedirect(this.worldNow());
+          }
+        }
       // 若设置页热写了新密钥进 cfg，先及时搬进 .env 并更新内存/客户端。
       if ((this.cfg.amapKey ?? '').trim() || (this.cfg.imageKey ?? '').trim()) {
         this.adoptKeys();
@@ -2166,7 +2176,7 @@ export class JourneyWorld implements World {
       // 约定里点过走法就照它 —— 那是他自己说的「买机票吧」，不该被掷骰子盖掉。
       // 他这次又点了名（`opts.to`）但没再说方式时，`pledged` 是 null，要靠 `pledgeFor` 找回来。
       ?? pickMode(from, to, km, Math.random, this.isTight(), this.noFly() || willingNoFly, this.affordMode(km, 0.5, from.country !== to.country, { from, to }), !this.effectiveHasLicense(), this.effectiveLifeEnergy());
-    if (mode && mode.id === 'plane' && willingNoFly && !opts.mode) {
+    if (mode && mode.id === 'plane' && (willingNoFly || this.noFly()) && !opts.mode) {
       if (tripPledge && this.pledgeStop(tripPledge) === to.id) {
         this.dropPledge(now, `去${to.name}那趟当前旅费档位不坐飞机，跟${this.whoOfPledge(tripPledge)}说好的那趟只能算了。`);
       } else {
@@ -2225,6 +2235,8 @@ export class JourneyWorld implements World {
      */
     if (mode.id === 'car') {
       if (!this.st.car) {
+        // 单 41 退修：本腿新租标记（local/内置/外部都算），撤改只释放本腿新租、保留既有车。
+        Object.assign(leg, { carRentedHere: true });
         const fuel: 'oil' | 'ev' = Math.random() < 0.4 ? 'ev' : 'oil';
         if (externalRv) {
           this.st = {
@@ -2373,6 +2385,108 @@ export class JourneyWorld implements World {
    * 2. **问出去的东西会过期。** 挂过 20 小时就当作没人答，进冷却，不常驻面板。
    * 3. **被回绝之后要冷一天。** 否则下一轮巡检立刻重问，还问同一座城。
    */
+  /** 单 41 退修：异地 ask_user 的到期预告必须先落持久确认卡，用户点确认后才执行。 */
+  private async requestAwayDepartConfirm(now: Date): Promise<void> {
+    if (this.st.ask) return;
+    const isReturn = Boolean(this.st.announceReturn);
+    const destId = isReturn ? '' : (this.st.announceCityId ?? '');
+    this.st = {
+      ...this.st,
+      ask: {
+        kind: 'away_depart',
+        cityId: destId,
+        days: null,
+        inviteId: null,
+        withPet: null,
+        note: null,
+        askedAt: now.toISOString(),
+      },
+    };
+    this.persist();
+    const label = isReturn
+      ? '按昨天说好的，今天该回家了'
+      : (destId ? `昨天说好今天出发去${this.cityName(destId)}` : '昨天说好的今天出发');
+    await this.push(
+      'journey.ask',
+      `ask-away-${now.toISOString()}`,
+      `${label} —— 要走的话在面板上点确认；不点就先留在这儿。`,
+      'flush',
+    );
+  }
+
+  /** 执行昨天已说好的那一趟（用户确认或 auto/pet 履行时调用）。 */
+  private async executeAnnouncedDeparture(now: Date): Promise<void> {
+    const here = this.cityOrNull(this.st.hereId) ?? this.resolveHome().city;
+    const moment = localMoment(now, here.tz);
+    if (this.st.announceReturn) {
+      const reason = this.st.returnReason ?? 'done';
+      this.st = {
+        ...this.st,
+        announceDepartOn: null,
+        announceCityId: null,
+        announceModeId: null,
+        announceModeWord: null,
+        announceReturn: false,
+      };
+      this.persist();
+      await this.goHome(now, here, reason);
+      return;
+    }
+    const dest = this.st.announceCityId ? this.cityOrNull(this.st.announceCityId) : null;
+    const plannedMode = this.st.announceModeId ? modeById(this.st.announceModeId as ModeId) : undefined;
+    const plannedWord = this.st.announceModeWord ?? undefined;
+    let chosenMode = plannedMode;
+    let blockedReason = '';
+    if (dest && chosenMode) {
+      const km = distanceKm(here, dest);
+      const usable = usableModesFor(here, dest, km);
+      const afford = this.affordMode(km, 0.5, here.country !== dest.country, { from: here, to: dest });
+      if (!usable.some((m) => m.id === chosenMode!.id)) {
+        chosenMode = undefined;
+        blockedReason = '原定方式眼下走不通';
+      } else if (chosenMode.id === 'plane' && this.noFly()) {
+        chosenMode = undefined;
+        blockedReason = '眼下盘缠吃紧，暂不坐飞机';
+      } else if (chosenMode.id === 'car' && !this.effectiveHasLicense()) {
+        chosenMode = undefined;
+        blockedReason = '眼下未持有效驾照';
+      } else if (afford && !afford(chosenMode)) {
+        chosenMode = undefined;
+        blockedReason = `眼下盘缠不够买${plannedMode!.name}`;
+      }
+    }
+    if (plannedMode && !chosenMode && dest) {
+      const km = distanceKm(here, dest);
+      const afford = this.affordMode(km, 0.5, here.country !== dest.country, { from: here, to: dest });
+      const fallback = pickMode(here, dest, km, Math.random, this.isTight(), this.noFly(), afford, !this.effectiveHasLicense(), this.effectiveLifeEnergy());
+      if (!fallback) {
+        this.st = { ...this.st, announceDepartOn: null, announceCityId: null, announceModeId: null, announceModeWord: null, announceReturn: false };
+        this.persist();
+        await this.push(
+          'journey.stay',
+          `announce-blocked-${moment.dateKey}-${dest.id}`,
+          `本来约好今天去${dest.name}（原计划坐${plannedMode.name}），但${blockedReason}，其他方式也暂时买不起，只好先留在${here.name}。`,
+          'debounce',
+        );
+        return;
+      }
+      chosenMode = fallback;
+      await this.push(
+        'journey.departing',
+        `announce-fallback-${moment.dateKey}-${dest.id}`,
+        `原定今天坐${plannedMode.name}去${dest.name}，但${blockedReason}，已改乘${fallback.name}出发。`,
+        'debounce',
+      );
+    }
+    this.st = { ...this.st, announceDepartOn: null, announceCityId: null, announceModeId: null, announceModeWord: null, announceReturn: false };
+    this.persist();
+    await this.moveOn(now, here, {
+      ...(dest ? { to: dest } : {}),
+      ...(chosenMode ? { mode: chosenMode } : {}),
+      ...(chosenMode && plannedMode && chosenMode.id === plannedMode.id && plannedWord ? { modeWord: plannedWord } : {}),
+    });
+  }
+
   private async askToDepart(now: Date): Promise<void> {
     if (this.st.phase === 'home' && this.sickUntil().untilMs > this.realNow().getTime()) return;
     const cur = this.st.ask;
@@ -2487,13 +2601,20 @@ export class JourneyWorld implements World {
     const now = this.worldNow();
 
     if (!ok) {
-      this.st = { ...this.st, ask: null, askNoAt: now.toISOString() };
+      this.st = {
+        ...this.st,
+        ask: null,
+        askNoAt: now.toISOString(),
+        ...(a.kind === 'away_depart'
+          ? { announceDepartOn: null, announceCityId: null, announceModeId: null, announceModeWord: null, announceReturn: false }
+          : {}),
+      };
       this.persist();
-      const where = this.cityName(a.cityId);
+      const where = a.kind === 'away_depart' ? '这一趟' : this.cityName(a.cityId);
       await this.push(
         'journey.ask',
         `ask-no-${a.askedAt}`,
-        `他答了「不好」：${where}这一趟先不去。`
+        `他答了「不好」：${where}先不去。`
         + '\n（不是被拒绝，是这会儿不走。过一天她可能还会再问一次，也可能换个地方问。）',
         'flush',
       );
@@ -2502,6 +2623,12 @@ export class JourneyWorld implements World {
 
     this.st = { ...this.st, ask: null, askNoAt: null };
     this.persist();
+
+    // 单 41 退修：用户主动确认了异地预告，消费持久待确认并执行那一趟。
+    if (a.kind === 'away_depart') {
+      await this.executeAnnouncedDeparture(now);
+      return;
+    }
 
     if (a.kind === 'depart') {
       const city = cityById(a.cityId);
@@ -2736,7 +2863,8 @@ export class JourneyWorld implements World {
      * 不重新计时也不换新号（防止重复退款被 Life 当成重放拒绝）。
      */
     const resumeLock = this.st.pendingLegCancel;
-    if (leg && resumeLock?.legId === leg.id) {
+    // 单 41 退修：failed（永久拒因/金额不符已判定）不再续跑撤改，放行正常到站。
+    if (leg && resumeLock?.legId === leg.id && resumeLock.phase !== 'failed') {
       const dest = resumeLock.destId === null || !resumeLock.destId
         ? null
         : this.cityOrNull(resumeLock.destId);
@@ -3030,9 +3158,14 @@ export class JourneyWorld implements World {
   private async arrive(now: Date, leg: Journey): Promise<void> {
     // 单 41：撤改单飞锁期间冻结到站结算，绝不一边退票一边把人算成已到站。
     const cancelLock = this.st.pendingLegCancel;
-    if (cancelLock && cancelLock.legId === leg.id && cancelLock.phase !== 'failed') {
-      this.log?.info(`在途撤改进行中（${cancelLock.phase ?? 'refunding'}），冻结到站结算，等退款回执收口。`);
-      return;
+    if (cancelLock && cancelLock.legId === leg.id) {
+      if (cancelLock.phase !== 'failed') {
+        this.log?.info(`在途撤改进行中（${cancelLock.phase ?? 'refunding'}），冻结到站结算，等退款回执收口。`);
+        return;
+      }
+      // 单 41 退修：永久拒因/金额不符已落定，解除冻结照常到站结算。
+      this.st = { ...this.st, pendingLegCancel: null, pendingLegRedirect: null };
+      this.persist();
     }
     const { to } = citiesOf(leg);
     if (!to) {
@@ -3477,11 +3610,20 @@ export class JourneyWorld implements World {
     await this.advanceBeats(now, here, moment.decimal, moment.dateKey);
     this.cleanupSpendTickets?.();
     const schedToday = resolveDaySchedule(this.cfg);
+    // 单 41 退修：重启后从持久化的可重试记录恢复等待态（内存标志不落盘）。
+    const pbdToday = this.st.pendingBreakfastDelivery;
+    if (pbdToday && pbdToday.dateKey === moment.dateKey && pbdToday.cityId === here.id) {
+      this.breakfastAttemptPendingKey = pbdToday.periodKey;
+    }
     const pendingKey = this.breakfastAttemptPendingKey;
     const breakfastConfirmed = pendingKey ? isBreakfastConfirmed(this, moment.dateKey, here.id) : true;
     const breakfastTimedOut = Boolean(pendingKey) && moment.decimal >= schedToday.lunchHour - 0.5;
     if (breakfastTimedOut) {
       this.breakfastAttemptPendingKey = null;
+      if (pbdToday && pbdToday.dateKey === moment.dateKey) {
+        this.st = { ...this.st, pendingBreakfastDelivery: null };
+        this.persist();
+      }
       this.log?.info('早餐超时放行：早饭投递未获确认，已过午饭前半小时，不再等这顿，照常处理离店。');
     }
     const breakfastHolds = Boolean(pendingKey) && !breakfastConfirmed && !breakfastTimedOut;
@@ -3751,17 +3893,12 @@ export class JourneyWorld implements World {
       // 等你模式下前一天已经预告了今天回家：按约定执行返程，不再被后续 overWeeks 二次延迟。
       if (this.st.announceDepartOn && this.st.announceDepartOn !== moment.dateKey && this.st.announceReturn) {
         await this.flushPendingStayReview(now, here, moment.decimal, moment.dateKey, lifeSch);
-        const reason = this.st.returnReason ?? 'done';
-        this.st = {
-          ...this.st,
-          announceDepartOn: null,
-          announceCityId: null,
-          announceModeId: null,
-          announceModeWord: null,
-          announceReturn: false,
-        };
-        this.persist();
-        await this.goHome(now, here, reason);
+        // 单 41 退修：ask_user 异地返程预告也必须先经用户确认，不得次日自动发车。
+        if (resolveDepartMode(this.cfg) === 'ask_user') {
+          await this.requestAwayDepartConfirm(now);
+          return;
+        }
+        await this.executeAnnouncedDeparture(now);
         return;
       }
 
@@ -3787,76 +3924,22 @@ export class JourneyWorld implements World {
       if (this.st.announceDepartOn) {
         if (this.st.announceDepartOn !== moment.dateKey) {
           await this.flushPendingStayReview(now, here, moment.decimal, moment.dateKey, lifeSch);
-          if (this.st.announceReturn) {
-            const reason = this.st.returnReason ?? 'done';
-            this.st = {
-              ...this.st,
-              announceDepartOn: null,
-              announceCityId: null,
-              announceModeId: null,
-              announceModeWord: null,
-              announceReturn: false,
-            };
-            this.persist();
-            await this.goHome(now, here, reason);
+          // 单 41 退修：ask_user 远程预告不是随机公告 —— 先挂持久确认卡，等用户确认回调再执行。
+          if (resolveDepartMode(this.cfg) === 'ask_user') {
+            await this.requestAwayDepartConfirm(now);
             return;
           }
-          const dest = this.st.announceCityId ? this.cityOrNull(this.st.announceCityId) : null;
-          const plannedMode = this.st.announceModeId ? modeById(this.st.announceModeId as ModeId) : undefined;
-          const plannedWord = this.st.announceModeWord ?? undefined;
-          let chosenMode = plannedMode;
-          let blockedReason = '';
-          if (dest && chosenMode) {
-            const km = distanceKm(here, dest);
-            const usable = usableModesFor(here, dest, km);
-            const afford = this.affordMode(km, 0.5, here.country !== dest.country, { from: here, to: dest });
-            if (!usable.some((m) => m.id === chosenMode!.id)) {
-              chosenMode = undefined;
-              blockedReason = '原定方式眼下走不通';
-            } else if (chosenMode.id === 'plane' && this.noFly()) {
-              chosenMode = undefined;
-              blockedReason = '眼下盘缠吃紧，暂不坐飞机';
-            } else if (chosenMode.id === 'car' && !this.effectiveHasLicense()) {
-              chosenMode = undefined;
-              blockedReason = '眼下未持有效驾照';
-            } else if (afford && !afford(chosenMode)) {
-              chosenMode = undefined;
-              blockedReason = `眼下盘缠不够买${plannedMode!.name}`;
-            }
-          }
-          if (plannedMode && !chosenMode && dest) {
-            const km = distanceKm(here, dest);
-            const afford = this.affordMode(km, 0.5, here.country !== dest.country, { from: here, to: dest });
-            const fallback = pickMode(here, dest, km, Math.random, this.isTight(), this.noFly(), afford, !this.effectiveHasLicense(), this.effectiveLifeEnergy());
-            if (!fallback) {
-              this.st = { ...this.st, announceDepartOn: null, announceCityId: null, announceModeId: null, announceModeWord: null, announceReturn: false };
-              this.persist();
-              await this.push(
-                'journey.stay',
-                `announce-blocked-${moment.dateKey}-${dest.id}`,
-                `本来约好今天去${dest.name}（原计划坐${plannedMode.name}），但${blockedReason}，其他方式也暂时买不起，只好先留在${here.name}。`,
-                'debounce',
-              );
-              return;
-            }
-            chosenMode = fallback;
-            await this.push(
-              'journey.departing',
-              `announce-fallback-${moment.dateKey}-${dest.id}`,
-              `原定今天坐${plannedMode.name}去${dest.name}，但${blockedReason}，已改乘${fallback.name}出发。`,
-              'debounce',
-            );
-          }
-          this.st = { ...this.st, announceDepartOn: null, announceCityId: null, announceModeId: null, announceModeWord: null, announceReturn: false };
-          this.persist();
-          await this.moveOn(now, here, {
-            ...(dest ? { to: dest } : {}),
-            ...(chosenMode ? { mode: chosenMode } : {}),
-            ...(chosenMode && plannedMode && chosenMode.id === plannedMode.id && plannedWord ? { modeWord: plannedWord } : {}),
-          });
+          await this.executeAnnouncedDeparture(now);
           return;
         }
         // 今天刚宣布或约好的次日行程：当天不再重摇也不提前发车，继续过完今日城内日程。
+      } else if (departMode === 'ask_user') {
+        // 单 41 退修：异地 ask_user 不做随机公告/自动发车 —— 待够了就发问，在家/异地都要用户确认。
+        if (stayedLongEnough && !this.cfg.waitMode) {
+          await this.flushPendingStayReview(now, here, moment.decimal, moment.dateKey, lifeSch);
+          await this.askToDepart(now);
+          return;
+        }
       } else {
         if (stayedLongEnough && Math.random() < GO_HOME_CHANCE) {
           await this.flushPendingStayReview(now, here, moment.decimal, moment.dateKey, lifeSch);
@@ -3886,6 +3969,7 @@ export class JourneyWorld implements World {
 
     if (
       departMode !== 'pet_decide'
+      && departMode !== 'ask_user'
       && !this.st.pendingReturnChoice
       && this.cfg.waitMode
       && this.st.decidedOn === moment.dateKey
@@ -4671,7 +4755,7 @@ export class JourneyWorld implements World {
     const mode = opts.mode
       ?? this.pledgedMode(target ? null : (pledge ?? this.pledgeFor(to)), from, to, km)
       ?? pickMode(from, to, km, Math.random, this.isTight(), this.noFly() || willingNoFly, this.affordMode(km, 0.5, from.country !== to.country, { from, to }), !this.effectiveHasLicense(), this.effectiveLifeEnergy());
-    if (mode && mode.id === 'plane' && willingNoFly && !willExempt) {
+    if (mode && mode.id === 'plane' && (willingNoFly || this.noFly()) && !willExempt) {
       if (pledge) {
         this.dropPledge(now, `去${to.name}那趟当前旅费档位不坐飞机，跟${this.whoOfPledge(pledge)}说好的那趟只能算了。`);
       } else {
@@ -4738,6 +4822,8 @@ export class JourneyWorld implements World {
 
     if (mode.id === 'car') {
       if (!nextCar) {
+        // 单 41 退修：本腿新租标记（local/内置/外部都算），撤改只释放本腿新租、保留既有车。
+        Object.assign(leg, { carRentedHere: true });
         const fuel: 'oil' | 'ev' = Math.random() < 0.4 ? 'ev' : 'oil';
         if (externalRv) {
           nextCar = {
@@ -4983,7 +5069,10 @@ export class JourneyWorld implements World {
     if (!this.suppressDeferredFlush) {
       const pending = this.deferredTransportTickets;
       this.deferredTransportTickets = [];
-      for (const t of pending) writeLifeSpendTicketFile(this.opts.dataDir, t.id, t.amount, t.note);
+      // 单 41 退修：交通票走能回分账终态的 life-pending 渠道（旧 life-spend 仅兼容存量）。
+      for (const t of pending) {
+        writeTransportBuyTicket(this.opts.dataDir, t.id, t.amount, t.note, this.realNow().toISOString());
+      }
     }
     return true;
   }
@@ -5253,13 +5342,11 @@ export class JourneyWorld implements World {
     const leg = this.st.leg;
     if (!leg || leg.paidVia !== 'life') return;
     if (typeof this.hasLifeSpendChannel === 'function' && !this.hasLifeSpendChannel()) return;
-    const receipts = readTerminalReceipts(this.opts.dataDir);
-    const hasReceipt = (id: string): boolean => receipts.some((l) => l.receipt.pendingId === id);
+    const nowIso = this.realNow().toISOString();
     const ensure = (id: string | undefined, amount: number | undefined, note: string): void => {
       if (!id || !Number.isFinite(amount)) return;
-      if (existsSync(join(this.opts.dataDir, 'life-spend', `${id}.json`))) return;
-      if (hasReceipt(id)) return;
-      writeLifeSpendTicketFile(this.opts.dataDir, id, amount ?? 0, note);
+      // writeTransportBuyTicket 自带稳定 ID 幂等：已有票/终态回执/旧渠道记录都不重发。
+      writeTransportBuyTicket(this.opts.dataDir, id, amount ?? 0, note, nowIso);
     };
     if (leg.spendPendingId && leg.origTicketStatus === 'pending') {
       ensure(leg.spendPendingId, leg.ticketFare ?? leg.fare, '路费');
@@ -5269,13 +5356,58 @@ export class JourneyWorld implements World {
     }
   }
 
+  /** 某张票的终态：先查新渠道终态回执，再兼容旧 life-spend 简表（含份额）。 */
+  private transportTerminalOf(id: string | undefined): {
+    status: 'applied' | 'rejected';
+    ownPaid?: number; allowancePaid?: number; reason?: string;
+    fromLegacy: boolean;
+  } | null {
+    if (!id) return null;
+    const loc = readTerminalReceipts(this.opts.dataDir).find((l) => l.receipt.pendingId === id);
+    if (loc) {
+      return {
+        status: loc.receipt.status,
+        ...(Number.isFinite(loc.receipt.ownPaid) ? { ownPaid: loc.receipt.ownPaid } : {}),
+        ...(Number.isFinite(loc.receipt.allowancePaid) ? { allowancePaid: loc.receipt.allowancePaid } : {}),
+        ...(loc.receipt.reason ? { reason: loc.receipt.reason } : {}),
+        fromLegacy: false,
+      };
+    }
+    const legacy = readLegacySpendStatus(this.opts.dataDir, id);
+    if (legacy.settled) {
+      const shares = readLifePendingPaymentShares(this.opts.dataDir, id) ?? {};
+      return {
+        status: legacy.settled,
+        ...(shares.ownPaid !== undefined ? { ownPaid: shares.ownPaid } : {}),
+        ...(shares.allowancePaid !== undefined ? { allowancePaid: shares.allowancePaid } : {}),
+        ...(legacy.reason ? { reason: legacy.reason } : {}),
+        fromLegacy: true,
+      };
+    }
+    return null;
+  }
+
+  private paidTotalsOf(leg: Journey, which: 'buy' | 'car'): { own: number; allow: number; total: number } {
+    if (which === 'buy') {
+      const own = Number.isFinite(leg.ownPaid) ? (leg.ownPaid as number) : 0;
+      const allow = Number.isFinite(leg.allowancePaid) ? (leg.allowancePaid as number) : 0;
+      const total = own + allow > 0 ? own + allow : Math.round(leg.ticketFare ?? leg.fare ?? 0);
+      return { own, allow, total };
+    }
+    const own = Number.isFinite(leg.carOwnPaid) ? (leg.carOwnPaid as number) : 0;
+    const allow = Number.isFinite(leg.carAllowancePaid) ? (leg.carAllowancePaid as number) : 0;
+    const total = own + allow > 0 ? own + allow : Math.round(leg.carFare ?? 0);
+    return { own, allow, total };
+  }
+
   /**
-   * 原票/租车票终态先持久化到 leg（含实付份额），再归档回执文件。
-   * 住宿对账器已经跳过 lp-tr-*，所以只有这里消费交通回执。
+   * 撤改前的原票/租车票终态：新渠道 receipts 与旧 life-spend 简表都读；
+   * 买票和租车票各自独立回写正确份额字段（都用 ownPaid/allowancePaid），先落盘再归档。
    */
   private captureTransportOrigReceipt(leg: Journey): void {
     const matched: { loc: (ReturnType<typeof readTerminalReceipts>[number]) }[] = [];
     const snapshot = { ...leg };
+    let changed = false;
     for (const loc of readTerminalReceipts(this.opts.dataDir)) {
       const rc = loc.receipt;
       const isBuy = rc.pendingId === leg.spendPendingId;
@@ -5290,13 +5422,36 @@ export class JourneyWorld implements World {
           }
         : {
             origCarStatus: rc.status,
-            ...(Number.isFinite(rc.ownBack) ? { carOwnPaid: rc.ownBack } : {}),
-            ...(Number.isFinite(rc.allowBack) ? { carAllowancePaid: rc.allowBack } : {}),
+            ...(Number.isFinite(rc.ownPaid) ? { carOwnPaid: rc.ownPaid } : {}),
+            ...(Number.isFinite(rc.allowancePaid) ? { carAllowancePaid: rc.allowancePaid } : {}),
             ...(typeof rc.reason === 'string' && rc.reason ? { carReason: rc.reason } : {}),
           });
       matched.push({ loc });
+      changed = true;
     }
-    if (!matched.length) return;
+    // 旧 life-spend 渠道兼容：读简表 + Life pendingPayments 份额，绝不换渠道重扣。
+    const legacyTerm = (id: string | undefined, isCar: boolean): void => {
+      if (!id) return;
+      const t = this.transportTerminalOf(id);
+      if (!t || !t.fromLegacy) return;
+      Object.assign(leg, isCar
+        ? {
+            origCarStatus: t.status,
+            ...(t.ownPaid !== undefined ? { carOwnPaid: t.ownPaid } : {}),
+            ...(t.allowancePaid !== undefined ? { carAllowancePaid: t.allowancePaid } : {}),
+            ...(t.reason ? { carReason: t.reason } : {}),
+          }
+        : {
+            origTicketStatus: t.status,
+            ...(t.ownPaid !== undefined ? { ownPaid: t.ownPaid } : {}),
+            ...(t.allowancePaid !== undefined ? { allowancePaid: t.allowancePaid } : {}),
+            ...(t.reason ? { ticketReason: t.reason } : {}),
+          });
+      changed = true;
+    };
+    legacyTerm(leg.spendPendingId, false);
+    legacyTerm(leg.carSpendPendingId, true);
+    if (!changed) return;
     /*
      * 单 41 返修：先把状态与份额/拒因落盘，只有 persist 成功才归档回执。
      * persist 失败则回滚内存、保留回执文件，下一轮巡检重试，绝不丢凭据。
@@ -5311,9 +5466,11 @@ export class JourneyWorld implements World {
     for (const { loc } of matched) archiveConsumedReceipt(this.opts.dataDir, loc.filePath, loc.source);
   }
 
-  /** 用持久化的稳定 ID 发票；崩溃后重入见文件已在不重发，绝不换新号。 */
+  /** 用持久化的稳定 ID 发票；已到终态就不发；崩溃后重入见文件已在不重发，绝不换新号。 */
   private writeTransportRefundTicket(leg: Journey, id: string, refundKey: string, refPendingId: string, amount: number): void {
     if (existsSync(pendingTicketPath(this.opts.dataDir, id))) return;
+    // 先查终态：已有终态回执（含拒回执）就不再重投/补票。
+    if (readTerminalReceipts(this.opts.dataDir).some((l) => l.receipt.pendingId === id)) return;
     const ticket: PendingTicket = {
       id,
       at: this.realNow().toISOString(),
@@ -5329,7 +5486,7 @@ export class JourneyWorld implements World {
     writePendingTicket(this.opts.dataDir, ticket);
   }
 
-  /** 撤改结清：解锁、清腿，回 home 或从 leg.fromId 改道。 */
+  /** 撤改结清：解锁、清腿，持久化改道意图，再回 home 或从 leg.fromId 改道。 */
   private async finishLegCancel(
     now: Date,
     leg: Journey,
@@ -5338,17 +5495,28 @@ export class JourneyWorld implements World {
     modeWord: string,
     how: 'none' | 'local' | 'life',
     archiveAfter?: ReturnType<typeof readTerminalReceipts>,
+    mode?: TravelMode | null,
   ): Promise<{ text: string; isError?: boolean }> {
     const back = how === 'local'
       ? Math.max(0, Math.round((leg.ticketFare ?? leg.fare ?? 0) + (leg.carFare ?? 0)))
       : 0;
+    const snapshot = this.st;
+    const home = this.activeReturnHome();
+    const isHome = !dest || dest.id === home.city?.id;
     this.st = {
       ...this.st,
       phase: 'staying',
       hereId: from.id,
       leg: null,
-      car: leg.carSpendPendingId ? null : this.st.car,
+      // 单 41 退修：只释放本腿新租的车，保留此前已有租车。
+      car: leg.carRentedHere ? null : this.st.car,
       pendingLegCancel: null,
+      pendingLegRedirect: {
+        destId: isHome ? null : dest!.id,
+        ...(mode?.id ? { modeId: mode.id } : {}),
+        ...(modeWord.trim() ? { modeWord: modeWord.trim() } : {}),
+        startedRealMs: now.getTime(),
+      },
       ...(back > 0 ? { spent: Math.max(0, this.st.spent - back) } : {}),
       lastBeatKey: null,
       sentBeatKeys: [],
@@ -5361,29 +5529,102 @@ export class JourneyWorld implements World {
       announceModeWord: null,
       announceReturn: false,
     };
-    if (!this.persist()) return { text: '撤改状态没能落盘，先原地停住，不会重复扣退。', isError: true };
+    if (!this.persist()) {
+      // 单 41 退修：最终保存失败必须完整回滚内存，与盘上旧状态保持一致。
+      this.st = snapshot;
+      this.log?.warn('撤改结清落盘失败，内存回滚到盘上旧状态，下轮重试。');
+      return { text: '撤改状态没能落盘，先原地停住，不会重复扣退。', isError: true };
+    }
     // 单 41 返修：解锁/份额落盘成功后才归档退款回执；失败则回执留着下轮重试。
     for (const loc of archiveAfter ?? []) archiveConsumedReceipt(this.opts.dataDir, loc.filePath, loc.source);
     void this.syncHubJourneyProfile?.(true);
-    const home = this.activeReturnHome();
     const refundNote = how === 'local'
       ? `本地账上把 ${back} 元路费/租车费冲减回去了。`
       : how === 'life'
-        ? '车票（含内置租车）已按原账户份额退回。'
+        ? '车票/租车已按原账户份额退回。'
         : '这一趟没产生实际扣款，无需退款。';
-    if (!dest || dest.id === home.id) {
-      await this.goHome(now, from, 'called', { travelMode: 'instant' });
-      return { text: `已经把这一趟撤了，从${from.name}立刻回${home.name}。${refundNote}` };
+    const moved = await this.executePendingLegRedirect(now);
+    if (isHome) {
+      return {
+        text: moved
+          ? `已经把这一趟撤了，从${from.name}立刻回${home.city?.name ?? home.id}。${refundNote}`
+          : `这一趟撤了，但回程还没走成，先留在${from.name}（意图已记下，下一轮继续）。${refundNote}`,
+      };
     }
-    await this.moveOn(now, from, { to: dest, ...(modeWord.trim() ? { modeWord } : {}) });
-    return { text: `这一趟撤了，从${from.name}改道去${dest.name}。${refundNote}` };
+    return {
+      text: moved
+        ? `这一趟撤了，从${from.name}改道去${dest!.name}。${refundNote}`
+        : `这一趟撤了，但改道去${dest!.name}没走成，先留在${from.name}（意图已记下，下一轮继续）。${refundNote}`,
+      ...(moved ? {} : { isError: true }),
+    };
+  }
+
+  /** 执行/续跑已持久化的撤改后改道意图，直到真正完成才清掉。 */
+  private async executePendingLegRedirect(now: Date): Promise<boolean> {
+    const pr = this.st.pendingLegRedirect;
+    if (!pr) return false;
+    const home = this.activeReturnHome();
+    const dest = pr.destId ? this.cityOrNull(pr.destId) : null;
+    const from = this.cityOrNull(this.st.hereId) ?? this.resolveHome().city;
+    if (!dest || dest.id === (home.city?.id ?? '')) {
+      await this.goHome(now, from, 'called', { travelMode: 'instant' });
+      const okHome = this.st.phase === 'home' || this.st.phase === 'staying';
+      if (okHome) {
+        this.st = { ...this.st, pendingLegRedirect: null };
+        this.persist();
+      }
+      return okHome;
+    }
+    const mode = pr.modeId ? modeById(pr.modeId as ModeId) ?? undefined : undefined;
+    await this.moveOn(now, from, {
+      to: dest,
+      ...(mode ? { mode } : {}),
+      ...(pr.modeWord ? { modeWord: pr.modeWord } : {}),
+    });
+    const ok = this.st.phase === 'traveling' && Boolean(this.st.leg);
+    if (ok) {
+      this.st = { ...this.st, pendingLegRedirect: null };
+      this.persist();
+    }
+    return ok;
+  }
+
+  /** 解析用户点名的交通方式并校验：非法/走不通/禁飞/没钱都在撤改前拒绝，绝不随机换方式。 */
+  private resolveModeWordForLeg(from: City, dest: City, modeWord: string): { mode?: TravelMode; error?: string } {
+    const wanted = modeWord.trim();
+    if (!wanted) return {};
+    const id = modeIdOf(wanted);
+    if (!id) return { error: `「${wanted}」不是她认得的交通方式，撤改未执行。` };
+    const km = Math.round(distanceKm(from, dest));
+    const usable = usableModesFor(from, dest, km);
+    const mode = usable.find((m) => m.id === id);
+    if (!mode) {
+      const why = modeById(id);
+      const reason = why && why.maxKm && km > why.maxKm
+        ? `${km} 公里，${why.name}跑不了这么远`
+        : why?.needs === 'air' ? '没有机场'
+          : why?.needs === 'rail' ? '不通铁路'
+            : why?.needs === 'port' ? '没有码头'
+              : '这条路线走不通';
+      return { error: `改道坐不了${why?.name ?? wanted}：${reason}。撤改未执行。` };
+    }
+    if (mode.id === 'plane' && this.noFly()) return { error: '眼下盘缠吃紧不坐飞机，撤改未执行。' };
+    if (mode.id === 'car' && !this.effectiveHasLicense()) return { error: '还没考下驾照，不能自驾，撤改未执行。' };
+    const afford = this.affordMode(km, 0.5, from.country !== dest.country, { from, to: dest });
+    if (afford && !afford(mode)) return { error: `钱不够坐${mode.name}，撤改未执行。` };
+    return { mode };
   }
 
   /**
    * 在途改道/回家的统一入口（单 41）：
    * 15 分钟内按购票期 paidVia 分流退票，冻结到站与重复撤改；退款成功后崩溃复用原 ID。
    */
-  private async cancelLegAndRedirect(now: Date, dest: City | null, modeWord: string): Promise<{ text: string; isError?: boolean }> {
+  private async cancelLegAndRedirect(
+    now: Date,
+    dest: City | null,
+    modeWord: string,
+    mode?: TravelMode | null,
+  ): Promise<{ text: string; isError?: boolean }> {
     const leg = this.st.leg;
     if (!leg) return { text: '这一段已经不在路上了，没得撤。', isError: true };
     const from = this.cityOrNull(leg.fromId);
@@ -5391,15 +5632,31 @@ export class JourneyWorld implements World {
     if (leg.crossCityCharter || leg.externalRideId) {
       return { text: '这是外部包车/房车那一段，中途撤改不了 —— 等落地再说。', isError: true };
     }
-    const realNowMs = this.realNow().getTime();
-    if (!isWithinCancelWindow(realNowMs, leg.departedRealMs)) {
-      return { text: '这一趟已经开出 15 分钟以上，过了安全撤改窗口，只能等落地再改。', isError: true };
-    }
     const plan = refundPlanForLeg(leg);
     if (plan.mode === 'refuse') return { text: plan.reason ?? '这张票不能安全自动退。', isError: true };
 
-    // 单飞锁：先落盘，失败完整回滚内存，零脏票零重复撤改。
+    const realNowMs = this.realNow().getTime();
     const existing = this.st.pendingLegCancel?.legId === leg.id ? this.st.pendingLegCancel : null;
+    // 单 41 退修：只对新建锁验 15 分钟窗口；重启后的旧锁绝不重验，避免超窗永冻。
+    if (!existing && !isWithinCancelWindow(realNowMs, leg.departedRealMs)) {
+      return { text: '这一趟已经开出 15 分钟以上，过了安全撤改窗口，只能等落地再改。', isError: true };
+    }
+    // 目标城/方式在撤票前解析校验：非法或走不通不得先撤票再宣称成功。
+    const effectiveWord = modeWord.trim();
+    const effectiveDest = existing?.destId !== undefined
+      ? (existing.destId === null ? null : (cityById(existing.destId) ?? dest))
+      : dest;
+    let resolvedMode: TravelMode | null | undefined = mode ?? (effectiveWord ? undefined : null);
+    const homeCityNow = this.activeReturnHome().city ?? this.resolveHome().city;
+    if (effectiveDest && effectiveDest.id !== homeCityNow.id) {
+      if (!resolvedMode && existing?.modeId) resolvedMode = modeById(existing.modeId as ModeId) ?? null;
+      if (resolvedMode === undefined && effectiveWord) {
+        const rm = this.resolveModeWordForLeg(from, effectiveDest, effectiveWord);
+        if (rm.error) return { text: rm.error, isError: true };
+        resolvedMode = rm.mode ?? null;
+      }
+    }
+    const lockModeWord = existing?.modeWord ?? effectiveWord;
     const lock = existing ?? {
       legId: leg.id,
       refundPendingId: transportRefundId(leg.id),
@@ -5407,8 +5664,9 @@ export class JourneyWorld implements World {
       ...(leg.carSpendPendingId ? { carRefundPendingId: transportCarRefundId(leg.id) } : {}),
       startedRealMs: realNowMs,
       phase: 'refunding' as const,
-      destId: dest?.id ?? null,
-      modeWord,
+      destId: effectiveDest?.id ?? null,
+      ...(resolvedMode?.id ? { modeId: resolvedMode.id } : {}),
+      modeWord: lockModeWord,
     };
     if (!existing) {
       const old = this.st;
@@ -5420,50 +5678,77 @@ export class JourneyWorld implements World {
     }
 
     if (plan.mode === 'none' || plan.mode === 'local') {
-      return await this.finishLegCancel(now, leg, from, dest, modeWord, plan.mode);
+      return await this.finishLegCancel(now, leg, from, effectiveDest, lockModeWord, plan.mode, undefined, resolvedMode);
     }
 
-    // life：原票终态先持久化再归档；原票未决时绝不能删原票文件。
+    // life：车票与租车票各自独立跟踪终态（pending/applied/rejected 与各自实付份额）。
     this.captureTransportOrigReceipt(leg);
-    let origStatus = leg.origTicketStatus ?? 'pending';
-    if (origStatus === 'pending') {
+    const buyStatus = leg.spendPendingId ? (leg.origTicketStatus ?? 'pending') : null;
+    const carStatus = leg.carSpendPendingId ? (leg.origCarStatus ?? 'pending') : null;
+    if (buyStatus === 'pending' || carStatus === 'pending') {
       this.st = { ...this.st, pendingLegCancel: { ...lock, phase: 'awaiting_orig_receipt' } };
       this.persist();
       return {
-        text: `已经把这一趟冻住了：原票还没到终态，不删票、不重复买。等回执到了自动衔接退票，再从${from.name}改道。`,
+        text: `已经把这一趟冻住了：原票/租车票还没到终态，不删票、不重复买。等回执到了自动衔接退票，再从${from.name}改道。`,
       };
     }
-    if (origStatus === 'rejected') {
-      return await this.finishLegCancel(now, leg, from, dest, modeWord, 'none');
+    const buyApplied = buyStatus === 'applied';
+    const carApplied = carStatus === 'applied';
+    if (!buyApplied && !carApplied) {
+      return await this.finishLegCancel(now, leg, from, effectiveDest, lockModeWord, 'none', undefined, resolvedMode);
     }
 
-    // 原票 applied：发起退款。用持久 ID，崩溃重启复用同一号查收/重投。
-    const expected = [lock.refundPendingId, ...(lock.carRefundPendingId ? [lock.carRefundPendingId] : [])];
-    this.writeTransportRefundTicket(leg, lock.refundPendingId, lock.cancelKey, leg.spendPendingId!, leg.ticketFare ?? leg.fare ?? 0);
-    if (lock.carRefundPendingId && leg.carSpendPendingId) {
+    // 只对 applied 的票按各自实付份额发退款；未 applied（拒/无）的绝不多发。
+    const expected: { id: string; refId: string; own: number; allow: number; total: number; label: string }[] = [];
+    if (buyApplied && leg.spendPendingId) {
+      const paid = this.paidTotalsOf(leg, 'buy');
+      expected.push({ id: lock.refundPendingId, refId: leg.spendPendingId, own: paid.own, allow: paid.allow, total: paid.total, label: '车票' });
+    }
+    if (carApplied && leg.carSpendPendingId) {
+      const paid = this.paidTotalsOf(leg, 'car');
+      expected.push({
+        id: lock.carRefundPendingId ?? transportCarRefundId(leg.id),
+        refId: leg.carSpendPendingId, own: paid.own, allow: paid.allow, total: paid.total, label: '租车',
+      });
+    }
+    for (const ex of expected) {
       this.writeTransportRefundTicket(
-        leg, lock.carRefundPendingId, `${lock.cancelKey}:car`, leg.carSpendPendingId, leg.carFare ?? 0,
+        leg, ex.id, ex.label === '租车' ? `${lock.cancelKey}:car` : lock.cancelKey, ex.refId, ex.total,
       );
     }
-    const locs = readTerminalReceipts(this.opts.dataDir).filter((l) => expected.includes(l.receipt.pendingId));
-    const rejected = locs.find((l) => l.receipt.status === 'rejected');
-    if (rejected) {
-      // 真正的永久拒因才解冻结；重投同 ID 已成功态绝不误判成失败。
-      this.st = {
-        ...this.st,
-        pendingLegCancel: { ...lock, phase: 'failed', failureReason: rejected.receipt.reason || '退款被拒' },
-      };
-      this.persist();
-      return { text: `退票被拒（${rejected.receipt.reason || '无原因'}），这一趟不再自动改。请自己定夺。`, isError: true };
+    const locs = readTerminalReceipts(this.opts.dataDir).filter((l) => expected.some((e) => e.id === l.receipt.pendingId));
+    const byId = (id: string) => locs.find((l) => l.receipt.pendingId === id)?.receipt;
+    for (const ex of expected) {
+      const rec = byId(ex.id);
+      if (rec?.status === 'rejected') {
+        const reason = rec.reason || '无原因';
+        this.st = { ...this.st, pendingLegCancel: { ...lock, phase: 'failed', failureReason: `退款被拒：${ex.label} ${reason}` } };
+        this.persist();
+        return { text: `退票被拒（${ex.label}：${reason}），这一趟不再自动改，到站照常结算。请自己定夺。`, isError: true };
+      }
     }
-    const settled = expected.every((id) => locs.some((l) => l.receipt.pendingId === id && l.receipt.status === 'applied'));
-    if (!settled) {
-      this.st = { ...this.st, pendingLegCancel: { ...lock, phase: 'refunding' } };
-      this.persist();
-      return { text: '退票单已经递出，等回执到账后自动完成改道；这段期间不会重复扣退。' };
+    for (const ex of expected) {
+      const rec = byId(ex.id);
+      if (!rec || rec.status !== 'applied') {
+        this.st = { ...this.st, pendingLegCancel: { ...lock, phase: 'refunding' } };
+        this.persist();
+        return { text: '退票单已经递出，等回执到账后自动完成改道；这段期间不会重复扣退。' };
+      }
+      const gotOwn = Number.isFinite(rec.ownBack) ? (rec.ownBack as number) : 0;
+      const gotAllow = Number.isFinite(rec.allowBack) ? (rec.allowBack as number) : 0;
+      const gotTotal = Math.round((gotOwn + gotAllow) * 100) / 100;
+      const expTotal = Math.round(ex.total * 100) / 100;
+      const amountOk = (ex.own + ex.allow) > 0
+        ? Math.abs(gotOwn - ex.own) <= 0.005 && Math.abs(gotAllow - ex.allow) <= 0.005
+        : Math.abs(gotTotal - expTotal) <= 0.005;
+      if (!amountOk) {
+        const reason = `实退 ${gotTotal}（自有 ${gotOwn}/零花 ${gotAllow}）与实付 ${expTotal}（自有 ${ex.own}/零花 ${ex.allow}）不一致`;
+        this.st = { ...this.st, pendingLegCancel: { ...lock, phase: 'failed', failureReason: `退款金额不符：${ex.label} ${reason}` } };
+        this.persist();
+        return { text: `退票金额对不上（${ex.label}）：${reason}。这一趟不会宣称已全退，到站照常结算。`, isError: true };
+      }
     }
-    // 全部结清：份额与解锁先落盘，成功后才归档退款回执（避免归档了却没解锁）。
-    return await this.finishLegCancel(now, leg, from, dest, modeWord, 'life', locs);
+    return await this.finishLegCancel(now, leg, from, effectiveDest, lockModeWord, 'life', locs, resolvedMode);
   }
 
   private async goTo(cityName: string, modeWord: string, when?: string): Promise<{ text: string; isError?: boolean }> {
@@ -5560,7 +5845,15 @@ export class JourneyWorld implements World {
       const homeCity = this.activeReturnHome().city ?? this.resolveHome().city;
       const inWindow = isWithinCancelWindow(this.realNow().getTime(), this.st.leg.departedRealMs);
       if (dest.id === homeCity.id || inWindow) {
-        return await this.cancelLegAndRedirect(now, dest.id === homeCity.id ? null : dest, modeWord);
+        // 单 41 退修：改道前先解析并校验指定交通方式，非法/走不通/禁飞/没钱直接拒绝。
+        let resolved: TravelMode | undefined;
+        if (dest.id !== homeCity.id && modeWord.trim()) {
+          const fromCity = cityById(this.st.leg.fromId) ?? homeCity;
+          const rm = this.resolveModeWordForLeg(fromCity, dest, modeWord);
+          if (rm.error) return { text: rm.error, isError: true };
+          resolved = rm.mode;
+        }
+        return await this.cancelLegAndRedirect(now, dest.id === homeCity.id ? null : dest, modeWord, resolved);
       }
     }
 
@@ -6279,6 +6572,9 @@ export class JourneyWorld implements World {
     const usable = usableModesFor(from, to, km);
     const mode = usable.find((m) => m.id === pledge.modeId);
     if (!mode) return null;
+    // 单 41 退修：约定里记的走法也要服从禁飞/驾照，不能绕过 pickMode 的约束。
+    if (mode.id === 'plane' && this.noFly()) return null;
+    if (mode.id === 'car' && !this.effectiveHasLicense()) return null;
     const afford = this.affordMode(km, 0.5, from.country !== to.country, { from, to });
     if (afford && !afford(mode)) return null;
     return mode;
