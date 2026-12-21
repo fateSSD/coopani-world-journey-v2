@@ -466,6 +466,11 @@ export interface PendingSettleNight {
   readonly retryCount?: number;
   readonly lastRejectReason?: string;
   readonly lastAttemptId?: string;
+  /**
+   * 单 37 终验返修 P0：三次上限耗尽且同宿仍有未住实付可退时，欠额转入休眠待退款态。
+   * 休眠期间巡检/重启只保留欠额依据、不发票；退款到账回执落地才唤醒并预留一次新尝试。
+   */
+  readonly awaitingRefund?: boolean;
 }
 
 export interface StayLodging {
@@ -1159,6 +1164,7 @@ function normalizeStayLodging(raw: unknown, depth = 0): StayLodging | null {
       let retryCount: number | undefined;
       let lastRejectReason: string | undefined;
       let lastAttemptId: string | undefined;
+      let awaitingRefund: boolean | undefined;
       if (typeof rawItem === 'string') {
         dk = rawItem.trim().slice(0, 40);
       } else if (rawItem && typeof rawItem === 'object' && !Array.isArray(rawItem)) {
@@ -1169,6 +1175,7 @@ function normalizeStayLodging(raw: unknown, depth = 0): StayLodging | null {
         if (Number.isFinite(Number(r.retryCount)) && Number(r.retryCount) >= 0) retryCount = Math.floor(Number(r.retryCount));
         if (typeof r.lastRejectReason === 'string' && r.lastRejectReason) lastRejectReason = r.lastRejectReason.slice(0, 120);
         if (typeof r.lastAttemptId === 'string' && r.lastAttemptId) lastAttemptId = r.lastAttemptId.slice(0, 120);
+        if (r.awaitingRefund === true) awaitingRefund = true;
       }
       if (!dk || seen.has(dk)) continue;
       seen.add(dk);
@@ -1179,6 +1186,7 @@ function normalizeStayLodging(raw: unknown, depth = 0): StayLodging | null {
         ...(retryCount !== undefined ? { retryCount } : {}),
         ...(lastRejectReason ? { lastRejectReason } : {}),
         ...(lastAttemptId ? { lastAttemptId } : {}),
+        ...(awaitingRefund ? { awaitingRefund: true } : {}),
       });
       if (out.length >= 200) break;
     }
