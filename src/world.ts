@@ -61,7 +61,7 @@ import {
   reportFootprint, reportSignpost, fetchStatus, paceGap,
   putCard, fetchCards, EMPTY_BOARD,
   putProfile, fetchProfiles, EMPTY_PROFILE_BOARD, normalizeMeetUrl, explainNet,
-  resolveEffectiveHubUrl,
+  normalizeMeetTargets, resolveEffectiveHubUrl, PUBLIC_HUB_URL,
   sendInvite, listInvites, myTakenInvites, acceptInvite, inviteLine,
   type MeetOptions,
 } from './meet.ts';
@@ -490,12 +490,16 @@ export class JourneyWorld implements World {
       dataDir: opts.dataDir,
       current: PKG_VERSION,
       /*
-       * 公开只读的清单，不带身份。只在用户自己配了总服（或由公共老服迁流过来）时才问 Hub ——
-       * 用自建碰面服、或压根没配的人不碰公共 Hub，照旧只问 npm（见 legacy-meet-migration 的守门）。
+       * 公开只读的清单，不带身份。
+       * - 配了总服（或由公共老服迁流过来）：问那个 Hub。
+       * - 压根没配（hubUrl 和 meetUrl 都空，默认安装）：问公共 Hub，默认用户也能拿到更新亮点。
+       * - 自建碰面服 + 没配 hubUrl：不碰公共 Hub，照旧只问 npm
+       *   （见 legacy-meet-migration 的守门：私有 meetUrl 不该被公共 Hub 接管）。
        */
       releasesUrl: () => {
-        const base = normHubBaseUrl(resolveEffectiveHubUrl(this.cfg));
-        return base ? `${base}/v1/releases` : '';
+        const hub = normHubBaseUrl(resolveEffectiveHubUrl(this.cfg));
+        if (hub) return `${hub}/v1/releases`;
+        return normalizeMeetTargets(this.cfg.meetUrl).bases.length === 0 ? `${PUBLIC_HUB_URL}/v1/releases` : '';
       },
     });
     this.updateNotice = new UpdateNotice({

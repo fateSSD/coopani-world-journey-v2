@@ -315,3 +315,57 @@ test('亮点最多留 3 条，超长或不是字符串的丢掉；旧缓存文�
   assert.deepEqual([old.state().latest, old.state().source, old.state().highlights, old.state().marketReady], ['2.20.0', '', [], true]);
   rmSync(d, { recursive: true, force: true });
 });
+
+/* ---------------- 2026-12-22：JourneyWorld 给 VersionCheck 的 releasesUrl 按配置解析 ---------------- */
+
+const PUBLIC = 'https://hub.cooppetsjourney.top/v1/releases';
+const NPM = 'https://registry.npmjs.org/-/package/coopani-world-journey/dist-tags';
+
+/** 只构造、不 start()：VersionCheck 在构造时就抓住了当前的 globalThis.fetch。 */
+async function releasesCalls(cfg) {
+  const { JOURNEY_DEFAULTS } = await import('../src/config.ts');
+  const { JourneyWorld } = await import('../src/world.ts');
+  const d = dir();
+  const origFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: String(url), init });
+    return String(url).endsWith('/v1/releases') ? okHub() : npm('1.0.0');
+  };
+  try {
+    const world = new JourneyWorld({ cfg: { ...JOURNEY_DEFAULTS(), ...cfg }, dataDir: d, botName: '大肥鱼' });
+    const s = await world.versionCheck.refresh(true);
+    return { calls, state: s };
+  } finally {
+    globalThis.fetch = origFetch;
+    rmSync(d, { recursive: true, force: true });
+  }
+}
+
+test('默认安装（hubUrl 和 meetUrl 都空）：更新清单问公共 Hub，只读、不带身份', async () => {
+  const { calls, state } = await releasesCalls({});
+  assert.deepEqual(calls.map((c) => c.url), [PUBLIC], '默认用户应当只问公共 Hub，不该再问 npm');
+  assert.equal(calls[0].init.method, undefined, '清单只是一个 GET');
+  assert.equal(calls[0].init.body, undefined, '不许带请求体');
+  assert.equal(calls[0].init.headers, undefined, '第一次请求不带任何身份头');
+  assert.deepEqual([state.latest, state.source, state.highlights.length], ['2.23.0', 'hub', 2]);
+});
+
+test('公共老服 meetUrl + 空 hubUrl：照旧迁流到公共 Hub 问清单', async () => {
+  const { calls, state } = await releasesCalls({ meetUrl: 'https://cooppetsjourney.top' });
+  assert.deepEqual(calls.map((c) => c.url), [PUBLIC]);
+  assert.equal(state.source, 'hub');
+});
+
+test('私有/自建 meetUrl + 空 hubUrl：不碰公共 Hub，只问 npm', async () => {
+  const { calls, state } = await releasesCalls({ meetUrl: 'https://my-private-meet.example.com' });
+  assert.deepEqual(calls.map((c) => c.url), [NPM], '自建碰面服用户不该联系公共 Hub');
+  assert.equal(calls.some((c) => c.url.includes('hub.cooppetsjourney.top')), false);
+  assert.equal(state.source, 'npm');
+});
+
+test('显式 hubUrl：清单问用户自己配的 Hub', async () => {
+  const { calls, state } = await releasesCalls({ hubUrl: 'https://custom-hub.example.com', meetUrl: 'https://cooppetsjourney.top' });
+  assert.deepEqual(calls.map((c) => c.url), ['https://custom-hub.example.com/v1/releases']);
+  assert.equal(state.source, 'hub');
+});
