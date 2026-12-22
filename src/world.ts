@@ -60,6 +60,7 @@ import {
   reportFootprint, reportSignpost, fetchStatus, paceGap,
   putCard, fetchCards, EMPTY_BOARD,
   putProfile, fetchProfiles, EMPTY_PROFILE_BOARD, normalizeMeetUrl, explainNet,
+  resolveEffectiveHubUrl,
   sendInvite, listInvites, myTakenInvites, acceptInvite, inviteLine,
   type MeetOptions,
 } from './meet.ts';
@@ -984,7 +985,7 @@ export class JourneyWorld implements World {
     this.log = host.log;
     this.unsubHubAuthFailure?.();
     this.unsubHubAuthFailure = onHubAuthFailure((ev: HubAuthFailureEvent) => {
-      if (ev.hubUrl !== normHubBaseUrl(this.cfg.hubUrl)) return;
+      if (ev.hubUrl !== normHubBaseUrl(resolveEffectiveHubUrl(this.cfg))) return;
       this.hubAuthErrorToken = ev.token;
       this.lastMeetOk = false;
       if (ev.code === 'ACCOUNT_BANNED') {
@@ -1156,7 +1157,7 @@ export class JourneyWorld implements World {
      * 连返回值都没人看。位置和作息是两件事：排不出今天干什么，
      * 不代表别人不该知道她在哪。
      */
-    this.lastHubUrl = normHubBaseUrl(this.cfg.hubUrl);
+    this.lastHubUrl = normHubBaseUrl(resolveEffectiveHubUrl(this.cfg));
     try {
       if (this.st.phase === 'staying') {
         const bootNow = this.worldNow();
@@ -1690,7 +1691,7 @@ export class JourneyWorld implements World {
           await this.rebuildPlan(now);
         }
       }
-      const hubNow = normHubBaseUrl(this.cfg.hubUrl);
+      const hubNow = normHubBaseUrl(resolveEffectiveHubUrl(this.cfg));
       if (this.lastHubUrl === null) {
         this.lastHubUrl = hubNow;
       } else if (hubNow !== this.lastHubUrl) {

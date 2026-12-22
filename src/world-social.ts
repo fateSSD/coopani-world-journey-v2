@@ -45,6 +45,7 @@ import {
   reportFootprint, reportSignpost, fetchStatus, paceGap,
   putCard, fetchCards, EMPTY_BOARD,
   putProfile, fetchProfiles, EMPTY_PROFILE_BOARD, normalizeMeetUrl, normalizeMeetTargets, explainNet,
+  resolveEffectiveHubUrl,
   sendInvite, listInvites, myTakenInvites, ackTakenInvites, acceptInvite, inviteLine, agoText,
   fetchPartyStatus, leaveInvite, syncJourneyInbox, ackJourneyInbox,
   type MeetOptions,
@@ -154,13 +155,13 @@ export const socialMethods: Record<string, any> = {
    * 只开一半（我能看别人、别人看不见我）是占便宜，不做。
    */
   isHubMode(): boolean {
-    return Boolean(normHubBaseUrl(this.cfg.hubUrl));
+    return Boolean(normHubBaseUrl(resolveEffectiveHubUrl(this.cfg)));
   },
 
   meetOptions(): MeetOptions | null {
-    const hubRaw = String(this.cfg.hubUrl ?? '').trim();
+    const hubRaw = resolveEffectiveHubUrl(this.cfg);
     if (hubRaw) {
-      const hfix = normalizeHubUrl(this.cfg.hubUrl);
+      const hfix = normalizeHubUrl(hubRaw);
       this.meetUrlError = hfix.error;
       this.meetUrlFixed = hfix.fixed;
       if (!hfix.base) return null;
@@ -192,9 +193,9 @@ export const socialMethods: Record<string, any> = {
   },
 
   async meetOptionsAsync(): Promise<MeetOptions | null> {
-    const hubRaw = String(this.cfg.hubUrl ?? '').trim();
+    const hubRaw = resolveEffectiveHubUrl(this.cfg);
     if (hubRaw) {
-      const hfix = normalizeHubUrl(this.cfg.hubUrl);
+      const hfix = normalizeHubUrl(hubRaw);
       this.meetUrlError = hfix.error;
       this.meetUrlFixed = hfix.fixed;
       if (!hfix.base) {
@@ -356,7 +357,7 @@ export const socialMethods: Record<string, any> = {
   },
 
   meetUsable(): boolean {
-    const hubRaw = String(this.cfg.hubUrl ?? '').trim();
+    const hubRaw = resolveEffectiveHubUrl(this.cfg);
     if (hubRaw) return Boolean(normHubBaseUrl(hubRaw));
     return normalizeMeetTargets(this.cfg.meetUrl).bases.length > 0;
   },

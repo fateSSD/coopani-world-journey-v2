@@ -308,6 +308,38 @@ export function normalizeMeetTargets(raw: unknown): MeetTargetsFix {
   return { bases: take, total, fixed: fixes.join('，'), note: bits.join('；'), error: '' };
 }
 
+/** 公共总服地址（二期联机唯一公共入口）。 */
+export const PUBLIC_HUB_URL = 'https://hub.cooppetsjourney.top';
+
+/** 精确判定地址是否指向公共老服域名（cooppetsjourney.top / www.cooppetsjourney.top）。 */
+export function isLegacyPublicMeetUrl(raw: unknown): boolean {
+  const fix = normalizeMeetUrl(raw);
+  if (fix.error || !fix.base) return false;
+  try {
+    const u = new URL(fix.base);
+    const host = u.hostname.toLowerCase();
+    if (host !== 'cooppetsjourney.top' && host !== 'www.cooppetsjourney.top') return false;
+    if (u.port) return false;
+    const p = u.pathname.replace(/\/+$/, '');
+    return p === '' || /^\/sight(\/|$)/i.test(p);
+  } catch {
+    return false;
+  }
+}
+
+/** 解析生效的 Hub 地址：优先显式 hubUrl；留空时仅当 meetUrl 首个目标命中公共老服才平滑迁流至公共 Hub。 */
+export function resolveEffectiveHubUrl(
+  cfg: { readonly hubUrl?: unknown; readonly meetUrl?: unknown } | null | undefined,
+): string {
+  const explicit = String(cfg?.hubUrl ?? '').trim();
+  if (explicit) return explicit;
+  const targets = normalizeMeetTargets(cfg?.meetUrl);
+  if (targets.bases.length > 0 && isLegacyPublicMeetUrl(targets.bases[0])) {
+    return PUBLIC_HUB_URL;
+  }
+  return '';
+}
+
 /**
  * 一个网络异常，说成人话。
  *

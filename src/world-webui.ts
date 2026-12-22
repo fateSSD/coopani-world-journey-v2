@@ -45,6 +45,7 @@ import {
   reportFootprint, reportSignpost, fetchStatus, paceGap,
   putCard, fetchCards, EMPTY_BOARD,
   putProfile, fetchProfiles, EMPTY_PROFILE_BOARD, normalizeMeetUrl, normalizeMeetTargets, explainNet,
+  PUBLIC_HUB_URL, resolveEffectiveHubUrl,
   sendInvite, listInvites, myTakenInvites, acceptInvite, inviteLine,
   type MeetOptions,
 } from './meet.ts';
@@ -452,7 +453,7 @@ export const webUiMethods: Record<string, any> = {
       : { label: '听歌', state: 'offline', hint: '没在放歌，或者没装「一起听歌」。没放歌时灰的是正常的，不用管', };
 
     const lamps: WorldLamp[] = [weather, diary, photo, music];
-    const hubRaw = String(this.cfg.hubUrl ?? '').trim();
+    const hubRaw = resolveEffectiveHubUrl(this.cfg);
     if (hubRaw) {
       const hubFix = normalizeHubUrl(hubRaw);
       const hubLamp: WorldLamp = hubFix.error
@@ -1572,7 +1573,7 @@ export const webUiMethods: Record<string, any> = {
          *
          * 现在按解析结果判，并把「为什么不能用」一起带出去。
          */
-        const hubRaw = String(this.cfg.hubUrl ?? '').trim();
+        const hubRaw = resolveEffectiveHubUrl(this.cfg);
         const hubFix = hubRaw ? normalizeHubUrl(hubRaw) : null;
         const hubConfigured = Boolean(hubFix?.base);
         const hubMode = Boolean(hubRaw);
@@ -1732,8 +1733,8 @@ export const webUiMethods: Record<string, any> = {
        * `depart` 早已为手动跳过 7–21 点的窗口和加载宽限，没道理单独在休息期这儿卡住。
        * 现在点了就走，事件里说清这是提前收假（见 `panelInvoke` 的 depart 分支）。
        */
-      hubConfigured: Boolean(normalizeHubUrl(String(this.cfg.hubUrl ?? '').trim())?.base),
-      hubRecommendedUrl: 'https://hub.cooppetsjourney.top',
+      hubConfigured: Boolean(normalizeHubUrl(resolveEffectiveHubUrl(this.cfg))?.base),
+      hubRecommendedUrl: PUBLIC_HUB_URL,
       canDepart: this.st.phase === 'home',
       restUntil: this.st.phase === 'home' && this.stillResting(now) ? this.restDayLabel() : null,
       wishes: this.st.wishes.map((id) => this.cityName(id)),

@@ -1301,37 +1301,13 @@ async function inviteRoute(request, env, url, method) {
  * 真要做也得先有可见性开关，不能默认公开。
  */
 async function footprintRoute(request, env, url, method) {
+  /* ---------------- 记：已迁至 Hub 主账本，CF 侧停写止血（无害 200 兼容老客户端） ---------------- */
+  if (method === 'POST') {
+    return reply(200, { ok: true, deprecated: true });
+  }
+
   const db = env?.DB;
   if (!db) return reply(500, { ok: false, error: 'server error' });
-
-  /* ---------------- 记：她到了 ---------------- */
-  if (method === 'POST') {
-    let body;
-    try { body = await request.json(); } catch { return reply(400, { ok: false, error: 'bad json' }); }
-    const uid = clean(body?.uid, 64);
-    const city = clean(body?.city, 40);
-    if (!okUid(uid) || !okCity(city)) return reply(400, { ok: false, error: 'bad query' });
-
-    const now = new Date().toISOString();
-    try {
-      await db.prepare(
-        /*
-         * 同一个 uid+city 只有一行：第一次到达建行，以后只刷新 `last_at` 并 +1。
-         * `visits` 封顶 999 —— 上限只是防刷（重复 POST 不会无限膨胀这个数），
-         * 真要跑一千次重游，那个数也没人看了。
-         */
-        `INSERT INTO footprints (uid, city, first_at, last_at, visits)
-         VALUES (?1, ?2, ?3, ?3, 1)
-         ON CONFLICT(uid, city) DO UPDATE SET
-           last_at = excluded.last_at,
-           visits = CASE WHEN footprints.visits >= 999 THEN 999 ELSE footprints.visits + 1 END`,
-      ).bind(uid, city, now).run();
-      return reply(200, { ok: true });
-    } catch (e) {
-      recordError(env, null, '[footprint]', e, '/sight/footprints');
-      return reply(500, { ok: false, error: 'server error' });
-    }
-  }
 
   /* ---------------- 查：她去过哪儿 ---------------- */
   if (method === 'GET') {
@@ -2388,9 +2364,9 @@ async function landingPage(env, url, ctx) {
   <p>每天最多发 3 条、接 1 条 —— 这是防止把池子刷成广告栏，不是限制你。</p>
 
   <h2>该怎么用</h2>
-  <p>把这个地址填进扩展设置里的「碰面」那一栏，保存就好 —— <b>不用在浏览器里打开它</b>。</p>
+  <p>老服公共池已迁至阿里云 Hub 总服。新接入请直接把下方 Hub 地址填进扩展设置里的「Hub 总服地址（二期联机 · 推荐）」一栏，保存就好 —— <b>不用在浏览器里打开它</b>，也不再向新用户分发老服公共地址。</p>
   <div class="copy">
-    <code id="addr">${origin}</code>
+    <code id="addr">https://hub.cooppetsjourney.top</code>
     <button id="copyAddr" type="button">复制</button>
   </div>
   <p class="hint">别手打。域名里连着两个相同的字母最容易漏 —— <b>cooppets</b> 是两个 p，
