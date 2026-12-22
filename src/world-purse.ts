@@ -22,7 +22,7 @@ import { bodyFeeling, climateOfCity } from './geo/climate.ts';
 import { bearingDeg } from './geo/distance.ts';
 import { readNowPlaying, songLine, cityMentioned, type NowPlaying } from './music-peer.ts';
 import { rollTrouble } from './easter.ts';
-import { evaluateLifeTravelGate, type LifeTravelGateVerdict } from './travel-gate.ts';
+import { evaluateLifeTravelGate, toCents, type LifeTravelGateVerdict } from './travel-gate.ts';
 import { makeSchedule, scheduleText } from './plan/timetable.ts';
 import { join, dirname, resolve } from 'node:path';
 import { planDay, fmtHour, pickFood, CAR_TIERS, type DayPlan, type Beat, type BeatKind } from './plan/dayplan.ts';
@@ -205,6 +205,8 @@ export function writeLifeSpendTicketFile(
 
 /** 单 43：门槛日志每个 world 只记一次同态，免得 stayTick 每拍刷屏。 */
 const gateLogKeys = new WeakMap<object, string>();
+/** 单 43：策略写盘失败时保持 dirty，下一次同值也重试 save，成功才清除。 */
+const gatePersistDirty = new WeakMap<object, boolean>();
 
 export const purseMethods: Record<string, any> = {
   /**
@@ -584,27 +586,29 @@ export const purseMethods: Record<string, any> = {
       try {
         const raw = JSON.parse(readFileSync(file, 'utf8'));
         const gate = raw?.travelGate;
-        /* 严格数字校验：不把 ""/null/boolean/NaN 强转成 0。 */
-        const numOrNull = (v: unknown): number | null =>
-          typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null;
-        const ownCash = raw?.ledger?.ownCash === null || raw?.ledger?.ownCash === undefined
-          ? null : numOrNull(raw.ledger.ownCash);
-        const gateMinRaw = gate?.minOwnCash;
-        const minOwnCash = typeof gateMinRaw === 'number' && Number.isInteger(gateMinRaw) && gateMinRaw >= 0 ? gateMinRaw : null;
-        const rawMs = gate?.updatedAtMs;
+        /* 严格数字校验：按分只收有限非负两位小数；不把 ""/null/boolean/NaN/字符串数字强转成 0。 */
+        const ownCents = toCents(raw?.ledger?.ownCash);
+        const minCents = toCents(gate?.minOwnCash);
+        /*
+         * 门槛时间只认 gate 自己的：updatedAtMs 优先（必须有限正整数毫秒）；缺失时回退解析
+         * gate.updatedAt（必须有效且整数毫秒）。present 但非法/小数毫秒直接拒绝，绝不借顶层
+         * updatedAt 作为清零依据。
+         */
+        const isPosIntMs = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0;
+        const gateMs = gate?.updatedAtMs;
         let upd: number | null = null;
-        if (rawMs !== undefined && rawMs !== null) {
-          if (typeof rawMs === 'number' && Number.isFinite(rawMs) && rawMs > 0) upd = rawMs;
-        } else if (typeof raw?.updatedAtMs === 'number' && Number.isFinite(raw.updatedAtMs) && raw.updatedAtMs > 0) {
-          upd = raw.updatedAtMs;
-        } else if (typeof raw?.updatedAt === 'string') {
-          const parsed = Date.parse(raw.updatedAt);
-          if (Number.isFinite(parsed) && parsed > 0) upd = parsed;
+        if (gateMs === undefined || gateMs === null) {
+          if (typeof gate?.updatedAt === 'string') {
+            const parsed = Date.parse(gate.updatedAt);
+            if (isPosIntMs(parsed)) upd = parsed;
+          }
+        } else if (isPosIntMs(gateMs)) {
+          upd = gateMs;
         }
         snap = {
           readState: 'ok',
-          ownCash: ownCash === null ? null : Math.max(0, Math.round(ownCash)),
-          minOwnCash,
+          ownCash: ownCents === null ? null : ownCents / 100,
+          minOwnCash: minCents === null ? null : minCents / 100,
           updatedAtMs: upd,
         };
       } catch {
@@ -614,11 +618,16 @@ export const purseMethods: Record<string, any> = {
     const verdict = evaluateLifeTravelGate(
       this.st.lifeTravelGatePolicy ?? null, snap, (this.realNow ? this.realNow() : new Date()).getTime(),
     );
-    if (sync && verdict.policyChanged) {
+    if (sync && (verdict.policyChanged || gatePersistDirty.get(this))) {
       this.st.lifeTravelGatePolicy = verdict.policy;
       /* 单独落盘状态，不递归走 persist()（writePublic 也在 persist 的调用链里）；拒绝早退后重启仍守得住。 */
       const err = this.store?.save?.(this.st);
-      if (err) this.log?.warn(err);
+      if (err) {
+        gatePersistDirty.set(this, true);
+        this.log?.warn(err);
+      } else {
+        gatePersistDirty.delete(this);
+      }
     }
     return verdict;
   },

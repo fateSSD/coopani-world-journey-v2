@@ -1468,12 +1468,9 @@ export const planMethods: Record<string, any> = {
         vitalsDelta: { fun: singleShot ? 26 : 14, social },
       });
     }
-    /* 单 33：超时兜底节拍只更新 plan/摘要，不主动推 journey.beat。 */
-    const due = allDue.filter((b) => b.fallback !== true);
-    if (!due.length) return;
     /*
      * 单 41 退修：早餐可重试待投递记录。上次失败的早饭在故障恢复后继续重试，
-     * 跨过午饭前半小时超时清理，记录已持久化所以重启也能续上。
+     * 跨过午饭前半小时超时清理，记录已持久化所以重启也能续上；即使当前没有到期节拍也要重试。
      */
     const pbd = this.st.pendingBreakfastDelivery;
     if (pbd && pbd.dateKey === dateKey && pbd.cityId === city.id) {
@@ -1515,6 +1512,9 @@ export const planMethods: Record<string, any> = {
         }
       }
     }
+    /* 单 33：超时兜底节拍只更新 plan/摘要，不主动推 journey.beat。 */
+    const due = allDue.filter((b) => b.fallback !== true);
+    if (!due.length) return;
     const last = due[due.length - 1];
     const key = `${dateKey}|${last.kind}|${last.at}`;
     if (key === this.st.lastBeatKey) return;

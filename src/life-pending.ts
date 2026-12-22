@@ -313,6 +313,73 @@ export function readLifePendingPaymentShares(
   } catch { return null; }
 }
 
+export type LifePendingPaymentEvidence =
+  | { status: 'none' }
+  | { status: 'paid'; ownPaid: number; allowancePaid: number }
+  | { status: 'conflict'; reason: string };
+
+/**
+ * 单 41 退修：按长期支付 ID 查 Life 持久 pendingPayments 台账，核对来源（travel_basic）与金额。
+ * 旧 life-spend 简表和 Life 的 120 条判重都会被后续支付滚掉，但 pendingPayments 不会；
+ * 补票前和旧渠道核账前必须查这里，避免把已扣过的存量票换渠道再扣一遍。
+ * 证据冲突/损坏时返回 conflict，由调用方暂停核账并保留原记录。
+ */
+export function readLifePendingPaymentEvidence(
+  dataDir: string,
+  id: string,
+  expectedAmount?: number,
+): LifePendingPaymentEvidence {
+  if (!id) return { status: 'none' };
+  const file = join(dataDir, 'life-state.json');
+  if (!existsSync(file)) return { status: 'none' };
+  let raw: Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(readFileSync(file, 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { status: 'conflict', reason: 'life-state.json 格式损坏' };
+    }
+    raw = parsed as Record<string, unknown>;
+  } catch {
+    return { status: 'conflict', reason: 'life-state.json 读取失败' };
+  }
+  const pp = raw.pendingPayments;
+  if (pp === undefined || pp === null) return { status: 'none' };
+  if (typeof pp !== 'object' || Array.isArray(pp)) {
+    return { status: 'conflict', reason: 'pendingPayments 格式损坏' };
+  }
+  const rec = (pp as Record<string, unknown>)[id];
+  if (rec === undefined) return { status: 'none' };
+  if (!rec || typeof rec !== 'object' || Array.isArray(rec)) {
+    return { status: 'conflict', reason: '支付台账记录损坏' };
+  }
+  const o = rec as Record<string, unknown>;
+  if (typeof o.id === 'string' && o.id && o.id !== id) {
+    return { status: 'conflict', reason: '支付台账 ID 不一致' };
+  }
+  /* 来源校验：新 life-pending 渠道是 travel_basic；旧 life-spend 渠道入账记 kind=spend。 */
+  if (o.kind !== 'travel_basic' && o.kind !== 'spend') {
+    return { status: 'conflict', reason: `支付来源不是交通票（${typeof o.kind === 'string' ? o.kind : '缺失'}）` };
+  }
+  const ownPaid = o.ownPaid;
+  const allowancePaid = o.allowancePaid;
+  if (typeof ownPaid !== 'number' || !Number.isFinite(ownPaid) || ownPaid < 0
+    || typeof allowancePaid !== 'number' || !Number.isFinite(allowancePaid) || allowancePaid < 0) {
+    return { status: 'conflict', reason: '支付份额非法' };
+  }
+  const ownC = Math.round(ownPaid * 100);
+  const allowC = Math.round(allowancePaid * 100);
+  if (ownC + allowC <= 0) return { status: 'conflict', reason: '支付金额为零' };
+  if (expectedAmount !== undefined) {
+    if (typeof expectedAmount !== 'number' || !Number.isFinite(expectedAmount) || expectedAmount <= 0) {
+      return { status: 'conflict', reason: '票面金额未知' };
+    }
+    if (ownC + allowC !== Math.round(expectedAmount * 100)) {
+      return { status: 'conflict', reason: `支付金额 ${(ownC + allowC) / 100} 与票面 ${expectedAmount} 不一致` };
+    }
+  }
+  return { status: 'paid', ownPaid: ownC / 100, allowancePaid: allowC / 100 };
+}
+
 /**
  * 交通购票/租车票走可回执的 `life-pending/` 渠道（Life 会写 receipts/<id>.json 分账终态）。
  * 稳定 ID 幂等：已有票文件、已有终态回执、或旧 life-spend 渠道已出现该 ID 时一律不再写。
@@ -329,6 +396,8 @@ export function writeTransportBuyTicket(
   if (readTerminalReceipts(dataDir).some((l) => l.receipt.pendingId === id)) return false;
   const legacy = readLegacySpendStatus(dataDir, id);
   if (legacy.inLegacyFile || legacy.settled) return false;
+  // 单 41 退修：长期 pendingPayments 已有同 ID 同来源同金额的支付记录（或证据冲突）时绝不重投。
+  if (readLifePendingPaymentEvidence(dataDir, id, amount).status !== 'none') return false;
   writePendingTicket(dataDir, {
     id,
     at: atIso,

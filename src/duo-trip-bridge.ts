@@ -295,6 +295,13 @@ function commitReceipt(
   flushDuoReceipts(world);
 }
 
+/** 回执/状态里的城市 id 统一成规范英文 id；只有认不出时才退回原值。 */
+function canonicalCityIdOf(stop: { cityId?: unknown; city?: unknown } | null | undefined): string {
+  const rawId = clip(stop?.cityId, 64);
+  const rawName = clip(stop?.city, 40);
+  return cityById(rawId)?.id ?? cityByName(rawName)?.id ?? rawId;
+}
+
 interface ApplyResult {
   status: 'applied' | 'rejected';
   code?: string;
@@ -317,20 +324,22 @@ export async function applyAgreedStop(
   const cityId = clip(stop?.cityId, 64);
   const cityNameRaw = clip(stop?.city, 40);
   const daysNum = Number(stop?.days);
-  if (!cityId || !cityNameRaw || !Number.isInteger(daysNum) || daysNum < 1 || daysNum > 14) {
+  if (!cityNameRaw || !Number.isInteger(daysNum) || daysNum < 1 || daysNum > 14) {
     return reject('MALFORMED_TICKET', '约定票站点字段非法（缺少城市或天数不在 1..14）。', cityId || undefined);
   }
   const dest: City | null = cityById(cityId) ?? cityByName(cityNameRaw);
   if (!dest) {
     return reject('UNKNOWN_CITY', `未知城市：「${cityNameRaw}」（${cityId}）不在内置城市表中。`, cityId);
   }
+  /* 单 34 P0：后续一律写规范英文 cityId（pledge/preferredSpots/回执），原 stop.cityId 只留错误信息。 */
+  const canonicalCityId = dest.id;
   const here: City = world.cityOrNull(world.st.hereId) ?? world.resolveHome().city;
   const km = Math.round(distanceKm(here, dest));
   const crossBorder = here.country !== dest.country;
   const modeId = mapDuoTransportMode(agreement.transportMode);
   /* 单 43：自有资金出游硬门槛，拒绝时写 rejected 回执、不落约定。 */
   const lifeGate = typeof world.lifeTravelGateCheck === 'function' ? world.lifeTravelGateCheck('accept') : { ok: true, code: '', reason: '' };
-  if (!lifeGate.ok) return reject(String(lifeGate.code), String(lifeGate.reason), stop.cityId);
+  if (!lifeGate.ok) return reject(String(lifeGate.code), String(lifeGate.reason), canonicalCityId);
   const wc = world.travelWillingCheck({
     legs: [{ from: here, to: dest, km, crossBorder }],
     days: daysNum,
@@ -342,7 +351,7 @@ export async function applyAgreedStop(
     return reject(
       String(wc?.code || 'STAY'),
       String(wc?.reason || '旅费或出行意愿不足，无法接受这趟同行约定。'),
-      stop.cityId,
+      canonicalCityId,
     );
   }
 
@@ -354,7 +363,7 @@ export async function applyAgreedStop(
     ? [...agreement.withPetIds]
     : (agreement.withPetId ? [agreement.withPetId] : []);
   const pledge: Pledge = {
-    cityId: stop.cityId,
+    cityId: canonicalCityId,
     days: daysNum,
     withPet: partnerName,
     withPets,
@@ -377,7 +386,7 @@ export async function applyAgreedStop(
 
   const prevPledge = world.st.pledge;
   const prevBridge = ensureBridge(world.st);
-  const prevPrefEntry = prevBridge.preferredSpots[stop.cityId];
+  const prevPrefEntry = prevBridge.preferredSpots[canonicalCityId];
   let spotsChanged = false;
   let nextBridge: DuoBridgeState = prevBridge;
   if (cleanedSpots.length) {
@@ -386,7 +395,7 @@ export async function applyAgreedStop(
       ...prevBridge,
       preferredSpots: {
         ...prevBridge.preferredSpots,
-        [stop.cityId]: {
+        [canonicalCityId]: {
           agreementId: agreement.agreementId,
           spots: cleanedSpots,
           recordedAtIso: now.toISOString(),
@@ -412,8 +421,8 @@ export async function applyAgreedStop(
     let restoredPrefs = curBridge.preferredSpots;
     if (spotsChanged) {
       restoredPrefs = { ...curBridge.preferredSpots };
-      if (prevPrefEntry) restoredPrefs[stop.cityId] = prevPrefEntry;
-      else delete restoredPrefs[stop.cityId];
+      if (prevPrefEntry) restoredPrefs[canonicalCityId] = prevPrefEntry;
+      else delete restoredPrefs[canonicalCityId];
     }
     world.st = {
       ...world.st,
@@ -421,15 +430,15 @@ export async function applyAgreedStop(
       duoBridge: { ...curBridge, preferredSpots: restoredPrefs },
     };
     world.persist();
-    return reject('GO_TO_FAILED', String(goRes.text || '出发失败'), stop.cityId);
+    return reject('GO_TO_FAILED', String(goRes.text || '出发失败'), canonicalCityId);
   }
-  return { status: 'applied', cityId: stop.cityId };
+  return { status: 'applied', cityId: canonicalCityId };
 }
 
 function pendingRouteFromAgreement(agreement: DuoAgreement, acceptedAtIso: string): DuoBridgePendingRoute {
   const stops: DuoBridgePendingStop[] = agreement.routeStops.slice(0, 3).map((s) => ({
     stopIndex: s.stopIndex,
-    cityId: s.cityId,
+    cityId: canonicalCityIdOf(s),
     city: s.city,
     days: s.days,
     preferredSpots: Array.isArray(s.preferredSpots) ? [...s.preferredSpots] : [],
@@ -532,7 +541,7 @@ async function progressOnePendingRoute(world: any, now: Date): Promise<boolean> 
       agreementId: route.agreementId,
       stopIndex: stop.stopIndex,
       status: 'applied',
-      cityId: stop.cityId,
+      cityId: result.cityId || stop.cityId,
       worldAtMs: now.getTime(),
     },
     (b) => ({
@@ -562,6 +571,7 @@ async function consumeInner(world: any, now: Date): Promise<void> {
     const existingPending = bridge.pendingRoutes.find((r) => r.agreementId === a.agreementId);
     if (existingPending) {
       const stop = existingPending.stops[existingPending.nextIndex] ?? existingPending.stops[0];
+      const cancelledCityId = canonicalCityIdOf(stop);
       commitReceipt(
         world,
         {
@@ -570,7 +580,7 @@ async function consumeInner(world: any, now: Date): Promise<void> {
           status: 'ignored',
           code: 'CANCELLED',
           reason: '约定已取消（CANCELLED），后续站点不再执行。',
-          ...(stop?.cityId ? { cityId: stop.cityId } : {}),
+          ...(cancelledCityId ? { cityId: cancelledCityId } : {}),
           worldAtMs: now.getTime(),
         },
         (b) => ({
@@ -591,7 +601,7 @@ async function consumeInner(world: any, now: Date): Promise<void> {
         status: 'ignored',
         code: 'CANCELLED',
         reason: '约定已取消（CANCELLED）。',
-        cityId: firstStop.cityId,
+        cityId: canonicalCityIdOf(firstStop),
         worldAtMs: now.getTime(),
       },
       (b) => ({ ...b, appliedAgreementIds: addApplied(b.appliedAgreementIds, a.agreementId) }),
@@ -610,6 +620,7 @@ async function consumeInner(world: any, now: Date): Promise<void> {
 
     const firstStop = a.routeStops[0]!;
     if (!firstStop || a.routeStops.length > 3) {
+      const malformedCityId = firstStop ? canonicalCityIdOf(firstStop) : '';
       commitReceipt(
         world,
         {
@@ -618,7 +629,7 @@ async function consumeInner(world: any, now: Date): Promise<void> {
           status: 'rejected',
           code: 'MALFORMED_TICKET',
           reason: '约定票站点数量非法（必须 1..3 站）。',
-          ...(firstStop?.cityId ? { cityId: firstStop.cityId } : {}),
+          ...(malformedCityId ? { cityId: malformedCityId } : {}),
           worldAtMs: now.getTime(),
         },
         (b) => ({ ...b, appliedAgreementIds: addApplied(b.appliedAgreementIds, a.agreementId) }),
@@ -652,7 +663,7 @@ async function consumeInner(world: any, now: Date): Promise<void> {
           status: 'rejected',
           code: blockedCode,
           reason,
-          cityId: firstStop.cityId,
+          cityId: canonicalCityIdOf(firstStop),
           worldAtMs: now.getTime(),
         },
         (b) => ({ ...b, appliedAgreementIds: addApplied(b.appliedAgreementIds, a.agreementId) }),
@@ -685,7 +696,7 @@ async function consumeInner(world: any, now: Date): Promise<void> {
           agreementId: a.agreementId,
           stopIndex: firstStop.stopIndex,
           status: 'applied',
-          cityId: firstStop.cityId,
+          cityId: result.cityId || firstStop.cityId,
           worldAtMs: now.getTime(),
         },
         (b) => {
@@ -702,7 +713,7 @@ async function consumeInner(world: any, now: Date): Promise<void> {
           agreementId: a.agreementId,
           stopIndex: firstStop.stopIndex,
           status: 'applied',
-          cityId: firstStop.cityId,
+          cityId: result.cityId || firstStop.cityId,
           worldAtMs: now.getTime(),
         },
         (b) => ({ ...b, appliedAgreementIds: addApplied(b.appliedAgreementIds, a.agreementId) }),
