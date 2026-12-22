@@ -563,3 +563,222 @@ test('夹具：已确认发车的跨城包车票据在门槛拦截下照常履�
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+/* ---------------- 单 43 后续返修：两位小数精度 / 损坏门槛时间戳 / 保存失败重试 ---------------- */
+
+test('P1 两位小数门槛：1999.75 < 2000 拒绝并报精确差额 ¥0.25，2000 放行，0.25 小门槛生效且可持久化', async () => {
+  const goOf = (w) => w.tools().find((t) => t.name === 'journey_go_to').handler({ city: '西安' });
+  // 纯判定：按分比较，不用浮点误差
+  const v1 = evaluateLifeTravelGate(null, snap({ ownCash: 1999.75, minOwnCash: 2000 }), T);
+  assert.equal(v1.ok, false);
+  assert.match(v1.reason, /还差 ¥0\.25/);
+  assert.equal(v1.policy.minOwnCash, 2000);
+  assert.equal(evaluateLifeTravelGate(null, snap({ ownCash: 2000, minOwnCash: 2000 }), T).ok, true);
+  const smallPass = evaluateLifeTravelGate(null, snap({ ownCash: 0.25, minOwnCash: 0.25 }), T);
+  assert.equal(smallPass.ok, true);
+  assert.equal(smallPass.policy.minOwnCash, 0.25);
+  const smallBlock = evaluateLifeTravelGate(null, snap({ ownCash: 0.24, minOwnCash: 0.25 }), T);
+  assert.equal(smallBlock.ok, false);
+  assert.match(smallBlock.reason, /还差 ¥0\.01/);
+  // 非法精度/类型仍保守：>2 位小数 ownCash 当未知，不四舍五入
+  const badPrecision = evaluateLifeTravelGate(null, snap({ ownCash: 1999.755, minOwnCash: 2000 }), T);
+  assert.equal(badPrecision.ok, false);
+  assert.match(badPrecision.reason, /缺少有效的自有资金/);
+
+  // 世界层：1999.75/2000 拒绝且策略落盘，删公开文件重启仍守 2000
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'jr-gate-dec-'));
+    writeGate(dir, { ownCash: 1999.75, minOwnCash: 2000, updatedAtMs: T });
+    const { w } = makeWorld({ dir, cfg: DECOUPLED });
+    const r = await goOf(w);
+    assert.equal(r.isError, true);
+    assert.match(r.text, /还差 ¥0\.25/);
+    assert.equal(w.st.phase, 'home');
+    assert.deepEqual(new StateStore(dir).load('lanzhou').state.lifeTravelGatePolicy, { minOwnCash: 2000, syncedAtMs: T, lifeSeen: true });
+    rmSync(join(dir, 'life-public.json'), { force: true });
+    const u = makeWorld({ dir, cfg: DECOUPLED }).w;
+    await u.start(makeHost([]));
+    const r2 = await goOf(u);
+    assert.equal(r2.isError, true);
+    assert.match(r2.text, /同步文件缺失/);
+    assert.equal(u.st.lifeTravelGatePolicy?.minOwnCash, 2000);
+  }
+  // 世界层：2000 恰好放行
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'jr-gate-dec-ok-'));
+    writeGate(dir, { ownCash: 2000, minOwnCash: 2000, updatedAtMs: T });
+    const { w } = makeWorld({ dir, cfg: DECOUPLED });
+    const r = await goOf(w);
+    assert.notEqual(r.isError, true, `2000>=2000 应放行：${r.text}`);
+    assert.equal(w.st.phase, 'traveling');
+  }
+  // 世界层：0.25 小门槛生效并随策略持久化（StateStore 解码两位小数）
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'jr-gate-small-'));
+    writeGate(dir, { ownCash: 0.24, minOwnCash: 0.25, updatedAtMs: T });
+    const { w } = makeWorld({ dir, cfg: DECOUPLED });
+    const r = await goOf(w);
+    assert.equal(r.isError, true);
+    assert.match(r.text, /还差 ¥0\.01/);
+    assert.deepEqual(new StateStore(dir).load('lanzhou').state.lifeTravelGatePolicy, { minOwnCash: 0.25, syncedAtMs: T, lifeSeen: true });
+    rmSync(join(dir, 'life-public.json'), { force: true });
+    const u = makeWorld({ dir, cfg: DECOUPLED }).w;
+    await u.start(makeHost([]));
+    const r2 = await goOf(u);
+    assert.equal(r2.isError, true);
+    assert.match(r2.text, /¥0\.25/);
+  }
+});
+
+test('P1 门槛时间戳损坏/借顶层时间：null/缺失/小数毫秒/冲突/同毫秒均不清零，重启仍守 2000', async () => {
+  const goOf = (w) => w.tools().find((t) => t.name === 'journey_go_to').handler({ city: '西安' });
+  const writeCustom = (dir, gate) => {
+    const tg = { minOwnCash: gate.minOwnCash, updatedAt: gate.gateUpdatedAt };
+    if (Object.hasOwn(gate, 'gateUpdatedAtMs')) tg.updatedAtMs = gate.gateUpdatedAtMs;
+    writeFileSync(join(dir, 'life-public.json'), JSON.stringify({
+      schema: 2,
+      updatedAt: gate.topUpdatedAt,
+      ledger: { cash: 6500, ownCash: 1500, allowanceCash: 5000, travelAllowance: 12000, currency: 'CNY' },
+      travelGate: tg,
+    }), 'utf8');
+  };
+  const modes = [
+    ['nullTime', { gateUpdatedAt: new Date(T - 3600_000).toISOString(), gateUpdatedAtMs: null }],
+    ['missingTime', { gateUpdatedAt: new Date(T - 3600_000).toISOString() }],
+    ['fractional', { gateUpdatedAt: new Date(T).toISOString(), gateUpdatedAtMs: T - 9.5 }],
+    ['conflictTopOnly', { gateUpdatedAt: new Date(T - 3600_000).toISOString(), gateUpdatedAtMs: T - 11 }],
+    ['sameMs', { gateUpdatedAt: new Date(T - 10).toISOString(), gateUpdatedAtMs: T - 10 }],
+  ];
+  for (const [label, gate] of modes) {
+    const dir = mkdtempSync(join(tmpdir(), `jr-gate-ts-${label}-`));
+    writeGate(dir, { ownCash: 1500, minOwnCash: 2000, updatedAtMs: T - 10 });
+    const { w } = makeWorld({ dir, cfg: DECOUPLED });
+    assert.equal((await goOf(w)).isError, true, `${label}：前提应先由 2000 拒绝 1500`);
+    assert.equal(w.st.lifeTravelGatePolicy?.minOwnCash, 2000);
+    // 顶层 updatedAt 很新鲜，但 gate 自身时间损坏/过期/冲突，报 0 不得清零
+    writeCustom(dir, { minOwnCash: 0, topUpdatedAt: new Date(T).toISOString(), ...gate });
+    const r = await goOf(w);
+    assert.equal(r.isError, true, `${label}：损坏/冲突时间戳不得清零发车`);
+    assert.match(r.text, /出游门槛/, `${label}：应报门槛拦截`);
+    assert.equal(w.st.phase, 'home', `${label}：不得发车`);
+    assert.equal(w.st.lifeTravelGatePolicy?.minOwnCash, 2000, `${label}：持久正门槛保持 2000`);
+    // 删公开文件冷重启：仍守 2000
+    rmSync(join(dir, 'life-public.json'), { force: true });
+    const u = makeWorld({ dir, cfg: DECOUPLED }).w;
+    await u.start(makeHost([]));
+    const r2 = await goOf(u);
+    assert.equal(r2.isError, true, `${label}：重启后仍须硬拦`);
+    assert.match(r2.text, /同步文件缺失/);
+    assert.equal(u.st.phase, 'home');
+    assert.equal(u.st.lifeTravelGatePolicy?.minOwnCash, 2000);
+  }
+});
+
+test('P1 门槛合法严格更新：可降到 1000 或清零；gate.updatedAtMs 缺失时回退 gate.updatedAt', async () => {
+  const goOf = (w) => w.tools().find((t) => t.name === 'journey_go_to').handler({ city: '西安' });
+  // 严格更新降到 1000：1500 放行，策略 1000；删文件重启仍守 1000
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'jr-gate-lower-'));
+    writeGate(dir, { ownCash: 1500, minOwnCash: 2000, updatedAtMs: T - 10 });
+    const { w } = makeWorld({ dir, cfg: DECOUPLED });
+    assert.equal((await goOf(w)).isError, true);
+    writeGate(dir, { ownCash: 1500, minOwnCash: 1000, updatedAtMs: T });
+    const r = await goOf(w);
+    assert.notEqual(r.isError, true, `严格更新降到 1000 应放行 1500：${r.text}`);
+    assert.equal(w.st.lifeTravelGatePolicy?.minOwnCash, 1000);
+    assert.equal(w.st.lifeTravelGatePolicy?.syncedAtMs, T);
+    rmSync(join(dir, 'life-public.json'), { force: true });
+    const u = makeWorld({ dir, cfg: DECOUPLED }).w;
+    await u.start(makeHost([]));
+    const r2 = await u.tools().find((t) => t.name === 'journey_go_to').handler({ city: '北京' });
+    assert.equal(r2.isError, true);
+    assert.match(r2.text, /¥1000/);
+    assert.equal(u.st.lifeTravelGatePolicy?.minOwnCash, 1000);
+  }
+  // 严格更新清零（仅 gate.updatedAt 有效，updatedAtMs 缺失）：放行，重启按已明确不限制放行
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'jr-gate-clear-'));
+    writeGate(dir, { ownCash: 1500, minOwnCash: 2000, updatedAtMs: T - 10 });
+    const { w } = makeWorld({ dir, cfg: DECOUPLED });
+    assert.equal((await goOf(w)).isError, true);
+    writeFileSync(join(dir, 'life-public.json'), JSON.stringify({
+      schema: 2,
+      updatedAt: new Date(T).toISOString(),
+      ledger: { cash: 6500, ownCash: 1500, allowanceCash: 5000, travelAllowance: 12000, currency: 'CNY' },
+      travelGate: { minOwnCash: 0, updatedAt: new Date(T).toISOString() },
+    }), 'utf8');
+    const r = await goOf(w);
+    assert.notEqual(r.isError, true, `合法严格更新清零后应放行：${r.text}`);
+    assert.equal(w.st.lifeTravelGatePolicy?.minOwnCash, 0);
+    assert.equal(w.st.lifeTravelGatePolicy?.syncedAtMs, T);
+    rmSync(join(dir, 'life-public.json'), { force: true });
+    const u = makeWorld({ dir, cfg: DECOUPLED }).w;
+    await u.start(makeHost([]));
+    u.st = { ...u.st, phase: 'home', hereId: 'lanzhou', leg: null };
+    const r2 = await goOf(u);
+    assert.notEqual(r2.isError, true, `已明确不限制后文件缺失应放行：${r2.text}`);
+    assert.equal(u.st.phase, 'traveling');
+  }
+});
+
+test('P1 save 失败保持 dirty：恢复后同快照/同值重试落盘，仅 writePublic 也可重试，冷启仍守 2000', async () => {
+  const goOf = (w) => w.tools().find((t) => t.name === 'journey_go_to').handler({ city: '西安' });
+  const policy = { minOwnCash: 2000, syncedAtMs: T - 10, lifeSeen: true };
+  // 拒单路径：注入一次 EIO，恢复后同一快照再次拒单必须重试 store.save
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'jr-gate-badsave-'));
+    writeGate(dir, { ownCash: 1500, minOwnCash: 2000, updatedAtMs: T - 10 });
+    const { w } = makeWorld({ dir, cfg: DECOUPLED });
+    const realSave = w.store.save.bind(w.store);
+    w.store.save = () => 'EIO';
+    const r1 = await goOf(w);
+    assert.equal(r1.isError, true);
+    assert.equal(w.st.phase, 'home');
+    assert.equal(new StateStore(dir).load('lanzhou').state.lifeTravelGatePolicy ?? null, null, '首次 save 失败不应假装已落盘');
+    w.store.save = realSave;
+    const r2 = await goOf(w);
+    assert.equal(r2.isError, true, '同快照再次拒单');
+    assert.deepEqual(new StateStore(dir).load('lanzhou').state.lifeTravelGatePolicy, policy, '恢复 save 后必须重试落盘');
+    rmSync(join(dir, 'life-public.json'), { force: true });
+    const u = makeWorld({ dir, cfg: DECOUPLED }).w;
+    await u.start(makeHost([]));
+    const r3 = await goOf(u);
+    assert.equal(r3.isError, true, '删公开文件冷启后仍守 2000');
+    assert.match(r3.text, /同步文件缺失/);
+    assert.equal(u.st.phase, 'home');
+    assert.equal(u.st.lifeTravelGatePolicy?.minOwnCash, 2000);
+  }
+  // 仅 writePublic 路径：同样 dirty 重试
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'jr-gate-badsave-pub-'));
+    writeGate(dir, { ownCash: 1500, minOwnCash: 2000, updatedAtMs: T - 10 });
+    const { w } = makeWorld({ dir, cfg: DECOUPLED });
+    const realSave = w.store.save.bind(w.store);
+    w.store.save = () => 'EIO';
+    w.writePublic();
+    assert.equal(new StateStore(dir).load('lanzhou').state.lifeTravelGatePolicy ?? null, null);
+    w.store.save = realSave;
+    w.writePublic();
+    assert.deepEqual(new StateStore(dir).load('lanzhou').state.lifeTravelGatePolicy, policy);
+    rmSync(join(dir, 'life-public.json'), { force: true });
+    const u = makeWorld({ dir, cfg: DECOUPLED }).w;
+    await u.start(makeHost([]));
+    const r = await goOf(u);
+    assert.equal(r.isError, true);
+    assert.match(r.text, /同步文件缺失/);
+  }
+  // 成功写入冷启对照
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'jr-gate-goodsave-'));
+    writeGate(dir, { ownCash: 1500, minOwnCash: 2000, updatedAtMs: T - 10 });
+    const { w } = makeWorld({ dir, cfg: DECOUPLED });
+    assert.equal((await goOf(w)).isError, true);
+    assert.deepEqual(new StateStore(dir).load('lanzhou').state.lifeTravelGatePolicy, policy);
+    rmSync(join(dir, 'life-public.json'), { force: true });
+    const u = makeWorld({ dir, cfg: DECOUPLED }).w;
+    await u.start(makeHost([]));
+    const r = await goOf(u);
+    assert.equal(r.isError, true);
+    assert.match(r.text, /同步文件缺失/);
+  }
+});

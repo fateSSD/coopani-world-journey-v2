@@ -21,11 +21,11 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import type { Journey } from './plan/journey.ts';
-import { cityById } from './geo/cities.ts';
+import { cityById, cityByName } from './geo/cities.ts';
 import type { ModeId } from './geo/modes.ts';
 import { modeById } from './geo/modes.ts';
 import { APPLIED_KEEP, type RideApplied } from './bridge.ts';
-import type { LifeTravelGatePolicy } from './travel-gate.ts';
+import { toCents, type LifeTravelGatePolicy } from './travel-gate.ts';
 // 伙伴记忆跟着人走，和「去过 / 想去 / 花销」同一份文件。
 import {
   normalizePets, normalizeTaste, emptyTaste,
@@ -1726,7 +1726,10 @@ export class StateStore {
         const p = r.pledge;
         if (!p || typeof p !== 'object') return null;
         const o = p as Record<string, unknown>;
-        if (typeof o.cityId !== 'string' || !cityById(o.cityId)) return null;
+        const pledgeCity = typeof o.cityId === 'string'
+          ? (cityById(o.cityId) ?? cityByName(o.cityId))
+          : null;
+        if (!pledgeCity) return null;
         if (typeof o.acceptedAt !== 'string' || !Number.isFinite(Date.parse(o.acceptedAt))) return null;
         const arrived = typeof o.arrivedAt === 'string' && Number.isFinite(Date.parse(o.arrivedAt))
           ? o.arrivedAt
@@ -1776,7 +1779,7 @@ export class StateStore {
             }
           : undefined;
         return {
-          cityId: o.cityId,
+          cityId: pledgeCity.id,
           days: Number.isFinite(Number(o.days)) ? Math.min(30, Math.max(1, Math.round(Number(o.days)))) : 1,
           withPet: typeof o.withPet === 'string' ? o.withPet.slice(0, 24) : '一只鱼',
           // 没有就是老数据：undefined，由 `whoOf` 退回单人口径。
@@ -2247,11 +2250,11 @@ export class StateStore {
       lifeTravelGatePolicy: (() => {
         const g = r.lifeTravelGatePolicy;
         if (!g || typeof g !== 'object' || Array.isArray(g)) return null;
-        const minOwnCash = g.minOwnCash;
+        const minCents = toCents(g.minOwnCash);
         const syncedAtMs = g.syncedAtMs;
-        if (typeof minOwnCash !== 'number' || !Number.isFinite(minOwnCash) || !Number.isInteger(minOwnCash) || minOwnCash < 0) return null;
-        if (typeof syncedAtMs !== 'number' || !Number.isFinite(syncedAtMs) || syncedAtMs < 0) return null;
-        return { minOwnCash, syncedAtMs, lifeSeen: g.lifeSeen === true };
+        if (minCents === null) return null;
+        if (typeof syncedAtMs !== 'number' || !Number.isSafeInteger(syncedAtMs) || syncedAtMs < 0) return null;
+        return { minOwnCash: minCents / 100, syncedAtMs, lifeSeen: g.lifeSeen === true };
       })(),
       duoBridge: (() => {
         const d = r.duoBridge;
@@ -2295,6 +2298,7 @@ export class StateStore {
               const cityId = clip(so.cityId, 64);
               const city = clip(so.city, 40);
               if (!cityId || !city) continue;
+              const canonicalCityId = cityById(cityId)?.id ?? cityByName(city)?.id ?? cityId;
               const rawDays = Number(so.days);
               if (!Number.isFinite(rawDays)) continue;
               const days = Math.min(14, Math.max(1, Math.floor(rawDays)));
@@ -2302,7 +2306,7 @@ export class StateStore {
                 .filter((x): x is string => typeof x === 'string' && !!x.trim())
                 .map((x) => x.trim().slice(0, 40)))].slice(0, 12);
               const idx = Number.isInteger(Number(so.stopIndex)) ? Math.max(0, Number(so.stopIndex)) : stops.length;
-              stops.push({ stopIndex: idx, cityId, city, days, preferredSpots: spots });
+              stops.push({ stopIndex: idx, cityId: canonicalCityId, city, days, preferredSpots: spots });
             }
             if (!stops.length) continue;
             const nextIndex = Math.max(0, Math.min(stops.length, Number.isFinite(Number(pr.nextIndex)) ? Math.floor(Number(pr.nextIndex)) : 0));
@@ -2325,6 +2329,7 @@ export class StateStore {
             if (count >= 40) break;
             const key = clip(cityId, 64);
             if (!key) continue;
+            const canonicalKey = cityById(key)?.id ?? cityByName(key)?.id ?? key;
             let list: unknown = entry;
             let agreementId = '';
             let recordedAtIso = '';
@@ -2339,7 +2344,7 @@ export class StateStore {
               .filter((x): x is string => typeof x === 'string' && !!x.trim())
               .map((x) => x.trim().slice(0, 40)))].slice(0, 40);
             if (!spots.length) continue;
-            preferredSpots[key] = { agreementId, spots, recordedAtIso };
+            preferredSpots[canonicalKey] = { agreementId, spots, recordedAtIso };
             count += 1;
           }
         }

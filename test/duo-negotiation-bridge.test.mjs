@@ -516,6 +516,84 @@ test('回执文件写失败保留 state、下轮补写不重复执行且仅 1 �
   }
 });
 
+test('单 34 P0：省略英文 cityId 仅中文「成都」出发仍规范化 pledge/leg/preferredSpots/回执，零 pledge-yield，冷重启存活', async () => {
+  const b = await boot({
+    ticket: [makeAgreement({
+      agreementId: 'agr-trip-cn-city',
+      tripId: 'trip-cn-city',
+      transportMode: '飞机',
+      routeStops: [
+        { stopIndex: 0, cityId: '成都', city: '成都', days: 3, preferredSpots: ['锦里', '宽窄巷子'] },
+      ],
+    })],
+  });
+  try {
+    await b.world.tick();
+    const st = b.world.st;
+    assert.equal(st.phase, 'traveling');
+    assert.ok(st.leg);
+    assert.equal(st.leg.toId, 'chengdu');
+    assert.equal(st.leg.modeId, 'plane', '约定飞机必须生效，不能被误判改目的地后退回火车');
+    assert.equal(st.pledge?.cityId, 'chengdu', 'pledge 必须写规范英文 cityId');
+    assert.equal(st.pledge?.modeId, 'plane');
+    assert.equal(st.duoBridge.preferredSpots['成都'], undefined, '不得混入中文城市 key');
+    const pref = st.duoBridge.preferredSpots.chengdu;
+    assert.ok(pref);
+    assert.deepEqual(pref.spots, ['锦里', '宽窄巷子']);
+    const pool = buildOpenSpotPool(cityById('chengdu'), DATE, { duoBridge: st.duoBridge });
+    assert.equal(pool[0].tag, '同行约定');
+    assert.equal(pool[1].tag, '同行约定');
+    assert.equal(b.events.some((e) => /pledge-yield|改了目的地|只能推了/.test(JSON.stringify(e))), false, '不得误推 pledge-yield');
+    const rf = readReceipts(b.dir);
+    assert.equal(rf.receipts.length, 1);
+    assert.equal(rf.receipts[0].status, 'applied');
+    assert.equal(rf.receipts[0].cityId, 'chengdu', '回执 cityId 必须规范为英文 id');
+
+    // 冷重启：state 归一后 pledge 仍存活
+    await b.world.stop();
+    const world2 = new JourneyWorld({
+      cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '兰州', restDays: 0 },
+      dataDir: b.dir,
+      botName: '测试',
+      now: () => b.getNow(),
+    });
+    await world2.start({
+      log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} },
+      pushEvent: async (e) => ({ ...e, blobs: [] }),
+      pushDeferred() {},
+      store: {},
+      drainPendingEvents: async () => [],
+    });
+    assert.equal(world2.st.pledge?.cityId, 'chengdu', '冷重启后 pledge 必须存活');
+    assert.equal(world2.st.pledge?.modeId, 'plane');
+    assert.ok(world2.st.duoBridge.preferredSpots.chengdu);
+    await world2.stop();
+  } finally {
+    await b.cleanup();
+  }
+
+  // 存量坏档归一：中文 pledge.cityId / preferredSpots key 也纠正为英文 id
+  const dir = mkdtempSync(join(tmpdir(), 'jr-duo-cn-norm-'));
+  try {
+    new StateStore(dir).save({
+      ...initialState('lanzhou'),
+      phase: 'staying',
+      hereId: 'chengdu',
+      pledge: { cityId: '成都', days: 2, withPet: '克罗艾', inviteId: 'duo:old:0', acceptedAt: NOW_ISO, arrivedAt: null, modeId: 'plane' },
+      duoBridge: {
+        appliedAgreementIds: [], pendingRoutes: [], receipts: [],
+        preferredSpots: { '成都': { agreementId: 'old', spots: ['锦里'], recordedAtIso: NOW_ISO } },
+      },
+    });
+    const loaded = new StateStore(dir).load('lanzhou').state;
+    assert.equal(loaded.pledge?.cityId, 'chengdu');
+    assert.ok(loaded.duoBridge?.preferredSpots.chengdu);
+    assert.equal(loaded.duoBridge?.preferredSpots['成都'], undefined);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('mapMode：高铁/动车/火车/铁路→train、飞机/飞→plane、自驾/开车/汽车→car、巴士/大巴/公交→bus、轮/船→ship，未知省略', () => {
   for (const w of ['高铁', '动车', '火车', '铁路']) assert.equal(mapDuoTransportMode(w), 'train', w);
   for (const w of ['飞机', '飞']) assert.equal(mapDuoTransportMode(w), 'plane', w);

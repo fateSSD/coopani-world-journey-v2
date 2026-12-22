@@ -24,7 +24,7 @@ import {
   writePendingTicket, pendingTicketPath, readTerminalReceipts, archiveConsumedReceipt,
   transportBuyId, transportRefundId, transportCarId, transportCarRefundId,
   isWithinCancelWindow, refundPlanForLeg, isTransportPendingId, type PendingTicket,
-  readLegacySpendStatus, readLifePendingPaymentShares, writeTransportBuyTicket,
+  readLegacySpendStatus, readLifePendingPaymentEvidence, writeTransportBuyTicket,
 } from './life-pending.ts';
 import { cityByName, cityById, cityOfSpot, CITIES, terrainOf, type City } from './geo/cities.ts';
 import { spotKindLine } from './geo/spot-profile.ts';
@@ -3620,8 +3620,15 @@ export class JourneyWorld implements World {
       this.breakfastAttemptPendingKey = pbdToday.periodKey;
     }
     const pendingKey = this.breakfastAttemptPendingKey;
-    const breakfastConfirmed = pendingKey ? isBreakfastConfirmed(this, moment.dateKey, here.id) : true;
-    const breakfastTimedOut = Boolean(pendingKey) && moment.decimal >= schedToday.lunchHour - 0.5;
+    /*
+     * 单 41 退修：今天计划里有早餐时，未到时刻/未尝试不等于已确认 —— 到点前必须等成功键或超时，
+     * 不能因为还没到早餐钟点就先发车；到点后若投递失败仍由 pendingKey 继续压住并保留重试。
+     */
+    const breakfastAt = this.plan?.beats?.find((b) => b.kind === 'breakfast')?.at ?? null;
+    const beforeBreakfast = breakfastAt !== null && moment.decimal < breakfastAt;
+    const breakfastPending = Boolean(pendingKey) || beforeBreakfast;
+    const breakfastConfirmed = breakfastPending ? isBreakfastConfirmed(this, moment.dateKey, here.id) : true;
+    const breakfastTimedOut = breakfastPending && moment.decimal >= schedToday.lunchHour - 0.5;
     if (breakfastTimedOut) {
       this.breakfastAttemptPendingKey = null;
       if (pbdToday && pbdToday.dateKey === moment.dateKey) {
@@ -3630,7 +3637,7 @@ export class JourneyWorld implements World {
       }
       this.log?.info('早餐超时放行：早饭投递未获确认，已过午饭前半小时，不再等这顿，照常处理离店。');
     }
-    const breakfastHolds = Boolean(pendingKey) && !breakfastConfirmed && !breakfastTimedOut;
+    const breakfastHolds = breakfastPending && !breakfastConfirmed && !breakfastTimedOut;
     if (breakfastHolds) this.log?.info(`今天的早饭还没确认落实，先不走，留着名额重试（${fmtHour(moment.decimal)}）。`);
 
     // 决策点：当地早上八点到九点之间，一天只决定一次；21:00 后不再新开自动发车决策。
@@ -3973,7 +3980,6 @@ export class JourneyWorld implements World {
 
     if (
       departMode !== 'pet_decide'
-      && departMode !== 'ask_user'
       && !this.st.pendingReturnChoice
       && this.cfg.waitMode
       && this.st.decidedOn === moment.dateKey
@@ -5366,8 +5372,8 @@ export class JourneyWorld implements World {
     }
   }
 
-  /** 某张票的终态：先查新渠道终态回执，再兼容旧 life-spend 简表（含份额）。 */
-  private transportTerminalOf(id: string | undefined): {
+  /** 某张票的终态：先查新渠道终态回执，再兼容旧 life-spend 简表与 Life 长期 pendingPayments（含份额）。 */
+  private transportTerminalOf(id: string | undefined, expectedAmount?: number): {
     status: 'applied' | 'rejected';
     ownPaid?: number; allowancePaid?: number; reason?: string;
     fromLegacy: boolean;
@@ -5384,15 +5390,29 @@ export class JourneyWorld implements World {
       };
     }
     const legacy = readLegacySpendStatus(this.opts.dataDir, id);
-    if (legacy.settled) {
-      const shares = readLifePendingPaymentShares(this.opts.dataDir, id) ?? {};
-      return {
-        status: legacy.settled,
-        ...(shares.ownPaid !== undefined ? { ownPaid: shares.ownPaid } : {}),
-        ...(shares.allowancePaid !== undefined ? { allowancePaid: shares.allowancePaid } : {}),
-        ...(legacy.reason ? { reason: legacy.reason } : {}),
-        fromLegacy: true,
-      };
+    const ev = readLifePendingPaymentEvidence(this.opts.dataDir, id, expectedAmount);
+    if (legacy.settled === 'rejected') {
+      // 简表说拒了、长期台账却另有同 ID 支付记录/损坏证据：冲突时暂停核账，保留原记录。
+      if (ev.status !== 'none') {
+        this.log?.warn(`旧渠道票据 ${id} 简表为 rejected 但长期支付台账${ev.status === 'conflict' ? `冲突（${ev.reason}）` : '显示已支付'}，暂停核账并保留原记录。`);
+        return null;
+      }
+      return { status: 'rejected', ...(legacy.reason ? { reason: legacy.reason } : {}), fromLegacy: true };
+    }
+    if (legacy.settled === 'applied') {
+      // 简表已滚掉时仍凭长期 pendingPayments 恢复原分账；份额/来源/金额对不上就暂停，绝不盲退。
+      if (ev.status !== 'paid') {
+        this.log?.warn(`旧渠道票据 ${id} 简表已 applied 但长期支付台账${ev.status === 'conflict' ? `冲突（${ev.reason}）` : '缺失'}，暂停核账并保留原记录。`);
+        return null;
+      }
+      return { status: 'applied', ownPaid: ev.ownPaid, allowancePaid: ev.allowancePaid, fromLegacy: true };
+    }
+    if (ev.status === 'paid') {
+      // 短简表/120 条判重随其他支付滚掉，但长期 pendingPayments 仍证明这笔旧渠道票已扣过。
+      return { status: 'applied', ownPaid: ev.ownPaid, allowancePaid: ev.allowancePaid, fromLegacy: true };
+    }
+    if (ev.status === 'conflict') {
+      this.log?.warn(`票据 ${id} 长期支付台账证据冲突（${ev.reason}），暂停核账并保留原记录。`);
     }
     return null;
   }
@@ -5440,9 +5460,9 @@ export class JourneyWorld implements World {
       changed = true;
     }
     // 旧 life-spend 渠道兼容：读简表 + Life pendingPayments 份额，绝不换渠道重扣。
-    const legacyTerm = (id: string | undefined, isCar: boolean): void => {
+    const legacyTerm = (id: string | undefined, isCar: boolean, expectedAmount: number | undefined): void => {
       if (!id) return;
-      const t = this.transportTerminalOf(id);
+      const t = this.transportTerminalOf(id, expectedAmount);
       if (!t || !t.fromLegacy) return;
       Object.assign(leg, isCar
         ? {
@@ -5459,8 +5479,8 @@ export class JourneyWorld implements World {
           });
       changed = true;
     };
-    legacyTerm(leg.spendPendingId, false);
-    legacyTerm(leg.carSpendPendingId, true);
+    legacyTerm(leg.spendPendingId, false, leg.ticketFare ?? leg.fare);
+    legacyTerm(leg.carSpendPendingId, true, leg.carFare);
     if (!changed) return;
     /*
      * 单 41 返修：先把状态与份额/拒因落盘，只有 persist 成功才归档回执。
@@ -5532,13 +5552,21 @@ export class JourneyWorld implements World {
     const snapshot = this.st;
     const home = this.activeReturnHome();
     const isHome = !dest || dest.id === home.id;
+    /*
+     * 单 41 退修：只释放本腿新租的车，保留此前已有车。
+     * 旧档没有 carRentedHere，但 carSpendPendingId 对上本腿且当前是内置车（非外租房车）时同样释放。
+     */
+    const builtinCarForThisLeg = Boolean(
+      leg.carRentedHere
+      || (leg.carSpendPendingId && leg.carSpendPendingId === transportCarId(leg.id)
+        && this.st.car && !this.st.car.rentalId && this.st.car.rentalSource !== 'fish-ride'),
+    );
     this.st = {
       ...this.st,
       phase: 'staying',
       hereId: from.id,
       leg: null,
-      // 单 41 退修：只释放本腿新租的车，保留此前已有租车。
-      car: leg.carRentedHere ? null : this.st.car,
+      car: builtinCarForThisLeg ? null : this.st.car,
       pendingLegCancel: null,
       pendingLegRedirect: {
         destId: isHome ? null : dest!.id,
