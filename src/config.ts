@@ -147,6 +147,8 @@ export interface JourneyConfigSection extends WorldSection {
   beatGap: number;
   /** 是否启用旅行日记（默认开；关闭后不再提醒或写入旅行日记，防止与其他插件日记重叠，已有日记仍可读）。 */
   diaryEnabled: boolean;
+  /** 更新播报：升级后顺嘴说一句更新内容，线上有新版时温和提醒一次（默认开）。 */
+  updateNoticeEnabled: boolean;
   /** 日记目录。留空＝跟着这台机器（本机数据目录）。填同步盘则多设备共用一份。 */
   memoryDir: string;
   /** 回家后休息几天再出发。0 = 当天就又能走。 */
@@ -574,6 +576,7 @@ export const JOURNEY_DEFAULTS = (): JourneyConfigSection => ({
   speed: 1,
   beatGap: 2,
   diaryEnabled: true,
+  updateNoticeEnabled: true,
   memoryDir: '',
   restDays: 3,
   askBeforeDepart: false,
@@ -996,6 +999,13 @@ export function journeyConfigGroups(): ConfigGroup[] {
             type: 'boolean',
             title: '启用旅行日记',
             description: '关闭后不再提醒她写旅行日记，也不再通过 journey_diary_write 写入新条目（装了多个带日记功能的扩展时可按需关闭防重叠；已写好的日记照常可读）。',
+            default: true,
+            'x-hot': true,
+          },
+          'worlds.journey.updateNoticeEnabled': {
+            type: 'boolean',
+            title: '更新播报',
+            description: '扩展更新后，下次聊天时顺嘴提一句这次更新的变化；线上有新版本时也会温和提醒一次（不催促）。关闭后两种都不播报。',
             default: true,
             'x-hot': true,
           },

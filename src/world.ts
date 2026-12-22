@@ -41,7 +41,8 @@ import { planDay, fmtHour, pickFood, CAR_TIERS, type DayPlan, type BeatKind } fr
 import { banterWith, bondWith, partWith, stayWith, travelWith } from './mate-talk.ts';
 import type { Pilgrim } from './geo/pilgrim.ts';
 import { actionsPrompt } from './pet-vocab.ts';
-import { VersionCheck } from './version-check.ts';
+import { VersionCheck, type VersionState } from './version-check.ts';
+import { UpdateNotice, type UpdateNoticeDraft } from './update-notice.ts';
 import { probeComfyNegative } from './comfy.ts';
 import { AMAP_KEY_NAME, IMAGE_KEY_NAME, adoptKey, readKey, type KeyPorts } from './secrets.ts';
 import {
@@ -248,6 +249,10 @@ export class JourneyWorld implements World {
    * 两边都靠猜。查询放在 Core 这头，因为面板是个沙箱帧，发不了外面的请求。
    */
   private readonly versionCheck: VersionCheck;
+  private readonly updateNotice: UpdateNotice;
+  /** 还没说出口的更新播报；`updateInFlight` 表示它已经挂进宿主的搭车队列、等宿主来调 render。 */
+  private updateDraft: UpdateNoticeDraft | null = null;
+  private updateInFlight = false;
 
   /**
    * 位置心跳（2026-11-10）。
@@ -481,7 +486,25 @@ export class JourneyWorld implements World {
      * 换台机器本来就没有「我」这一半，同步过去只会多一批取不到的 id。
      */
     this.partyLog = new PartyLog(opts.dataDir);
-    this.versionCheck = new VersionCheck({ dataDir: opts.dataDir, current: PKG_VERSION });
+    this.versionCheck = new VersionCheck({
+      dataDir: opts.dataDir,
+      current: PKG_VERSION,
+      /*
+       * 公开只读的清单，不带身份。只在用户自己配了总服（或由公共老服迁流过来）时才问 Hub ——
+       * 用自建碰面服、或压根没配的人不碰公共 Hub，照旧只问 npm（见 legacy-meet-migration 的守门）。
+       */
+      releasesUrl: () => {
+        const base = normHubBaseUrl(resolveEffectiveHubUrl(this.cfg));
+        return base ? `${base}/v1/releases` : '';
+      },
+    });
+    this.updateNotice = new UpdateNotice({
+      dataDir: opts.dataDir,
+      pkg: 'coopani-world-journey',
+      displayName: '大肥鱼环游世界',
+      current: PKG_VERSION,
+      changelogPath: fileURLToPath(new URL('../CHANGELOG.md', import.meta.url)),
+    });
     /*
      * 密钥在构造时就要定一次：三个客户端都拿它当构造参数。
      * 这里**只读不搬** —— 搬那步在 `start()` 里，因为那儿才有 log 能说清搬没搬。
@@ -1018,6 +1041,11 @@ export class JourneyWorld implements World {
       host.log.warn(home.problem);
       this.homeProblem = home.problem;
     }
+    /*
+     * 更新播报要分得清「全新安装」和「老用户升级」。下面 `store.load` 和启动末尾的 `persist()`
+     * 都会写出 `state.json`，所以这份「启动前有没有存档」必须现在记下来。
+     */
+    const hadStateFile = existsSync(join(this.opts.dataDir, 'state.json'));
     const loaded = this.store.load(home.city.id);
     this.st = loaded.state;
     if (loaded.problem) host.log.warn(loaded.problem);
@@ -1118,6 +1146,8 @@ export class JourneyWorld implements World {
      * 不静默：加了几座就说一句。
      */
     const fromDiary = this.diary.recentCities(60);
+    /* 有存档、接上过同步盘的记忆、或者写过日记，都算老用户；三样都没有才是全新安装。 */
+    const hasExistingSave = hadStateFile || merged.grew || fromDiary.length > 0;
     const known = new Set(this.st.everVisited);
     const added = fromDiary.filter((id) => !known.has(id) && cityById(id));
     if (added.length) {
@@ -1212,15 +1242,17 @@ export class JourneyWorld implements World {
      * 用 `startupRefresh` 而不是 `refresh` —— 后者按 TTL 跳过，
      * 于是「下午查过、晚上发了新版」这种情况永远不提醒（2026-11-08 实测）。
      */
+    this.scheduleInstalledUpdateNotice(hasExistingSave);
     void this.versionCheck.startupRefresh().then((v) => {
       /* 用 `this.log?.` 而不是闭包里的 `host` —— 这次查询可能在 stop() 之后才回来。 */
       if (v.outdated) this.log?.info(`有新版本：本机 ${v.current}，npm 上 ${v.latest}`);
+      this.scheduleAvailableUpdateNotice(v);
     });
     /*
      * 之后每三小时对一次账（TTL 同一个值）。挂 `unref` ——
      * 这条定时器不该让进程活着，她哪天不跑了就该退出。
      */
-    this.versionTimer = setInterval(() => { void this.versionCheck.refresh(); }, 3 * 3_600_000);
+    this.versionTimer = setInterval(() => { void this.versionCheck.refresh().then((v) => this.scheduleAvailableUpdateNotice(v)); }, 3 * 3_600_000);
     this.versionTimer.unref?.();
   }
 
@@ -1236,6 +1268,8 @@ export class JourneyWorld implements World {
     this.heartTimer = null;
     this.reportRetryTimer = null;
     this.versionTimer = null;
+    /* 挂在旧宿主队列里的那一单随宿主一起没了；下次 start() 会照磁盘重新挂。 */
+    this.updateInFlight = false;
     this.lastOnlineCountMs = 0;
     this.pendingBackfillPhoto = null;
     this.unsubHubAuthFailure?.();
@@ -1273,6 +1307,56 @@ export class JourneyWorld implements World {
       undefined,
       { dedupe: false, tags: ['snapshot'], deferredRender: renderHandoff },
     );
+  }
+
+  /** 升级之后说一说变了什么；全新安装、同版重启、降级都返回 null。 */
+  private scheduleInstalledUpdateNotice(hasExistingSave: boolean): void {
+    this.holdUpdateNotice(this.updateNotice.planInstalled({
+      enabled: this.cfg.updateNoticeEnabled !== false,
+      hasExistingSave,
+      nowMs: this.realNow().getTime(),
+    }));
+  }
+
+  private scheduleAvailableUpdateNotice(v: VersionState): void {
+    this.holdUpdateNotice(this.updateNotice.planAvailable(v, { enabled: this.cfg.updateNoticeEnabled !== false }));
+  }
+
+  private holdUpdateNotice(draft: UpdateNoticeDraft | null): void {
+    if (!draft) return;
+    /* 「已经更新了」比「有新版」要紧：前一单还没真正说出口之前，不挂也不存新版预告（下次查版本会再排）。 */
+    if (this.updateDraft?.kind === 'installed' && draft.kind === 'available') return;
+    this.updateDraft = draft;
+    this.rearmUpdateNotice();
+  }
+
+  /**
+   * 把待播的草稿挂进宿主的搭车队列。上一单被睡眠、开关或另一个扩展的冷却拦下时
+   * `render()` 会清掉在途标记，由每轮 `tick()` 走到这里补挂；条件还没放开就等下一拍，
+   * 免得往宿主队列里堆一串空单。
+   */
+  private rearmUpdateNotice(): void {
+    const draft = this.updateDraft;
+    if (!draft || this.updateInFlight || typeof this.host?.pushDeferred !== 'function') return;
+    const nowMs = this.realNow().getTime();
+    if (!this.updateNoticeAllowed() || this.updateNotice.peerCooling(nowMs)) return;
+    this.updateInFlight = true;
+    void this.push('journey.update', draft.senderKey, '', 'piggyback', undefined, {
+      dedupe: false,
+      tags: ['snapshot'],
+      skipTogether: true,
+      deferredRender: () => {
+        const text = this.updateNotice.tryCommitRender(draft, { isAllowed: () => this.updateNoticeAllowed(), nowMs: this.realNow().getTime() });
+        this.updateInFlight = false;
+        /* 条件都放开了却还是没投，说明这一版已经播过（比如另一份实例），不用再挂。 */
+        if (text || (this.updateNoticeAllowed() && !this.updateNotice.peerCooling(this.realNow().getTime()))) this.updateDraft = null;
+        return text;
+      },
+    });
+  }
+
+  private updateNoticeAllowed(): boolean {
+    return this.cfg.updateNoticeEnabled !== false && this.asleepUntil() <= this.realNow().getTime();
   }
 
   /**
@@ -1561,6 +1645,7 @@ export class JourneyWorld implements World {
       if (this.ticking) return;
       this.ticking = true;
       try {
+        this.rearmUpdateNotice();
         // 单 41 返修：每轮巡检先补投「save 成功、写票前崩溃」遗漏的稳定票。
         this.ensureTransportTickets();
         // 单 41 审计：正常巡检收口在途原票/租车票终态回执，并清掉无主历史回执。
@@ -4983,10 +5068,12 @@ export class JourneyWorld implements World {
     text: string,
     trigger: TriggerMode,
     blobs?: BlobInput[],
-    opts?: { dedupe?: boolean; tags?: EventTag[]; deferredRender?: () => string | null },
+    opts?: { dedupe?: boolean; tags?: EventTag[]; deferredRender?: () => string | null; skipTogether?: boolean },
   ): Promise<EventEnvelope | null> {
     const host = this.host;
     if (!host) return null;
+    // shortcut: skipTogether 的事件只走搭车队列（没 Key、睡着时直接推会白烧一次），没有 pushDeferred 的老宿主就不投。
+    if (opts?.skipTogether && typeof host.pushDeferred !== 'function') return null;
     if (opts?.dedupe !== false) {
       if (this.pushedKeys.has(senderKey)) {
         this.log?.info(`跳过重复事件：${type} ${senderKey}`);
@@ -4994,7 +5081,7 @@ export class JourneyWorld implements World {
       }
       this.pushedKeys.add(senderKey);
     }
-    if (opts?.deferredRender && typeof host.pushDeferred === 'function' && host.pushDeferred.length > 0 && !(blobs && blobs.length)) {
+    if (opts?.deferredRender && typeof host.pushDeferred === 'function' && (opts.skipTogether || host.pushDeferred.length > 0) && !(blobs && blobs.length)) {
       const renderFn = opts.deferredRender;
       host.pushDeferred({
         type,
@@ -5003,6 +5090,7 @@ export class JourneyWorld implements World {
         render: () => {
           const out = renderFn();
           if (!out) return null;
+          if (opts.skipTogether) return { text: out };
           const together = withUserTogetherNote(Boolean(this.cfg.withUser));
           return { text: together && !out.includes('我们在一块儿') ? `${out}\n${together}` : out };
         },
