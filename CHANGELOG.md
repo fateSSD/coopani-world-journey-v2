@@ -1,5 +1,13 @@
 # 更新日志
 
+## 2.23.0 — 2026-12-22（双层更新播报、CF 足迹停写与公共老服平滑迁流 Hub、自有资金门槛分位精确校验与单 41/43/34 返修）
+
+- **新增：桌宠主动播报更新与更新内容**（`src/version-check.ts`、`src/update-notice.ts`、`src/world.ts`、`src/config.ts`、`src/describe.ts`）：更新清单双层来源 —— Hub `GET /v1/releases` 优先（4s 超时、ETag/304，带 `publishedAt` / `highlights` / 24h 市场缓冲），问不到静默回退 npm dist-tags；离线兜底读本地 `CHANGELOG.md`。新增 `journey.update` 事件四态判定（首装静默 / 存量首启只报当前版 / 同版与降级静默 / 升级最多 3 版），离线播报 ≤600 字、云端预告 ≤450 字；仅宿主真实投递后才原子落盘，共享 10 分钟防抢麦冷却；睡眠、关闭开关或对方冷却期内不投递不落盘，tick 自动补挂。新增热开关 `worlds.journey.updateNoticeEnabled`（默认开）。
+- **修：默认安装也问公共 Hub 的更新清单**：`hubUrl` 与 `meetUrl` 都空时回退公共 Hub 的 `/v1/releases`；自建/私有碰面服且未配 Hub 的用户仍只问 npm。清单请求只读、不带身份。
+- **新增：停写 CF 足迹止血并平滑迁流公共老服至 Hub**（`cloud/sight-cf/src/worker.js`、`src/meet.ts`、`src/config.ts`、`src/world-social.ts`、`src/world-webui.ts`、`src/world.ts`）：公共老服域名不再写入足迹，`hubUrl` 留空而 `meetUrl` 仍填旧公共老服地址的存量用户自动平滑切到公共 Hub 总服，自建地址不受影响；设置页「碰面」一栏文案同步改为「自建 / 兼容备用地址」。
+- **修：2.22.1 返修 单 43 三项 + 单 41 四项 + 单 34 P0**（`src/travel-gate.ts`、`src/life-pending.ts`、`src/state.ts`、`src/world.ts`、`src/world-purse.ts`、`src/world-plan.ts`、`src/duo-trip-bridge.ts`）：自有资金与门槛按分两位小数比较并报精确差额，门槛时间只认 gate 自身时间戳，save 失败保持 dirty 重试；存量旧渠道按长期挂单核 ID/来源/金额恢复分账且不重投、冲突暂停，早餐未到点守卫，`ask_user` + `waitMode` 预告并次日确认，旧档内置租车按本腿释放；约定停留/多站/回执与 state 归一统一规范英文 `cityId`。
+- **兼容/校验**：`ENV_PROMPT.md` 与 2.22.0 逐字节一致，无新增顶层工具，`src/describe.ts` 与 `describe.json` 1:1 同步；新增 `test/update-notice.test.mjs`，扩充 `test/version-check.test.mjs`、`test/legacy-meet-migration.test.mjs`、`test/journey-owncash-travel-gate.test.mjs`、`test/journey-depart-mode-and-party-stability.test.mjs`、`test/duo-negotiation-bridge.test.mjs`。
+
 ## 2.22.0 — 2026-12-22（第十一批：中文三档发车模式、lp-tr-* 撤改与真实分账、同行防放鸽子、第267城赛里木湖与自有资金出游硬门槛）
 
 - **新增：中文三档发车模式**（单 41，`src/config.ts`、`src/ui.ts`、`src/world.ts`、`src/world-webui.ts`、`dist/webui.js`）：`departMode` 默认 `pet_decide`（由鱼自主决定，只提醒不私自买票），另有 `ask_user`（出发前先问我）与 `auto`（按天自动发车旧模式）；旧配置按 `askBeforeDepart` 折算，面板与设置页提供中文三档选项（`enumLabels` / `DEPART_MODE_OPTIONS`）及「?」说明，`away_depart` 文案补中文。

@@ -584,6 +584,10 @@ test('P1 两位小数门槛：1999.75 < 2000 拒绝并报精确差额 ¥0.25，2
   const badPrecision = evaluateLifeTravelGate(null, snap({ ownCash: 1999.755, minOwnCash: 2000 }), T);
   assert.equal(badPrecision.ok, false);
   assert.match(badPrecision.reason, /缺少有效的自有资金/);
+  // 极小正数（科学计数法 1e-12）凑不满 1 分：当未知，不当 0；整数 0 仍是合法的 0
+  const { toCents } = await import('../src/travel-gate.ts');
+  assert.equal(toCents(1e-12), null);
+  assert.equal(toCents(0), 0);
 
   // 世界层：1999.75/2000 拒绝且策略落盘，删公开文件重启仍守 2000
   {

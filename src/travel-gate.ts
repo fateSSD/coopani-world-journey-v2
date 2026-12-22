@@ -42,6 +42,8 @@ export function toCents(v: unknown): number | null {
   if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) return null;
   const c = Math.round(v * 100);
   if (!Number.isSafeInteger(c)) return null;
+  // 正数却凑不满 1 分（如科学计数法 1e-12）：当作非法值，不强转成 0
+  if (v > 0 && c === 0) return null;
   if (Math.abs(v * 100 - c) > 1e-6) return null;
   const s = String(v);
   if (s.includes('e') || s.includes('E')) {
