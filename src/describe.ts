@@ -639,5 +639,11 @@ export const JOURNEY_DESCRIBE = {
       trigger: 'piggyback' as const,
       tags: ['snapshot'] as const,
     },
+    {
+      type: 'journey.update',
+      description: { zh: '扩展更新后的更新内容播报，或线上出现新版本时的温和预告（每版最多一次）。', en: 'Post-update changelog highlights, or a gentle heads-up that a newer version is available (once per version).' },
+      trigger: 'piggyback' as const,
+      tags: ['snapshot'] as const,
+    },
   ],
 };

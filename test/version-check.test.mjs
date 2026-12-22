@@ -220,3 +220,152 @@ test('两个包的缓存互不覆盖', async () => {
   assert.equal(l2.state().latest, '1.0.0');
   rmSync(d, { recursive: true, force: true });
 });
+
+/* ---------------- 2026-12-22：Hub 清单优先（带亮点），问不到再回退 npm ---------------- */
+
+const HUB = 'https://hub.example/v1/releases';
+const PKG = 'coopani-world-journey';
+const manifest = (extra = {}) => ({ ok: true, data: { packages: { [PKG]: { latest: '2.23.0', publishedAt: '2026-12-20T00:00:00.000Z', highlights: ['发车模式中文三档', '新增赛里木湖'], ...extra } } } });
+const okHub = (body = manifest(), etag = '"rel-abc"') => new Response(JSON.stringify(body), { status: 200, headers: { etag } });
+const npm = (latest) => new Response(JSON.stringify({ latest }), { status: 200 });
+/** 按 URL 分流的 fetch：Hub 一个答复，npm 一个答复；`calls` 记下实际打了哪些地址。 */
+function routed(hub, npmAnswer, calls = []) {
+  return async (url, init = {}) => {
+    calls.push({ url: String(url), init });
+    return String(url).startsWith(HUB) ? hub(init) : npmAnswer();
+  };
+}
+const parse = (file) => JSON.parse(readFileSync(file, 'utf8'));
+const CACHE = (d) => join(d, `version-check-${PKG}.json`);
+
+test('Hub 命中：带上亮点和发布时间；第二次带 If-None-Match，304 时亮点不丢', async () => {
+  const d = dir();
+  const calls = [];
+  let hub = () => okHub();
+  const v = new VersionCheck({ dataDir: d, current: '2.22.0', releasesUrl: HUB, fetchImpl: routed(() => hub(), () => npm('1.0.0'), calls) });
+  const s = await v.refresh(true);
+  assert.deepEqual([s.latest, s.source, s.publishedAt, s.marketReady], ['2.23.0', 'hub', '2026-12-20T00:00:00.000Z', true]);
+  assert.deepEqual([...s.highlights], ['发车模式中文三档', '新增赛里木湖']);
+  assert.equal(calls.length, 1, 'Hub 命中就不该再去问 npm');
+  assert.equal(parse(CACHE(d)).etag, '"rel-abc"');
+
+  hub = () => new Response(null, { status: 304 });
+  const again = await v.refresh(true);
+  assert.equal(calls[1].init.headers['If-None-Match'], '"rel-abc"', '没把上次的 ETag 带回去');
+  assert.equal(again.latest, '2.23.0');
+  assert.deepEqual([...again.highlights], ['发车模式中文三档', '新增赛里木湖'], '304 把亮点冲掉了');
+  assert.equal(again.source, 'hub');
+  rmSync(d, { recursive: true, force: true });
+});
+
+test('Hub 500 / 超时 / 清单里没有这个包：安静回退 npm，旧版的亮点不留给新版', async () => {
+  for (const hub of [
+    () => new Response('bad', { status: 500 }),
+    () => { throw new Error('timeout'); },
+    () => okHub({ ok: true, data: { packages: { 'coopani-world-life': { latest: '9.0.0' } } } }),
+    () => okHub({ ok: true, data: { packages: { [PKG]: { latest: '   ' } } } }),
+  ]) {
+    const d = dir();
+    /* 先让 Hub 成功一次，磁盘上留下 2.23.0 的亮点。 */
+    let first = true;
+    const v = new VersionCheck({
+      dataDir: d, current: '2.22.0', releasesUrl: HUB,
+      fetchImpl: async (url) => {
+        if (String(url).startsWith(HUB)) return first ? (first = false, okHub()) : hub();
+        return npm('2.24.0');
+      },
+    });
+    await v.refresh(true);
+    assert.equal(v.state().highlights.length, 2, '准备阶段：Hub 应当先成功一次');
+    const s = await v.refresh(true);
+    assert.deepEqual([s.latest, s.source, s.highlights, s.publishedAt], ['2.24.0', 'npm', [], '']);
+    assert.equal(s.outdated, true);
+  }
+});
+
+test('Hub 和 npm 都问不到：保留上一次的结论，不抛错', async () => {
+  const d = dir();
+  let up = true;
+  const v = new VersionCheck({
+    dataDir: d, current: '2.22.0', releasesUrl: HUB,
+    fetchImpl: async () => { if (up) return okHub(); throw new Error('offline'); },
+  });
+  await v.refresh(true);
+  up = false;
+  const s = await v.refresh(true);
+  assert.deepEqual([s.latest, s.source, s.highlights.length], ['2.23.0', 'hub', 2]);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test('24 小时市场缓冲：刚发布不满一天算没准备好；满了、或不知道发布时间，就算准备好', async () => {
+  const ago = (hours) => new Date(Date.now() - hours * 3_600_000).toISOString();
+  for (const [publishedAt, ready] of [[ago(2), false], [ago(25), true], ['', true], ['not-a-date', true]]) {
+    const v = new VersionCheck({ dataDir: dir(), current: '2.22.0', releasesUrl: HUB, fetchImpl: routed(() => okHub(manifest({ publishedAt })), () => npm('1.0.0')) });
+    assert.equal((await v.refresh(true)).marketReady, ready, `publishedAt=${publishedAt}`);
+  }
+});
+
+test('亮点最多留 3 条，超长或不是字符串的丢掉；旧缓存文件缺新字段也能读', async () => {
+  const d = dir();
+  const v = new VersionCheck({ dataDir: d, current: '2.22.0', releasesUrl: HUB, fetchImpl: routed(() => okHub(manifest({ highlights: ['一', 42, '二', '三', '四', 'x'.repeat(81)] })), () => npm('1.0.0')) });
+  assert.deepEqual([...(await v.refresh(true)).highlights], ['一', '二', '三']);
+
+  writeFileSync(CACHE(d), JSON.stringify({ latest: '2.20.0', checkedAt: new Date().toISOString() }), 'utf8');
+  const old = new VersionCheck({ dataDir: d, current: '2.22.0', releasesUrl: HUB, fetchImpl: routed(() => okHub(), () => npm('1.0.0')) });
+  assert.deepEqual([old.state().latest, old.state().source, old.state().highlights, old.state().marketReady], ['2.20.0', '', [], true]);
+  rmSync(d, { recursive: true, force: true });
+});
+
+/* ---------------- 2026-12-22：JourneyWorld 给 VersionCheck 的 releasesUrl 按配置解析 ---------------- */
+
+const PUBLIC = 'https://hub.cooppetsjourney.top/v1/releases';
+const NPM = 'https://registry.npmjs.org/-/package/coopani-world-journey/dist-tags';
+
+/** 只构造、不 start()：VersionCheck 在构造时就抓住了当前的 globalThis.fetch。 */
+async function releasesCalls(cfg) {
+  const { JOURNEY_DEFAULTS } = await import('../src/config.ts');
+  const { JourneyWorld } = await import('../src/world.ts');
+  const d = dir();
+  const origFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: String(url), init });
+    return String(url).endsWith('/v1/releases') ? okHub() : npm('1.0.0');
+  };
+  try {
+    const world = new JourneyWorld({ cfg: { ...JOURNEY_DEFAULTS(), ...cfg }, dataDir: d, botName: '大肥鱼' });
+    const s = await world.versionCheck.refresh(true);
+    return { calls, state: s };
+  } finally {
+    globalThis.fetch = origFetch;
+    rmSync(d, { recursive: true, force: true });
+  }
+}
+
+test('默认安装（hubUrl 和 meetUrl 都空）：更新清单问公共 Hub，只读、不带身份', async () => {
+  const { calls, state } = await releasesCalls({});
+  assert.deepEqual(calls.map((c) => c.url), [PUBLIC], '默认用户应当只问公共 Hub，不该再问 npm');
+  assert.equal(calls[0].init.method, undefined, '清单只是一个 GET');
+  assert.equal(calls[0].init.body, undefined, '不许带请求体');
+  assert.equal(calls[0].init.headers, undefined, '第一次请求不带任何身份头');
+  assert.deepEqual([state.latest, state.source, state.highlights.length], ['2.23.0', 'hub', 2]);
+});
+
+test('公共老服 meetUrl + 空 hubUrl：照旧迁流到公共 Hub 问清单', async () => {
+  const { calls, state } = await releasesCalls({ meetUrl: 'https://cooppetsjourney.top' });
+  assert.deepEqual(calls.map((c) => c.url), [PUBLIC]);
+  assert.equal(state.source, 'hub');
+});
+
+test('私有/自建 meetUrl + 空 hubUrl：不碰公共 Hub，只问 npm', async () => {
+  const { calls, state } = await releasesCalls({ meetUrl: 'https://my-private-meet.example.com' });
+  assert.deepEqual(calls.map((c) => c.url), [NPM], '自建碰面服用户不该联系公共 Hub');
+  assert.equal(calls.some((c) => c.url.includes('hub.cooppetsjourney.top')), false);
+  assert.equal(state.source, 'npm');
+});
+
+test('显式 hubUrl：清单问用户自己配的 Hub', async () => {
+  const { calls, state } = await releasesCalls({ hubUrl: 'https://custom-hub.example.com', meetUrl: 'https://cooppetsjourney.top' });
+  assert.deepEqual(calls.map((c) => c.url), ['https://custom-hub.example.com/v1/releases']);
+  assert.equal(state.source, 'hub');
+});
