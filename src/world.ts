@@ -66,6 +66,7 @@ import {
   type MeetOptions,
 } from './meet.ts';
 import { normHubBaseUrl, onHubAuthFailure, type HubAuthFailureEvent, type HubAuthRecord } from './hub-client.ts';
+import { mailTripMethods } from './mail-trip.ts';
 import { factsFor } from './geo/hotel-facts.ts';
 import { nightIn } from './geo/cities.ts';
 import { playLine } from './geo/city-play.ts';
@@ -1923,6 +1924,9 @@ export class JourneyWorld implements World {
        * 方法内部只在 `phase === 'home'` 时才真去查，别的 phase 立刻返回。
        */
       await this.refreshHomeWeather(now);
+
+      /* life 信箱行程约定联动（2026-12-24）：放在 home 各提前 return 之前，出门/停驻中也能收到取消与还价。 */
+      await (this as any).tickMailTrips?.(now);
 
       if (this.st.phase === 'home') {
         /* 在家预约的未来餐到点也要结算；放在休息 / 睡眠 / 出发那几个 return 之前。 */
@@ -5339,6 +5343,12 @@ export class JourneyWorld implements World {
         return { text: r.text, ...(r.isError ? { isError: true } : {}) };
       }),
       make('journey_photo', async (args, ctx) => {
+        if (this.st.phase === 'home' && (this as unknown as { lifeActive?: () => boolean }).lifeActive?.() === true) {
+          return {
+            text: '你现在在家，而且「模拟鱼生」正在运行 —— 居家拍照请改用 life_photo（由生活侧出图开关与留影策略管）。journey_photo 只负责出门旅游途中（traveling / staying）的留影。',
+            isError: true,
+          };
+        }
         const a = (args ?? {}) as { view?: string; subject?: string; focus?: string; describe?: string; prompt?: string; title?: string; outfit?: string };
         const subject = (a.subject ?? (a.view === 'sky' ? 'sky' : 'ground')) as PhotoSubject;
         const view = (a.view === 'sky' || subject === 'sky' ? 'sky' : 'ground') as 'ground' | 'sky';
@@ -6850,4 +6860,5 @@ Object.assign(
   duoBridgeMethods,
   webUiMethods,
   dlc2Methods,
+  mailTripMethods,
 );

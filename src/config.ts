@@ -527,6 +527,8 @@ export interface JourneyConfigSection extends WorldSection {
    *   若宿主暂未开放 `cognition`，只在到达景点或长途中段提醒主对话，由她亲自决定是否拍。
    */
   imageDirector: 'auto' | 'template';
+  /** 环游世界出图总开关（2026-12-24）：只管旅途（traveling / staying）的自动与手动拍照；在家由模拟鱼生 life_photo 负责。 */
+  imageEnabled: boolean;
   /**
    * 面板底部「说两句」那一栏发给谁。**空 = 整块不显示。**
    *
@@ -658,6 +660,7 @@ export const JOURNEY_DEFAULTS = (): JourneyConfigSection => ({
   imagePromptLang: 'en',
   /* 默认后台直出（template），保住挂机自动出图不漏拍；宿主接通 cognition 后再切换 auto。 */
   imageDirector: 'template',
+  imageEnabled: true,
   /*
    * 作者本人收反馈的地址。写成字面量而不是读 package.json 的 author 字段：
    * `author` 里是名字不是邮箱，而这里要的就是一个能发信的地方。
@@ -1038,6 +1041,13 @@ export function journeyConfigGroups(): ConfigGroup[] {
         title: '照片',
         description: '只影响她自己写的那句画面描述。地点、时段、天气这些事实仍由程序定，改这里不会让照片偏离她真看到的。',
         properties: {
+          'worlds.journey.imageEnabled': {
+            type: 'boolean',
+            title: '启用旅行出图（环游世界）',
+            description: '总开关，只管出门旅游途中（traveling / staying）的自动留影与 journey_photo；关掉后旅途不再自动拍、journey_photo 也会拒绝。在家时只要模拟鱼生在线，拍照一律用模拟鱼生的 life_photo（由它自己的 imageEnabled 与留影策略管），两边互不串闸。',
+            default: true,
+            'x-hot': true,
+          },
           'worlds.journey.imagePromptLang': {
             type: 'string',
             title: '画面描述用哪种语言',

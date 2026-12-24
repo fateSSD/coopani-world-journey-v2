@@ -525,6 +525,9 @@ export const photoMethods: Record<string, any> = {
    * 漏一处就是「界面说配好了，拍照说没配」。
    */
   photoConfigProblem(): string | null {
+    if (this.cfg.imageEnabled === false) {
+      return '旅行出图开关已关闭（设置「照片」里的「启用旅行出图」，关掉后旅途不自动拍也不能用 journey_photo）';
+    }
     /*
      * 2026-11-14 改成看**解析后**的后端，不再直接看 `imageApi`。
      *
@@ -725,36 +728,28 @@ export const photoMethods: Record<string, any> = {
     return null;
   },
 
-  /** 非手动补拍时的通用准入闸：配置、拍照时段、冷却与每日去重（事件入口与后台生图共用）。 */
+  /**
+   * 非手动补拍时的通用准入闸：旅行出图总开关、配置、拍照时段与同城同日去重（事件入口与后台生图共用）。
+   *
+   * 2026-12-24 分闸：旅途自动闸只看环游世界自己的规则，不再读模拟鱼生的 `imagePolicy`
+   * （那一份只管在家 `life_photo`；之前把它设成 off 会把旅途自动拍照一起静默掉）。
+   */
   autoPhotoGate(
     city: City,
     hour: number,
     dateKey: string,
     onRoad: boolean,
   ):
-    | { ok: true; sceneId: string; lifePolicy: { policy: 'off' | 'milestone' | 'active'; cooldownMin: number } | null }
+    | { ok: true; sceneId: string }
     | { ok: false; reason: string } {
     const cfgProblem = this.photoConfigProblem();
     if (cfgProblem) return { ok: false, reason: cfgProblem };
     if (hour < 7 || hour >= 20) return { ok: false, reason: `她那边 ${Math.floor(hour)} 点，不在拍照时段（7–20）` };
     const sceneId = onRoad ? 'road' : city.id;
-    const lifePolicy = this.readLifeImagePolicy();
-    if (lifePolicy?.policy === 'off') {
-      return { ok: false, reason: '留影策略已设为静默' };
-    }
-    if (lifePolicy && lifePolicy.cooldownMin > 0) {
-      const latestAt = this.photos.list()[0]?.at;
-      const lastMs = latestAt ? Date.parse(latestAt) : NaN;
-      const nowMs = this.realNow().getTime();
-      if (Number.isFinite(lastMs) && nowMs - lastMs < lifePolicy.cooldownMin * 60_000) {
-        return { ok: false, reason: `距上一张照片未满 ${lifePolicy.cooldownMin} 分钟冷却` };
-      }
-    }
-    const allowMultiPerDay = lifePolicy?.policy === 'active' && lifePolicy.cooldownMin > 0;
-    if (!allowMultiPerDay && this.photos.has(dateKey, sceneId)) {
+    if (this.photos.has(dateKey, sceneId)) {
       return { ok: false, reason: onRoad ? '今天在路上已经拍过' : '这一天这个城市已经拍过' };
     }
-    return { ok: true, sceneId, lifePolicy };
+    return { ok: true, sceneId };
   },
 
   /** 当前在场同伴标签（用于防止生图编出不存在的路人或漏掉真实同伴）。 */
@@ -863,6 +858,7 @@ export const photoMethods: Record<string, any> = {
 
   /** 给 `nowSummary()` 使用的一行实时拍照硬事实（未配生图时不输出，零上下文占用）。 */
   currentNowPhotoTag(): string {
+    if (this.st.phase === 'home' && (this as unknown as { lifeActive?: () => boolean }).lifeActive?.() === true) return '';
     if (this.photoConfigProblem()) return '';
     const scene = this.photoSceneNow();
     if (!scene.ok) return '';
@@ -922,6 +918,7 @@ export const photoMethods: Record<string, any> = {
     onRoad = false,
     mode = '',
   ): string {
+    if (this.st.phase === 'home') return '';
     if (this.cfg.imageDirector === 'template' || this.host?.cognition || this.shooting) return '';
     const gate = this.autoPhotoGate(city, hour, dateKey, onRoad);
     if (!gate.ok) return '';
@@ -972,6 +969,7 @@ export const photoMethods: Record<string, any> = {
     onRoad = false,
     mode = '',
   ): void {
+    if (this.st.phase === 'home') return;
     if (this.cfg.imageDirector === 'template' || this.host?.cognition) {
       void this.maybePhoto(city, hour, dateKey, spot, weather, false, onRoad, mode);
     }

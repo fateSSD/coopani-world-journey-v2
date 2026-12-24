@@ -17,6 +17,7 @@ import { spotKindLine } from './geo/spot-profile.ts';
 import { distanceKm } from './geo/distance.ts';
 import { modeById, hoursFor, type ModeId, type TravelMode, type SeatGrade } from './geo/modes.ts';
 import { localMoment, humanHours, localHour, shiftDateKey, tzOffsetLabel, utcFromLocal } from './clock.ts';
+import { formatMailTripsPromptLine } from './mail-trip.ts';
 import { AmapWeather, feelOf, weatherCodeOf, type Forecast } from './geo/amap.ts';
 import { bodyFeeling, climateOfCity } from './geo/climate.ts';
 import { bearingDeg } from './geo/distance.ts';
@@ -2679,6 +2680,18 @@ export const purseMethods: Record<string, any> = {
    * 被问一句「你去哪儿、为什么」只能从很早以前的上下文里捞，捞不到就编。
    */
   pledgeText(now: Date): string {
+    const base = this.basePledgeText(now);
+    const tz = this.cityOrNull(this.st.hereId)?.tz ?? this.resolveHome().city.tz;
+    const mailLine = formatMailTripsPromptLine(
+      this.st.mailTrips,
+      this.realNow().getTime(),
+      tz,
+      this.st.pledge?.inviteId ?? '',
+    );
+    return [base, mailLine].filter(Boolean).join('\n');
+  },
+
+  basePledgeText(now: Date): string {
     const p = this.activePledge(now);
     if (!p) return '';
     const name = this.cityName(p.cityId);

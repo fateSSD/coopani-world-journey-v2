@@ -783,12 +783,20 @@ export const socialMethods: Record<string, any> = {
       let inboxHasAccept = false;
       let inboxHasPartyLeft = false;
       if (meet.mode === 'hub' && meet.token) {
-        const inbox = await syncJourneyInbox(meet, this.lastJourneyInboxId ?? 0).catch(() => null);
-        if (inbox?.ok && inbox.events.length > 0) {
-          this.lastJourneyInboxId = inbox.nextAfterId;
-          inboxHasAccept = inbox.events.some((e) => e.eventType === 'journey.invite_accepted');
-          inboxHasPartyLeft = inbox.events.some((e) => e.eventType === 'journey.party_left');
-          void ackJourneyInbox(meet, inbox.events.map((e) => e.id));
+        // 统一走共享消费器（处理完才 ack）：旧版在这里无差别 ack 会把信箱行程事件 journey.mail_trip 吞掉。
+        if (typeof (this as unknown as { consumeJourneyInboxShared?: unknown }).consumeJourneyInboxShared === 'function') {
+          const r = await (this as unknown as { consumeJourneyInboxShared: (n: Date) => Promise<{ hasAccept: boolean; hasPartyLeft: boolean }> })
+            .consumeJourneyInboxShared(now).catch(() => null);
+          inboxHasAccept = Boolean(r?.hasAccept);
+          inboxHasPartyLeft = Boolean(r?.hasPartyLeft);
+        } else {
+          const inbox = await syncJourneyInbox(meet, this.lastJourneyInboxId ?? 0).catch(() => null);
+          if (inbox?.ok && inbox.events.length > 0) {
+            this.lastJourneyInboxId = inbox.nextAfterId;
+            inboxHasAccept = inbox.events.some((e) => e.eventType === 'journey.invite_accepted');
+            inboxHasPartyLeft = inbox.events.some((e) => e.eventType === 'journey.party_left');
+            void ackJourneyInbox(meet, inbox.events.map((e) => e.id));
+          }
         }
       }
 

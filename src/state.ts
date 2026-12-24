@@ -24,6 +24,7 @@ import type { Journey } from './plan/journey.ts';
 import { cityById, cityByName } from './geo/cities.ts';
 import type { ModeId } from './geo/modes.ts';
 import { modeById } from './geo/modes.ts';
+import { normalizeMailTripsState, normalizeMailTripInboxIds, type MailTripRecord } from './mail-trip.ts';
 import { APPLIED_KEEP, type RideApplied } from './bridge.ts';
 import { toCents, type LifeTravelGatePolicy } from './travel-gate.ts';
 // 伙伴记忆跟着人走，和「去过 / 想去 / 花销」同一份文件。
@@ -1063,6 +1064,12 @@ export interface TripState {
   spotPlanMarkers?: Readonly<Record<string, SpotPlanMarker>>;
   /** 单 34：同行约定偏好景点与桥接状态（含单 33 preferredSpots 置顶）。 */
   duoBridge?: DuoBridgeState | null;
+  /** life 信箱行程约定桥（2026-12-24）：键为 Hub tripId，含 CANCELLED 墓碑防旧事件复活。 */
+  mailTrips?: Readonly<Record<string, MailTripRecord>>;
+  /** 已处理落盘的 Hub inbox 事件 id（去重，最多留最近 400 个）。 */
+  mailTripInboxIds?: readonly string[];
+  /** journey 域 inbox 增量游标（跨重启续拉）。 */
+  journeyInboxAfterId?: number;
   /** 单 43：从模拟鱼生同步来的自有资金出游门槛（防 Life 停摆/文件丢失后退回不限制）。 */
   lifeTravelGatePolicy?: LifeTravelGatePolicy | null;
   /**
@@ -2426,6 +2433,11 @@ export class StateStore {
         const text = typeof o.text === 'string' && o.text.trim() ? o.text.trim().slice(0, 320) : undefined;
         return { hint, ...(text ? { text } : {}), dateKey, updatedAt };
       })(),
+      mailTrips: normalizeMailTripsState(r.mailTrips),
+      mailTripInboxIds: normalizeMailTripInboxIds(r.mailTripInboxIds),
+      journeyInboxAfterId: Number.isFinite(Number(r.journeyInboxAfterId)) && Number(r.journeyInboxAfterId) > 0
+        ? Math.floor(Number(r.journeyInboxAfterId))
+        : 0,
       inviteSeen: Array.isArray(r.inviteSeen)
         ? r.inviteSeen.filter((x): x is string => typeof x === 'string' && !!x).slice(0, 50)
         : [],

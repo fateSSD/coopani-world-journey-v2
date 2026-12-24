@@ -4650,11 +4650,36 @@ export function cityByName(name: string): City | null {
     }
   }
   /* 最后才试别名 —— 常规城市优先，别让别名抢了真城的名字。 */
+  const aliasCityId = CITY_NAME_ALIASES[key]
+    ?? CITY_NAME_ALIASES[lower]
+    ?? (stripped !== key ? CITY_NAME_ALIASES[stripped] : undefined);
+  if (aliasCityId) return cityById(aliasCityId);
   for (const [name, a] of Object.entries(TOWN_ALIAS)) {
     if (name === key || a.id === lower) return cityFromAlias(a);
   }
   return null;
 }
+
+/**
+ * 港澳常用简称 / 英文拼写 → 正式城 id（2026-12-24，Mr.Q：「把香港和澳门登记为中国香港中国澳门的别称」）。
+ * 独立成表，不往 CITIES 里加城（全表仍保持 267 座），也不抢真城本名。
+ */
+const CITY_NAME_ALIASES: Record<string, string> = {
+  香港: 'xianggang',
+  香港市: 'xianggang',
+  香港特别行政区: 'xianggang',
+  hk: 'xianggang',
+  hongkong: 'xianggang',
+  'hong kong': 'xianggang',
+  澳门: 'aomen',
+  澳門: 'aomen',
+  澳门市: 'aomen',
+  澳門市: 'aomen',
+  澳门特别行政区: 'aomen',
+  澳門特別行政區: 'aomen',
+  macau: 'aomen',
+  macao: 'aomen',
+};
 
 import { climateOf, type Climate } from './climate.ts';
 

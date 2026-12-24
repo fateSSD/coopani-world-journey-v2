@@ -110,7 +110,7 @@ export const TOOL_DECLS = [
   {
     name: 'journey_photo',
     description:
-      'Take a photo now and show it in chat (never tell the user to press a UI button). Pass prompt or describe/focus; view="sky" looks up (Stars only show when clear/night).',
+      'Take a travel photo now and show it in chat (never tell the user to press a UI button). For trips (traveling/staying); when at home and Simulated Fish Life is active, use life_photo instead (gated by imageEnabled). Pass prompt or describe/focus; view="sky" looks up (Stars only show when clear/night).',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -609,6 +609,14 @@ export const JOURNEY_DESCRIBE = {
       description: {
         zh: '同行约定状态变化：改道作废、未到达失约或仅改交通而继续生效。',
         en: 'A promise changed: redirected and dropped, lapsed elsewhere, or kept when destination stayed the same.',
+      },
+      trigger: 'debounce' as const,
+    },
+    {
+      type: 'journey.mailtrip',
+      description: {
+        zh: '鱼间信箱里的旅行约定（life 来信带 travel 行程卡）：收到对方提议/还价、约定锁定或提前取消时推送；到约定时间会按出门模式推进。',
+        en: 'Travel plan agreed over fish mail (life letter with a travel card): peer proposed/countered, trip locked, or cancelled in advance; drives departure on schedule.',
       },
       trigger: 'debounce' as const,
     },
