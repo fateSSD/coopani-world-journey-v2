@@ -260,3 +260,131 @@ test('41J④ 原票回执与请求不一致（错额/来源未知/事件类型�
     { id: 'x', kind: 'travel_basic', amount: 397 },
   ).ok, false);
 });
+
+test('41J⑤ 升级前已裁切旧档：按 Life 账本历史已全退视为终端，不补票不重算退款；不完整历史暂停', async () => {
+  const legId = 'leg-hist-1';
+  const buyId = transportBuyId(legId);
+  const carId = transportCarId(legId);
+  const ledgerRows = (complete) => [
+    { id: `spend-${buyId}`, ts: NOW.toISOString(), kind: 'expense', amount: 397, source: 'journey', ownDelta: -97, allowanceDelta: -300, ownAfter: 9853, allowanceAfter: 0, tripId: 'legacy-hist', category: 'travel_basic', purpose: 'travel_basic' },
+    { id: `spend-${carId}`, ts: NOW.toISOString(), kind: 'expense', amount: 600, source: 'journey', ownDelta: -600, allowanceDelta: 0, ownAfter: 9253, allowanceAfter: 0, tripId: 'legacy-hist', category: 'travel_basic', purpose: 'travel_basic' },
+    ...(complete ? [
+      { id: 'pending-refund-lp-tr-refund-hist', ts: NOW.toISOString(), kind: 'income', amount: 397, source: 'journey', ownDelta: 97, allowanceDelta: 300, pendingId: 'lp-tr-refund-hist', refPendingId: buyId, category: 'travel_basic', purpose: 'travel_refund' },
+      { id: 'pending-refund-lp-tr-car-refund-hist', ts: NOW.toISOString(), kind: 'income', amount: 600, source: 'journey', ownDelta: 600, allowanceDelta: 0, pendingId: 'lp-tr-car-refund-hist', refPendingId: carId, category: 'travel_basic', purpose: 'travel_refund' },
+    ] : []),
+  ];
+  // 完整历史：证据直接可证全退
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'jr-41-hist-ok-'));
+    try {
+      writeJson(join(dir, 'life-state.json'), {
+        updatedAt: NOW.toISOString(),
+        money: { cash: 10044, ownCash: 9745, allowanceCash: 299 },
+        pendingPayments: {},
+      });
+      writeFileSync(join(dir, 'life-ledger.jsonl'), ledgerRows(true).map((r) => JSON.stringify(r)).join('\n') + '\n', 'utf8');
+      const term = readLifePaymentTerminal(dir, buyId, 397);
+      assert.equal(term.status, 'terminal');
+      assert.equal(term.terminalStatus, 'refunded');
+      const ev = readLifePendingPaymentEvidence(dir, buyId, 397);
+      assert.equal(ev.status, 'refunded');
+      assert.equal(ev.ownPaid, 97);
+      assert.equal(ev.allowancePaid, 300);
+      assert.equal(writeTransportBuyTicket(dir, buyId, 397, '路费', NOW.toISOString()), false);
+      assert.equal(existsSync(join(dir, 'life-pending', `${buyId}.json`)), false);
+      assert.equal(readLegacySpendStatus(dir, buyId).settled, 'rejected');
+
+      const leg = makeLeg({
+        id: legId, paidVia: 'life',
+        spendPendingId: buyId, origTicketStatus: 'pending',
+        carSpendPendingId: carId, origCarStatus: 'pending', carFare: 600,
+        departedRealMs: NOW.getTime(),
+      });
+      seed(dir, {
+        phase: 'traveling', hereId: 'chengdu', homeId: 'lanzhou', tripHomeId: 'lanzhou', spent: 997, leg,
+        car: { fuel: 'oil', days: 3, km: 0 },
+      });
+      const clock = { now: NOW };
+      const w = await boot(dir, { payFromLife: false, moneyEnabled: false }, clock);
+      await w.tick();
+      assert.equal(w.st.leg?.origTicketStatus, 'rejected');
+      assert.equal(w.st.leg?.origCarStatus, 'rejected');
+      assert.equal(w.st.leg?.ownPaid, undefined);
+      assert.equal(existsSync(join(dir, 'life-pending', `${buyId}.json`)), false, '历史已退不得重投原票');
+      assert.equal(existsSync(join(dir, 'life-pending', `${carId}.json`)), false);
+      clock.now = new Date(NOW.getTime() + 300_000);
+      const r = await w.goTo('兰州', '');
+      assert.equal(r.isError, undefined, String(r.text));
+      assert.equal(w.st.phase, 'home');
+      const pendingDir = join(dir, 'life-pending');
+      const files = existsSync(pendingDir) ? readdirSync(pendingDir).filter((f) => f.endsWith('.json')) : [];
+      assert.deepEqual(files, [], '历史已退不得再发退款票');
+      assert.deepEqual(readJson(join(dir, 'life-state.json')).money, { cash: 10044, ownCash: 9745, allowanceCash: 299 });
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+  // 不完整历史（只有原支出无退款）：冲突暂停，不补票不假装 paid
+  {
+    const dir = mkdtempSync(join(tmpdir(), 'jr-41-hist-bad-'));
+    try {
+      writeJson(join(dir, 'life-state.json'), {
+        updatedAt: NOW.toISOString(),
+        money: { cash: 10044, ownCash: 9745, allowanceCash: 299 },
+        pendingPayments: {},
+      });
+      writeFileSync(join(dir, 'life-ledger.jsonl'), ledgerRows(false).map((r) => JSON.stringify(r)).join('\n') + '\n', 'utf8');
+      const term = readLifePaymentTerminal(dir, buyId, 397);
+      assert.equal(term.status, 'conflict');
+      const ev = readLifePendingPaymentEvidence(dir, buyId, 397);
+      assert.equal(ev.status, 'conflict');
+      assert.equal(writeTransportBuyTicket(dir, buyId, 397, '路费', NOW.toISOString()), false, '历史证据不完整不得重投');
+      assert.equal(existsSync(join(dir, 'life-pending', `${buyId}.json`)), false);
+      const leg = makeLeg({
+        id: legId, paidVia: 'life', spendPendingId: buyId, origTicketStatus: 'pending',
+        ticketFare: 397, fare: 397, departedRealMs: NOW.getTime(),
+      });
+      seed(dir, { phase: 'traveling', hereId: 'chengdu', homeId: 'lanzhou', leg });
+      const clock = { now: NOW };
+      const w = await boot(dir, { payFromLife: false, moneyEnabled: false }, clock);
+      await w.tick();
+      assert.equal(w.st.leg?.origTicketStatus, 'pending', '历史证据冲突保持暂停，不 applied');
+      assert.equal(w.st.leg?.ownPaid, undefined);
+      assert.equal(existsSync(join(dir, 'life-pending', `${buyId}.json`)), false);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+});
+
+test('41J⑥ 损坏终态逐账户退足：under/over/partial 冲突暂停，legit 全退正常返回 terminal', () => {
+  const id = 'p-dmg';
+  for (const [label, ownRef, allowRef, expected] of [
+    ['under', 0, 300, 'conflict'],
+    ['over', 98, 300, 'conflict'],
+    ['partial', 50, 300, 'conflict'],
+    ['legit', 97, 300, 'terminal'],
+  ]) {
+    const dir = mkdtempSync(join(tmpdir(), `jr-41-dmg-${label}-`));
+    try {
+      writeJson(join(dir, 'life-state.json'), {
+        updatedAt: NOW.toISOString(),
+        pendingPayments: {},
+        pendingPaymentTerminals: {
+          [id]: {
+            id, kind: 'spend', ownPaid: 97, allowancePaid: 300,
+            ownRefunded: ownRef, allowanceRefunded: allowRef,
+            totalRefunded: ownRef + allowRef, amount: 397,
+            status: 'refunded', settledAtMs: NOW.getTime(),
+          },
+        },
+      });
+      const term = readLifePaymentTerminal(dir, id, 397);
+      assert.equal(term.status, expected, `${label}: ${JSON.stringify(term)}`);
+      const ev = readLifePendingPaymentEvidence(dir, id, 397);
+      if (expected === 'conflict') {
+        assert.equal(ev.status, 'conflict', `${label} 不得当 paid/refunded`);
+        assert.equal(writeTransportBuyTicket(dir, id, 397, '路费', NOW.toISOString()), false);
+        assert.equal(existsSync(join(dir, 'life-pending', `${id}.json`)), false);
+      } else {
+        assert.equal(ev.status, 'refunded');
+      }
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+});

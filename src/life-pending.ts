@@ -7,7 +7,7 @@
  * `life-state.json` / `life-public.json` 始终只由 Life 写。
  */
 import {
-  existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync,
+  existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
 
@@ -374,7 +374,105 @@ export type LifePaymentTerminalEvidence =
     }
   | { status: 'conflict'; reason: string };
 
-/** 单 41：读取 Life 持久已退/撤销终态台账（pendingPaymentTerminals），并校验来源/分账/金额。 */
+let journeyLedgerLinesCache: { file: string; mtimeMs: number; size: number; lines: string[] } | null = null;
+
+function readLifeLedgerLines(dataDir: string): string[] | null {
+  const file = join(dataDir, 'life-ledger.jsonl');
+  try {
+    const st = statSync(file);
+    if (journeyLedgerLinesCache && journeyLedgerLinesCache.file === file
+      && journeyLedgerLinesCache.mtimeMs === st.mtimeMs && journeyLedgerLinesCache.size === st.size) {
+      return journeyLedgerLinesCache.lines;
+    }
+    const raw = readFileSync(file, 'utf8');
+    const lines = raw.split(/\r?\n/);
+    journeyLedgerLinesCache = { file, mtimeMs: st.mtimeMs, size: st.size, lines };
+    return lines;
+  } catch {
+    return null;
+  }
+}
+
+function readLifeLedgerPaymentHistory(
+  dataDir: string,
+  id: string,
+  expectedAmount?: number,
+): { status: 'none' } | { status: 'refunded'; ownPaid: number; allowancePaid: number; ownRefunded: number; allowanceRefunded: number } | { status: 'conflict'; reason: string } {
+  if (!id) return { status: 'none' };
+  const lines = readLifeLedgerLines(dataDir);
+  if (!lines) return { status: 'none' };
+  const cents = (v: unknown): number | null => {
+    if (typeof v !== 'number' || !Number.isFinite(v)) return null;
+    const c = Math.round(v * 100);
+    return Number.isSafeInteger(c) ? c : null;
+  };
+  const charges: { own: number; allow: number; amount: number }[] = [];
+  const refunds: { own: number; allow: number }[] = [];
+  let invalid = false;
+  for (const line of lines) {
+    if (!line || !line.includes(id)) continue;
+    let row: Record<string, unknown>;
+    try {
+      const parsed = JSON.parse(line);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+      row = parsed as Record<string, unknown>;
+    } catch {
+      invalid = true;
+      continue;
+    }
+    const rowId = typeof row.id === 'string' ? row.id : '';
+    const pendingId = typeof row.pendingId === 'string' ? row.pendingId : '';
+    const refPendingId = typeof row.refPendingId === 'string' ? row.refPendingId : '';
+    if (row.kind === 'expense' && (pendingId === id || rowId === `spend-${id}` || rowId === `pending-out-${id}`)) {
+      const ownDelta = cents(row.ownDelta);
+      const allowDelta = cents(row.allowanceDelta);
+      const amount = cents(row.amount);
+      if (ownDelta === null || allowDelta === null || amount === null
+        || ownDelta > 0 || allowDelta > 0 || !(amount > 0) || -ownDelta + -allowDelta !== amount) {
+        invalid = true;
+        continue;
+      }
+      charges.push({ own: -ownDelta, allow: -allowDelta, amount });
+      continue;
+    }
+    if (row.kind === 'income' && refPendingId === id) {
+      const ownDelta = cents(row.ownDelta);
+      const allowDelta = cents(row.allowanceDelta);
+      const amount = cents(row.amount);
+      if (ownDelta === null || allowDelta === null || amount === null
+        || ownDelta < 0 || allowDelta < 0 || !(amount > 0) || ownDelta + allowDelta !== amount) {
+        invalid = true;
+        continue;
+      }
+      refunds.push({ own: ownDelta, allow: allowDelta });
+    }
+  }
+  if (invalid) return { status: 'conflict', reason: '相关账本行损坏或金额不自洽' };
+  if (!charges.length && !refunds.length) return { status: 'none' };
+  if (!charges.length) return { status: 'conflict', reason: '只有退款入账记录，缺少原支付支出记录' };
+  if (charges.length > 1) return { status: 'conflict', reason: '同一支付存在多条原支出记录' };
+  const charge = charges[0];
+  let ownRefC = 0;
+  let allowRefC = 0;
+  for (const r of refunds) { ownRefC += r.own; allowRefC += r.allow; }
+  if (ownRefC > charge.own || allowRefC > charge.allow) return { status: 'conflict', reason: '历史退款超过原支付分账' };
+  if (ownRefC !== charge.own || allowRefC !== charge.allow || (ownRefC + allowRefC) <= 0) {
+    return { status: 'conflict', reason: '历史退款未按原分账逐账户退足' };
+  }
+  const ownPaid = charge.own / 100;
+  const allowancePaid = charge.allow / 100;
+  if (expectedAmount !== undefined) {
+    if (typeof expectedAmount !== 'number' || !Number.isFinite(expectedAmount) || expectedAmount <= 0) {
+      return { status: 'conflict', reason: '票面金额未知' };
+    }
+    if (Math.abs(Math.round((ownPaid + allowancePaid) * 100) / 100 - Math.round(expectedAmount * 100) / 100) > 0.005) {
+      return { status: 'conflict', reason: `账本历史金额 ${ownPaid + allowancePaid} 与票面 ${expectedAmount} 不一致` };
+    }
+  }
+  return { status: 'refunded', ownPaid, allowancePaid, ownRefunded: ownPaid, allowanceRefunded: allowancePaid };
+}
+
+/** 单 41：读取 Life 持久已退/撤销终态台账（pendingPaymentTerminals），并校验来源/分账/金额；缺台账时查账本历史证据。 */
 export function readLifePaymentTerminal(
   dataDir: string,
   id: string,
@@ -382,55 +480,111 @@ export function readLifePaymentTerminal(
 ): LifePaymentTerminalEvidence {
   if (!id) return { status: 'none' };
   const st = loadLifeState(dataDir);
-  if (!st.exists) return { status: 'none' };
-  if (!st.ok) return { status: 'conflict', reason: st.reason };
-  const map = st.raw.pendingPaymentTerminals;
-  if (map === undefined || map === null) return { status: 'none' };
-  if (typeof map !== 'object' || Array.isArray(map)) return { status: 'conflict', reason: 'pendingPaymentTerminals 格式损坏' };
-  const rec = (map as Record<string, unknown>)[id];
-  if (rec === undefined) return { status: 'none' };
-  if (!rec || typeof rec !== 'object' || Array.isArray(rec)) return { status: 'conflict', reason: '支付终态记录损坏' };
-  const o = rec as Record<string, unknown>;
-  if (typeof o.id !== 'string' || o.id !== id) return { status: 'conflict', reason: '支付终态 ID 不一致' };
-  const origin = resolveLifeOrigin(o.kind, o.source);
-  if (!origin.ok) return { status: 'conflict', reason: `支付终态来源非法（${origin.reason}）` };
-  if (o.status !== 'refunded' && o.status !== 'cancelled' && o.status !== 'rejected') {
-    return { status: 'conflict', reason: `支付终态状态非法（${String(o.status)}）` };
+  let map: unknown;
+  if (st.exists) {
+    if (!st.ok) return { status: 'conflict', reason: st.reason };
+    map = st.raw.pendingPaymentTerminals;
   }
-  const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.round(v * 100) / 100 : null);
-  const ownPaid = num(o.ownPaid);
-  const allowancePaid = num(o.allowancePaid);
-  if (ownPaid === null || allowancePaid === null) return { status: 'conflict', reason: '支付终态原分账非法' };
-  const paidTotal = Math.round((ownPaid + allowancePaid) * 100) / 100;
-  if (!(paidTotal > 0)) return { status: 'conflict', reason: '支付终态原实付为零' };
-  const ownRefunded = num(o.ownRefunded);
-  const allowanceRefunded = num(o.allowanceRefunded);
-  if (ownRefunded === null || allowanceRefunded === null
-    || ownRefunded > Math.round(ownPaid * 100) / 100 + 0.005
-    || allowanceRefunded > Math.round(allowancePaid * 100) / 100 + 0.005) {
-    return { status: 'conflict', reason: '支付终态已退分账非法' };
+  if (map !== undefined && map !== null && (typeof map !== 'object' || Array.isArray(map))) {
+    return { status: 'conflict', reason: 'pendingPaymentTerminals 格式损坏' };
   }
-  if (o.amount !== undefined) {
-    const amt = num(o.amount);
-    if (amt === null || Math.abs(amt - paidTotal) > 0.005) return { status: 'conflict', reason: '支付终态金额与分账不一致' };
-  }
-  if (expectedAmount !== undefined) {
-    if (typeof expectedAmount !== 'number' || !Number.isFinite(expectedAmount) || expectedAmount <= 0) {
-      return { status: 'conflict', reason: '票面金额未知' };
+  const rec = map && typeof map === 'object' && !Array.isArray(map)
+    ? (map as Record<string, unknown>)[id]
+    : undefined;
+  if (rec !== undefined) {
+    if (!rec || typeof rec !== 'object' || Array.isArray(rec)) return { status: 'conflict', reason: '支付终态记录损坏' };
+    const o = rec as Record<string, unknown>;
+    if (typeof o.id !== 'string' || o.id !== id) return { status: 'conflict', reason: '支付终态 ID 不一致' };
+    const origin = resolveLifeOrigin(o.kind, o.source);
+    if (!origin.ok) return { status: 'conflict', reason: `支付终态来源非法（${origin.reason}）` };
+    if (o.status !== 'refunded' && o.status !== 'cancelled' && o.status !== 'rejected') {
+      return { status: 'conflict', reason: `支付终态状态非法（${String(o.status)}）` };
     }
-    if (Math.abs(paidTotal - Math.round(expectedAmount * 100) / 100) > 0.005) {
-      return { status: 'conflict', reason: `终态金额 ${paidTotal} 与票面 ${expectedAmount} 不一致` };
+    const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.round(v * 100) / 100 : null);
+    const ownPaid = num(o.ownPaid);
+    const allowancePaid = num(o.allowancePaid);
+    if (ownPaid === null || allowancePaid === null) return { status: 'conflict', reason: '支付终态原分账非法' };
+    const paidTotal = Math.round((ownPaid + allowancePaid) * 100) / 100;
+    if (!(paidTotal > 0)) return { status: 'conflict', reason: '支付终态原实付为零' };
+    const ownRefunded = num(o.ownRefunded);
+    const allowanceRefunded = num(o.allowanceRefunded);
+    if (ownRefunded === null || allowanceRefunded === null
+      || ownRefunded > Math.round(ownPaid * 100) / 100 + 0.005
+      || allowanceRefunded > Math.round(allowancePaid * 100) / 100 + 0.005) {
+      return { status: 'conflict', reason: '支付终态已退分账非法' };
+    }
+    if (o.status === 'refunded'
+      && (Math.round(ownRefunded * 100) !== Math.round(ownPaid * 100)
+        || Math.round(allowanceRefunded * 100) !== Math.round(allowancePaid * 100))) {
+      return { status: 'conflict', reason: '支付终态已退分账未逐账户退足' };
+    }
+    if (o.amount !== undefined) {
+      const amt = num(o.amount);
+      if (amt === null || Math.abs(amt - paidTotal) > 0.005) return { status: 'conflict', reason: '支付终态金额与分账不一致' };
+    }
+    if (expectedAmount !== undefined) {
+      if (typeof expectedAmount !== 'number' || !Number.isFinite(expectedAmount) || expectedAmount <= 0) {
+        return { status: 'conflict', reason: '票面金额未知' };
+      }
+      if (Math.abs(paidTotal - Math.round(expectedAmount * 100) / 100) > 0.005) {
+        return { status: 'conflict', reason: `终态金额 ${paidTotal} 与票面 ${expectedAmount} 不一致` };
+      }
+    }
+    return {
+      status: 'terminal',
+      terminalStatus: o.status,
+      ownPaid,
+      allowancePaid,
+      ownRefunded,
+      allowanceRefunded,
+      reason: typeof o.reason === 'string' && o.reason ? o.reason : undefined,
+    };
+  }
+  if (st.exists && st.ok) {
+    const pp = st.raw.pendingPayments;
+    if (pp !== undefined && pp !== null) {
+      if (typeof pp !== 'object' || Array.isArray(pp)) return { status: 'conflict', reason: 'pendingPayments 格式损坏' };
+      const pRec = (pp as Record<string, unknown>)[id];
+      if (pRec !== undefined) {
+        const checked = validateStoredPaymentRecord(pRec, id, expectedAmount);
+        if (!checked.ok) {
+          const hasIdentityFields = Boolean(pRec && typeof pRec === 'object' && !Array.isArray(pRec)
+            && ('id' in (pRec as Record<string, unknown>)
+              || 'kind' in (pRec as Record<string, unknown>)
+              || 'source' in (pRec as Record<string, unknown>)));
+          /* 兼容只有份额的无身份旧夹具：交给回执/证据链路判定；带身份字段却冲突则暂停。 */
+          if (hasIdentityFields) return { status: 'conflict', reason: `支付台账记录冲突（${checked.reason}）` };
+          return { status: 'none' };
+        }
+        if (Math.round(checked.ownRefunded * 100) === Math.round(checked.ownPaid * 100)
+          && Math.round(checked.allowanceRefunded * 100) === Math.round(checked.allowancePaid * 100)) {
+          return {
+            status: 'terminal',
+            terminalStatus: 'refunded',
+            ownPaid: checked.ownPaid,
+            allowancePaid: checked.allowancePaid,
+            ownRefunded: checked.ownRefunded,
+            allowanceRefunded: checked.allowanceRefunded,
+          };
+        }
+        /* 活跃/部分退款的原支付以 pendingPayments 为准，不用账本历史覆盖。 */
+        return { status: 'none' };
+      }
     }
   }
-  return {
-    status: 'terminal',
-    terminalStatus: o.status,
-    ownPaid,
-    allowancePaid,
-    ownRefunded,
-    allowanceRefunded,
-    reason: typeof o.reason === 'string' && o.reason ? o.reason : undefined,
-  };
+  const hist = readLifeLedgerPaymentHistory(dataDir, id, expectedAmount);
+  if (hist.status === 'conflict') return { status: 'conflict', reason: hist.reason };
+  if (hist.status === 'refunded') {
+    return {
+      status: 'terminal',
+      terminalStatus: 'refunded',
+      ownPaid: hist.ownPaid,
+      allowancePaid: hist.allowancePaid,
+      ownRefunded: hist.ownRefunded,
+      allowanceRefunded: hist.allowanceRefunded,
+    };
+  }
+  return { status: 'none' };
 }
 
 export type LifePendingPaymentEvidence =
@@ -494,7 +648,8 @@ export function readLifePendingPaymentEvidence(
   if (rec === undefined) return { status: 'none' };
   const checked = validateStoredPaymentRecord(rec, id, expectedAmount);
   if (!checked.ok) return { status: 'conflict', reason: checked.reason };
-  if (checked.ownRefunded >= checked.ownPaid - 0.005 && checked.allowanceRefunded >= checked.allowancePaid - 0.005) {
+  if (Math.round(checked.ownRefunded * 100) === Math.round(checked.ownPaid * 100)
+    && Math.round(checked.allowanceRefunded * 100) === Math.round(checked.allowancePaid * 100)) {
     return {
       status: 'refunded',
       ownPaid: checked.ownPaid,
