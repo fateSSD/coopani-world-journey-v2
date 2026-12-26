@@ -592,19 +592,25 @@ export const purseMethods: Record<string, any> = {
         const minCents = toCents(gate?.minOwnCash);
         /*
          * 门槛时间只认 gate 自己的：updatedAtMs 优先（必须有限正整数毫秒）；缺失时回退解析
-         * gate.updatedAt（必须有效且整数毫秒）。present 但非法/小数毫秒直接拒绝，绝不借顶层
-         * updatedAt 作为清零依据。
+         * gate.updatedAt（必须有效且整数毫秒）。两者并存时必须一致，冲突/非法一律拒绝（视为
+         * 时间戳无效，绝不清零或降持久正门槛）；绝不借顶层 updatedAt 作为清零依据。
          */
         const isPosIntMs = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0;
         const gateMs = gate?.updatedAtMs;
+        const gateIso = gate?.updatedAt;
         let upd: number | null = null;
         if (gateMs === undefined || gateMs === null) {
-          if (typeof gate?.updatedAt === 'string') {
-            const parsed = Date.parse(gate.updatedAt);
+          if (typeof gateIso === 'string') {
+            const parsed = Date.parse(gateIso);
             if (isPosIntMs(parsed)) upd = parsed;
           }
         } else if (isPosIntMs(gateMs)) {
-          upd = gateMs;
+          if (gateIso === undefined || gateIso === null) {
+            upd = gateMs;
+          } else if (typeof gateIso === 'string') {
+            const parsed = Date.parse(gateIso);
+            if (isPosIntMs(parsed) && parsed === gateMs) upd = gateMs;
+          }
         }
         snap = {
           readState: 'ok',

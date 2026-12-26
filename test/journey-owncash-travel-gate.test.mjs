@@ -678,6 +678,90 @@ test('P1 门槛时间戳损坏/借顶层时间：null/缺失/小数毫秒/冲突
   }
 });
 
+test('P1 门槛并存时间戳冲突：gate.updatedAtMs 与 gate.updatedAt 不一致/非法时拒绝更新，不清零不降档，合法双字段与单边兼容仍可更新', async () => {
+  const goOf = (w) => w.tools().find((t) => t.name === 'journey_go_to').handler({ city: '西安' });
+  const writeRaw = (dir, { minOwnCash, gateUpdatedAt, gateUpdatedAtMs, topUpdatedAt = T }) => {
+    const tg = { minOwnCash };
+    if (gateUpdatedAt !== undefined) tg.updatedAt = gateUpdatedAt;
+    if (gateUpdatedAtMs !== undefined) tg.updatedAtMs = gateUpdatedAtMs;
+    writeFileSync(join(dir, 'life-public.json'), JSON.stringify({
+      schema: 2,
+      updatedAt: new Date(topUpdatedAt).toISOString(),
+      ledger: { cash: 6500, ownCash: 1500, allowanceCash: 5000, travelAllowance: 12000, currency: 'CNY' },
+      travelGate: tg,
+    }), 'utf8');
+  };
+  const dir = mkdtempSync(join(tmpdir(), 'jr-gate-conflict-'));
+  writeGate(dir, { ownCash: 1500, minOwnCash: 2000, updatedAtMs: T - 10 });
+  const { w } = makeWorld({ dir, cfg: DECOUPLED });
+  assert.equal((await goOf(w)).isError, true, '前提：先由 2000 门槛拒绝 1500 并持久化');
+  assert.deepEqual(w.st.lifeTravelGatePolicy, { minOwnCash: 2000, syncedAtMs: T - 10, lifeSeen: true });
+
+  // 冲突快照：fresh 整数毫秒 T + 旧 1 小时 ISO + 顶层 fresh → 视为时间戳无效，不得清零
+  writeRaw(dir, {
+    minOwnCash: 0,
+    gateUpdatedAtMs: T,
+    gateUpdatedAt: new Date(T - 3600_000).toISOString(),
+    topUpdatedAt: T,
+  });
+  const r0 = await goOf(w);
+  assert.equal(r0.isError, true, '冲突快照报 0 不得发车');
+  assert.match(r0.text, /同步时间无效/);
+  assert.equal(w.st.phase, 'home');
+  assert.equal(w.lifeTravelGateVerdict(false).code, 'OWN_CASH_GATE');
+  assert.deepEqual(w.st.lifeTravelGatePolicy, { minOwnCash: 2000, syncedAtMs: T - 10, lifeSeen: true });
+
+  // 冲突快照：min=1000 降档也不得下调
+  writeRaw(dir, {
+    minOwnCash: 1000,
+    gateUpdatedAtMs: T,
+    gateUpdatedAt: new Date(T - 3600_000).toISOString(),
+  });
+  const r1 = await goOf(w);
+  assert.equal(r1.isError, true, '冲突快照降档不得放行 1500');
+  assert.match(r1.text, /同步时间无效/);
+  assert.equal(w.st.phase, 'home');
+  assert.deepEqual(w.st.lifeTravelGatePolicy, { minOwnCash: 2000, syncedAtMs: T - 10, lifeSeen: true });
+
+  // updatedAtMs 小数毫秒：拒绝；ISO 非法：拒绝；gate 字段无效配顶层 fresh：拒绝
+  for (const [label, tg] of [
+    ['fractionalMs', { minOwnCash: 0, gateUpdatedAtMs: T + 0.5, gateUpdatedAt: new Date(T).toISOString() }],
+    ['badIso', { minOwnCash: 0, gateUpdatedAtMs: T, gateUpdatedAt: 'not-a-date' }],
+    ['badMs', { minOwnCash: 0, gateUpdatedAtMs: 'x', gateUpdatedAt: new Date(T - 3600_000).toISOString() }],
+  ]) {
+    writeRaw(dir, { ...tg, topUpdatedAt: T });
+    const r = await goOf(w);
+    assert.equal(r.isError, true, `${label}：不得清零发车`);
+    assert.match(r.text, /出游门槛/, `${label}：应报门槛拦截`);
+    assert.equal(w.st.phase, 'home', `${label}：不得发车`);
+    assert.deepEqual(w.st.lifeTravelGatePolicy, { minOwnCash: 2000, syncedAtMs: T - 10, lifeSeen: true }, `${label}：持久正门槛保持 2000`);
+  }
+
+  // 一致双字段严格更新：可降到 1000
+  writeGate(dir, { ownCash: 1500, minOwnCash: 1000, updatedAtMs: T + 1 });
+  const rLower = await goOf(w);
+  assert.notEqual(rLower.isError, true, `一致双字段严格更新降到 1000 应放行 1500：${rLower.text}`);
+  assert.deepEqual(w.st.lifeTravelGatePolicy, { minOwnCash: 1000, syncedAtMs: T + 1, lifeSeen: true });
+  // 重置回 home，再用一致双字段严格更新清零
+  w.st = { ...w.st, phase: 'home', hereId: 'lanzhou', leg: null };
+  writeGate(dir, { ownCash: 1500, minOwnCash: 0, updatedAtMs: T + 2 });
+  const rClear = await goOf(w);
+  assert.notEqual(rClear.isError, true, `一致双字段严格更新清零应放行：${rClear.text}`);
+  assert.deepEqual(w.st.lifeTravelGatePolicy, { minOwnCash: 0, syncedAtMs: T + 2, lifeSeen: true });
+
+  // 单边仅 updatedAtMs（无 updatedAt）旧兼容仍按严格更新降档
+  {
+    const dir2 = mkdtempSync(join(tmpdir(), 'jr-gate-msonly-'));
+    writeGate(dir2, { ownCash: 1500, minOwnCash: 2000, updatedAtMs: T - 10 });
+    const { w: w2 } = makeWorld({ dir: dir2, cfg: DECOUPLED });
+    assert.equal((await goOf(w2)).isError, true);
+    writeRaw(dir2, { minOwnCash: 1000, gateUpdatedAtMs: T });
+    const r = await goOf(w2);
+    assert.notEqual(r.isError, true, `单边 updatedAtMs 严格更新应放行：${r.text}`);
+    assert.deepEqual(w2.st.lifeTravelGatePolicy, { minOwnCash: 1000, syncedAtMs: T, lifeSeen: true });
+  }
+});
+
 test('P1 门槛合法严格更新：可降到 1000 或清零；gate.updatedAtMs 缺失时回退 gate.updatedAt', async () => {
   const goOf = (w) => w.tools().find((t) => t.name === 'journey_go_to').handler({ city: '西安' });
   // 严格更新降到 1000：1500 放行，策略 1000；删文件重启仍守 1000
