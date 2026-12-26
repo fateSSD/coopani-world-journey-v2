@@ -393,6 +393,24 @@ function readLifeLedgerLines(dataDir: string): string[] | null {
   }
 }
 
+const LIFE_LEDGER_PAYMENT_SOURCES = new Set(['journey', 'life-pending', 'legacy_spend', 'life-spend']);
+
+/** 单 41 退修：账本历史行的来源须与支付来源同口径；缺 source 的旧行兼容，显式非字符串/未知来源拒绝。 */
+function lifeLedgerPaymentSourceOk(raw: unknown): boolean {
+  if (raw === undefined) return true;
+  if (typeof raw !== 'string') return false;
+  const s = raw.trim();
+  if (!s) return true;
+  return LIFE_LEDGER_PAYMENT_SOURCES.has(s);
+}
+
+/** 支出行的 id 只能是 spend-<支付ID> 或 pending-out-<支付ID>；返回其指向的支付 ID。 */
+function lifeChargeRowSuffix(rowId: string): string | null {
+  if (rowId.startsWith('spend-')) return rowId.slice('spend-'.length);
+  if (rowId.startsWith('pending-out-')) return rowId.slice('pending-out-'.length);
+  return null;
+}
+
 function readLifeLedgerPaymentHistory(
   dataDir: string,
   id: string,
@@ -408,7 +426,10 @@ function readLifeLedgerPaymentHistory(
   };
   const charges: { own: number; allow: number; amount: number }[] = [];
   const refunds: { own: number; allow: number }[] = [];
-  let invalid = false;
+  let conflictReason: string | null = null;
+  const markConflict = (reason: string): void => { if (!conflictReason) conflictReason = reason; };
+  const refundIds = new Set<string>();
+  const refundPendingIds = new Set<string>();
   for (const line of lines) {
     if (!line || !line.includes(id)) continue;
     let row: Record<string, unknown>;
@@ -417,37 +438,77 @@ function readLifeLedgerPaymentHistory(
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
       row = parsed as Record<string, unknown>;
     } catch {
-      invalid = true;
+      markConflict('相关账本行损坏或金额不自洽');
       continue;
     }
-    const rowId = typeof row.id === 'string' ? row.id : '';
-    const pendingId = typeof row.pendingId === 'string' ? row.pendingId : '';
-    const refPendingId = typeof row.refPendingId === 'string' ? row.refPendingId : '';
-    if (row.kind === 'expense' && (pendingId === id || rowId === `spend-${id}` || rowId === `pending-out-${id}`)) {
+    const rowIdRaw = row.id;
+    const rowIdBad = rowIdRaw !== undefined && typeof rowIdRaw !== 'string';
+    const rowId = typeof rowIdRaw === 'string' ? rowIdRaw.trim() : '';
+    const pendingIdRaw = row.pendingId;
+    const pendingIdBad = pendingIdRaw !== undefined && typeof pendingIdRaw !== 'string';
+    const pendingId = typeof pendingIdRaw === 'string' ? pendingIdRaw.trim() : '';
+    const refPendingId = typeof row.refPendingId === 'string' ? row.refPendingId.trim() : '';
+    const chargeSuffix = rowId ? lifeChargeRowSuffix(rowId) : null;
+    const chargeRelated = row.kind === 'expense' && (pendingId === id || chargeSuffix === id);
+    if (chargeRelated) {
+      if (rowIdBad || !rowId || chargeSuffix !== id) {
+        markConflict('支出行 ID 与支付 ID 不一致');
+        continue;
+      }
+      if (pendingIdBad || (pendingId && pendingId !== id)) {
+        markConflict('支出行 pendingId 与支付 ID 不一致');
+        continue;
+      }
+      if (!lifeLedgerPaymentSourceOk(row.source)) {
+        markConflict('支出行来源非法');
+        continue;
+      }
       const ownDelta = cents(row.ownDelta);
       const allowDelta = cents(row.allowanceDelta);
       const amount = cents(row.amount);
       if (ownDelta === null || allowDelta === null || amount === null
         || ownDelta > 0 || allowDelta > 0 || !(amount > 0) || -ownDelta + -allowDelta !== amount) {
-        invalid = true;
+        markConflict('相关账本行损坏或金额不自洽');
         continue;
       }
       charges.push({ own: -ownDelta, allow: -allowDelta, amount });
       continue;
     }
     if (row.kind === 'income' && refPendingId === id) {
+      if (rowIdBad || !rowId) {
+        markConflict('退款行缺少唯一标识');
+        continue;
+      }
+      if (pendingIdBad) {
+        markConflict('退款行 pendingId 非法');
+        continue;
+      }
+      if (!lifeLedgerPaymentSourceOk(row.source)) {
+        markConflict('退款行来源非法');
+        continue;
+      }
       const ownDelta = cents(row.ownDelta);
       const allowDelta = cents(row.allowanceDelta);
       const amount = cents(row.amount);
       if (ownDelta === null || allowDelta === null || amount === null
         || ownDelta < 0 || allowDelta < 0 || !(amount > 0) || ownDelta + allowDelta !== amount) {
-        invalid = true;
+        markConflict('相关账本行损坏或金额不自洽');
         continue;
       }
+      if (refundIds.has(rowId)) {
+        markConflict('同一退款标识重复出现');
+        continue;
+      }
+      if (pendingId && refundPendingIds.has(pendingId)) {
+        markConflict('同一退款 pendingId 重复出现');
+        continue;
+      }
+      refundIds.add(rowId);
+      if (pendingId) refundPendingIds.add(pendingId);
       refunds.push({ own: ownDelta, allow: allowDelta });
     }
   }
-  if (invalid) return { status: 'conflict', reason: '相关账本行损坏或金额不自洽' };
+  if (conflictReason) return { status: 'conflict', reason: conflictReason };
   if (!charges.length && !refunds.length) return { status: 'none' };
   if (!charges.length) return { status: 'conflict', reason: '只有退款入账记录，缺少原支付支出记录' };
   if (charges.length > 1) return { status: 'conflict', reason: '同一支付存在多条原支出记录' };

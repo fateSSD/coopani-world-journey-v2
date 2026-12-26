@@ -388,3 +388,77 @@ test('41J⑥ 损坏终态逐账户退足：under/over/partial 冲突暂停，leg
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }
 });
+
+test('41J⑦ 账本历史证据：重复退款标识/支出身份矛盾/非法来源冲突暂停，不同退款 ID 合法分退保持 terminal', async () => {
+  const buyId = 'lp-tr-buy-hist7';
+  const charge = {
+    id: `spend-${buyId}`, ts: NOW.toISOString(), kind: 'expense', amount: 397, source: 'journey',
+    ownDelta: -97, allowanceDelta: -300, ownAfter: 9853, allowanceAfter: 0,
+    tripId: 'legacy-hist7', category: 'travel_basic', purpose: 'travel_basic',
+  };
+  const refund = {
+    id: 'pending-refund-lp-tr-refund-hist7', ts: NOW.toISOString(), kind: 'income', amount: 397, source: 'journey',
+    ownDelta: 97, allowanceDelta: 300, pendingId: 'lp-tr-refund-hist7', refPendingId: buyId,
+    category: 'travel_basic', purpose: 'travel_refund',
+  };
+  const half = { ...refund, ownDelta: 48.5, allowanceDelta: 150, amount: 198.5 };
+  const variants = [
+    ['full', [charge, refund], 'refunded'],
+    ['distinct', [charge, half, { ...half, id: 'pending-refund-other', pendingId: 'other' }], 'refunded'],
+    ['legacy-no-source', [{ ...charge, source: undefined }, refund], 'refunded'],
+    ['twicehalf', [charge, half, half], 'conflict'],
+    ['wrongid-pending', [{ ...charge, pendingId: 'other' }, refund], 'conflict'],
+    ['wrongid-rowid', [{ ...charge, id: 'spend-other', pendingId: buyId }, refund], 'conflict'],
+    ['badsource', [{ ...charge, source: 'mystery' }, refund], 'conflict'],
+    ['nullsource', [{ ...charge, source: null }, refund], 'conflict'],
+    ['missing-refund-id', [charge, { ...refund, id: undefined }], 'conflict'],
+    ['dup-refund-pending', [charge, half, { ...half, id: 'pending-refund-other' }], 'conflict'],
+  ];
+  for (const [label, rows, expected] of variants) {
+    const dir = mkdtempSync(join(tmpdir(), `jr-41-hist7-${label}-`));
+    try {
+      writeJson(join(dir, 'life-state.json'), {
+        updatedAt: NOW.toISOString(),
+        money: { cash: 10044, ownCash: 9745, allowanceCash: 299 },
+        pendingPayments: {},
+      });
+      writeFileSync(join(dir, 'life-ledger.jsonl'), rows.map((r) => JSON.stringify(r)).join('\n') + '\n', 'utf8');
+      const term = readLifePaymentTerminal(dir, buyId, 397);
+      const ev = readLifePendingPaymentEvidence(dir, buyId, 397);
+      if (expected === 'conflict') {
+        assert.equal(term.status, 'conflict', `${label} 终态读取 => ${JSON.stringify(term)}`);
+        assert.equal(ev.status, 'conflict', `${label} 支付证据 => ${JSON.stringify(ev)}`);
+      } else {
+        assert.equal(term.status, 'terminal', `${label} 终态读取 => ${JSON.stringify(term)}`);
+        assert.equal(term.terminalStatus, 'refunded');
+        assert.equal(ev.status, 'refunded');
+        assert.equal(ev.ownPaid, 97);
+        assert.equal(ev.allowancePaid, 300);
+      }
+      assert.equal(writeTransportBuyTicket(dir, buyId, 397, '路费', NOW.toISOString()), false);
+      assert.equal(existsSync(join(dir, 'life-pending', `${buyId}.json`)), false, `${label} 不得叠投新票`);
+
+      // 恢复 Journey 退款前在途档后真实 tick：冲突保持 pending，合法全退/分退为 rejected；余额均不变
+      const leg = makeLeg({
+        id: `leg-hist7-${label}`, paidVia: 'life',
+        spendPendingId: buyId, origTicketStatus: 'pending',
+        ticketFare: 397, fare: 397, departedRealMs: NOW.getTime(),
+      });
+      seed(dir, { phase: 'traveling', hereId: 'chengdu', homeId: 'lanzhou', tripHomeId: 'lanzhou', spent: 397, leg });
+      const w = await boot(dir, { payFromLife: false, moneyEnabled: false });
+      try {
+        await w.tick();
+        if (expected === 'conflict') {
+          assert.equal(w.st.leg?.origTicketStatus, 'pending', `${label} 冲突保票待核账，不得 rejected`);
+          assert.equal(w.st.leg?.ownPaid, undefined);
+        } else {
+          assert.equal(w.st.leg?.origTicketStatus, 'rejected', `${label} 合法历史终态应判 rejected`);
+        }
+        assert.deepEqual(readJson(join(dir, 'life-state.json')).money, { cash: 10044, ownCash: 9745, allowanceCash: 299 }, `${label} 余额不变`);
+        assert.equal(existsSync(join(dir, 'life-pending', `${buyId}.json`)), false);
+      } finally {
+        await w.stop?.();
+      }
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+});
