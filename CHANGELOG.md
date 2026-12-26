@@ -1,5 +1,12 @@
 # 更新日志
 
+## 2.23.2 — 2026-12-26（单 50 自有资金门槛时间戳严格校验与冲突拒绝，单 41 已发版三组退款退修及复验账本历史证据）
+
+- **修：自有资金门槛时间戳严格校验与并存冲突拒绝（单 50，`src/travel-gate.ts`、`src/world-purse.ts`）**：新增 `parseStrictIsoUtcMs`，只接受带时区的严格 ISO8601 时间并校验真实日历与整数毫秒（拒绝 2026-02-29 等非法日期、超过 3 位小数或非零亚毫秒、非法时分秒与偏移，等价时区视为同一时刻）；`gate.updatedAtMs` 与 `gate.updatedAt` 并存时须严格一致，冲突或非法一律按无效处理，拒绝清零或降档持久正门槛；冷启动继续守门槛，合法严格更新（单边或双字段一致）仍可降档/清零，save 失败保持 dirty 重试。
+- **修：单 41 已发版三组退款退修**（`src/life-pending.ts`、`src/world.ts`）：Life 已退/已撤销/已拒绝终态跨通道可查并视为 terminal（`pendingPaymentTerminals`、`pendingPayments` 全额已退、旧 `life-spend` 简表、终态回执），已 applied 等待退款收口不降级、已终态不再重复退票/重扣；旧票清理前先落终态与账本历史证据防重扣；来源与 `kind` 共用严格校验（未知来源、错配或双缺暂停），终态回执按 ID/`kind`/来源/金额/分账核对，冲突时暂停核账并保留原记录。
+- **修：单 41 复验账本历史证据与退款唯一 ID 绑定**（`src/life-pending.ts`、`src/world.ts`）：缺终态台账时回查 `life-ledger.jsonl` 历史证据，支出行 ID 须为 `spend-<支付ID>`/`pending-out-<支付ID>` 且 `pendingId`、来源、金额与票面自洽，只认单条原支出；退款行按退款唯一 ID 去重，`pending-refund-<reqId>` 后缀须与显式 `pendingId` 严格绑定；历史退款须按原分账逐账户退足（未退足/超退/部分退均判冲突暂停），冲突一律暂停不误判已退也不重扣。
+- **兼容/校验**：`ENV_PROMPT.md` 与 2.23.1 逐字节一致，无新增顶层工具，`src/describe.ts`/`describe.json` 未改，`dist/webui.js` 无需重打且 `node --check` 通过，`package.json.version` 升至 `2.23.2`（`webUiClient` 仍为 `dist/webui.js`）；新增 `test/journey-single41-refund-terminal.test.mjs`，扩充 `test/journey-owncash-travel-gate.test.mjs`。最终全量实测（宿主 tsx `--test --test-concurrency=8 test/*.test.mjs`）：**1,843 条测试，1,841 通过 / 0 失败 / 2 跳过**（2 个跳过为基线既有的显式开启真实 Life 桥条件跳过）；定向四组（`journey-owncash-travel-gate`、`journey-single41-refund-terminal`、`journey-depart-mode-and-party-stability`、`duo-negotiation-bridge`）**75 条，73 通过 / 0 失败 / 2 跳过**；`npm pack --dry-run` 通过且含 `dist/webui.js`、`CHANGELOG.md`、`package.json`（version=2.23.2）。
+
 ## 2.23.1 — 2026-12-24（出图分闸独立开关与在家让位 life、信箱行程卡联动环游世界、香港/澳门城市别名）
 
 - **出图分闸与新增 `imageEnabled` 开关**（`src/config.ts`、`src/world-photo.ts`、`src/world.ts`、`src/describe.ts`、`describe.json`）：新增 `worlds.journey.imageEnabled`（布尔、默认 `true`、热开关，归入 `journey.image` 组）。旅途自动/手动出图只看本开关与 Journey 自身规则（配置完整、7–20 时段、当日同景去重），不再读取或受 Life `imagePolicy` 串闸；`phase === 'home'` 且 Life 在线时，`journey_photo` 手动拒绝并指向 `life_photo`，`currentNowPhotoTag` 与 `autoPhotoOfferLine`/`triggerAutoPhoto` 在家分支同步让位 Life。`journey_photo` 描述同步注明旅途中使用及 `imageEnabled` 开关。
