@@ -483,6 +483,14 @@ function readLifeLedgerPaymentHistory(
         markConflict('退款行 pendingId 非法');
         continue;
       }
+      /* 单 41：已知 pending-refund-<req.id> 格式必须与显式 pendingId 严格自洽；旧格式行保持兼容。 */
+      if (rowId.startsWith('pending-refund-')) {
+        const suffix = rowId.slice('pending-refund-'.length);
+        if (!suffix || !pendingId || rowId !== `pending-refund-${pendingId}`) {
+          markConflict('退款行 ID 与 pendingId 绑定不一致');
+          continue;
+        }
+      }
       if (!lifeLedgerPaymentSourceOk(row.source)) {
         markConflict('退款行来源非法');
         continue;
