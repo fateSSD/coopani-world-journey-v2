@@ -24,7 +24,8 @@ import {
   writePendingTicket, pendingTicketPath, readTerminalReceipts, archiveConsumedReceipt,
   transportBuyId, transportRefundId, transportCarId, transportCarRefundId,
   isWithinCancelWindow, refundPlanForLeg, isTransportPendingId, type PendingTicket,
-  readLegacySpendStatus, readLifePendingPaymentEvidence, writeTransportBuyTicket,
+  readLegacySpendStatus, readLifePendingPaymentEvidence, readLifePaymentTerminal,
+  validateLifeTerminalReceipt, writeTransportBuyTicket,
 } from './life-pending.ts';
 import { cityByName, cityById, cityOfSpot, CITIES, terrainOf, type City } from './geo/cities.ts';
 import { spotKindLine } from './geo/spot-profile.ts';
@@ -5475,15 +5476,32 @@ export class JourneyWorld implements World {
     }
   }
 
-  /** 某张票的终态：先查新渠道终态回执，再兼容旧 life-spend 简表与 Life 长期 pendingPayments（含份额）。 */
+  /** 某张票的终态：先查 Life 持久已退终态，再查新渠道回执，再兼容旧 life-spend 简表与长期 pendingPayments。 */
   private transportTerminalOf(id: string | undefined, expectedAmount?: number): {
     status: 'applied' | 'rejected';
     ownPaid?: number; allowancePaid?: number; reason?: string;
     fromLegacy: boolean;
+    lifeTerminal?: boolean;
   } | null {
     if (!id) return null;
+    const term = readLifePaymentTerminal(this.opts.dataDir, id, expectedAmount);
+    if (term.status === 'conflict') {
+      this.log?.warn(`票据 ${id} Life 持久终态证据冲突（${term.reason}），暂停核账并保留原记录。`);
+      return null;
+    }
+    if (term.status === 'terminal') {
+      const label = term.terminalStatus === 'refunded' ? '全额退款' : term.terminalStatus === 'cancelled' ? '撤销' : '拒绝';
+      return { status: 'rejected', reason: `LIFE_TERMINAL_${term.terminalStatus.toUpperCase()}:原支付已${label}`, fromLegacy: true, lifeTerminal: true };
+    }
     const loc = readTerminalReceipts(this.opts.dataDir).find((l) => l.receipt.pendingId === id);
     if (loc) {
+      const v = validateLifeTerminalReceipt(loc.receipt, {
+        id, kind: 'travel_basic', ...(expectedAmount !== undefined ? { amount: expectedAmount } : {}),
+      });
+      if (!v.ok) {
+        this.log?.warn(`票据 ${id} 终态回执与请求不一致（${v.reason}），暂停核账并保留原记录。`);
+        return null;
+      }
       return {
         status: loc.receipt.status,
         ...(Number.isFinite(loc.receipt.ownPaid) ? { ownPaid: loc.receipt.ownPaid } : {}),
@@ -5494,10 +5512,18 @@ export class JourneyWorld implements World {
     }
     const legacy = readLegacySpendStatus(this.opts.dataDir, id);
     const ev = readLifePendingPaymentEvidence(this.opts.dataDir, id, expectedAmount);
+    if (ev.status === 'refunded' || ev.status === 'cancelled' || ev.status === 'rejected') {
+      const label = ev.status === 'refunded' ? '全额退款' : ev.status === 'cancelled' ? '撤销' : '拒绝';
+      return { status: 'rejected', reason: `LIFE_TERMINAL_${ev.status.toUpperCase()}:原支付已${label}`, fromLegacy: true, lifeTerminal: true };
+    }
+    if (ev.status === 'conflict') {
+      this.log?.warn(`票据 ${id} 长期支付台账证据冲突（${ev.reason}），暂停核账并保留原记录。`);
+      return null;
+    }
     if (legacy.settled === 'rejected') {
-      // 简表说拒了、长期台账却另有同 ID 支付记录/损坏证据：冲突时暂停核账，保留原记录。
+      // 简表说拒了、长期台账却另有同 ID 支付记录：冲突时暂停核账，保留原记录。
       if (ev.status !== 'none') {
-        this.log?.warn(`旧渠道票据 ${id} 简表为 rejected 但长期支付台账${ev.status === 'conflict' ? `冲突（${ev.reason}）` : '显示已支付'}，暂停核账并保留原记录。`);
+        this.log?.warn(`旧渠道票据 ${id} 简表为 rejected 但长期支付台账显示已支付，暂停核账并保留原记录。`);
         return null;
       }
       return { status: 'rejected', ...(legacy.reason ? { reason: legacy.reason } : {}), fromLegacy: true };
@@ -5505,7 +5531,7 @@ export class JourneyWorld implements World {
     if (legacy.settled === 'applied') {
       // 简表已滚掉时仍凭长期 pendingPayments 恢复原分账；份额/来源/金额对不上就暂停，绝不盲退。
       if (ev.status !== 'paid') {
-        this.log?.warn(`旧渠道票据 ${id} 简表已 applied 但长期支付台账${ev.status === 'conflict' ? `冲突（${ev.reason}）` : '缺失'}，暂停核账并保留原记录。`);
+        this.log?.warn(`旧渠道票据 ${id} 简表已 applied 但长期支付台账缺失，暂停核账并保留原记录。`);
         return null;
       }
       return { status: 'applied', ownPaid: ev.ownPaid, allowancePaid: ev.allowancePaid, fromLegacy: true };
@@ -5513,9 +5539,6 @@ export class JourneyWorld implements World {
     if (ev.status === 'paid') {
       // 短简表/120 条判重随其他支付滚掉，但长期 pendingPayments 仍证明这笔旧渠道票已扣过。
       return { status: 'applied', ownPaid: ev.ownPaid, allowancePaid: ev.allowancePaid, fromLegacy: true };
-    }
-    if (ev.status === 'conflict') {
-      this.log?.warn(`票据 ${id} 长期支付台账证据冲突（${ev.reason}），暂停核账并保留原记录。`);
     }
     return null;
   }
@@ -5541,11 +5564,60 @@ export class JourneyWorld implements World {
     const matched: { loc: (ReturnType<typeof readTerminalReceipts>[number]) }[] = [];
     const snapshot = { ...leg };
     let changed = false;
+    const expectedForSide = (isCar: boolean): number | undefined => {
+      const savedOwn = isCar ? leg.carOwnPaid : leg.ownPaid;
+      const savedAllow = isCar ? leg.carAllowancePaid : leg.allowancePaid;
+      const hasSaved = Number.isFinite(savedOwn) || Number.isFinite(savedAllow);
+      const savedTotal = hasSaved ? (Number(savedOwn) || 0) + (Number(savedAllow) || 0) : 0;
+      if (savedTotal > 0) return Math.round(savedTotal * 100) / 100;
+      const alreadyApplied = isCar ? leg.origCarStatus === 'applied' : leg.origTicketStatus === 'applied';
+      if (alreadyApplied) return undefined;
+      const fare = isCar ? leg.carFare : (leg.ticketFare ?? leg.fare);
+      return Number.isFinite(fare) ? Math.round(fare * 100) / 100 : undefined;
+    };
+    const terminalOfSide = (id: string | undefined, expectedAmount: number | undefined) => {
+      if (!id) return { block: false, terminal: null as null | ReturnType<typeof readLifePaymentTerminal> };
+      const t = readLifePaymentTerminal(this.opts.dataDir, id, expectedAmount);
+      if (t.status === 'conflict') {
+        this.log?.warn(`票据 ${id} Life 持久终态证据冲突（${t.reason}），暂停核账并保留原记录。`);
+        return { block: true, terminal: null };
+      }
+      return { block: false, terminal: t.status === 'terminal' ? t : null };
+    };
+    const buyTerm = terminalOfSide(leg.spendPendingId, expectedForSide(false));
+    const carTerm = terminalOfSide(leg.carSpendPendingId, expectedForSide(true));
+    const applyTerminalOverride = (isCar: boolean, term: NonNullable<typeof buyTerm.terminal>): void => {
+      const curStatus = isCar ? leg.origCarStatus : leg.origTicketStatus;
+      if (curStatus === 'applied') return; // 已捕获原票实付、等待退款收口：保留 applied
+      const label = term.terminalStatus === 'refunded' ? '全额退款' : term.terminalStatus === 'cancelled' ? '撤销' : '拒绝';
+      Object.assign(leg, isCar
+        ? { origCarStatus: 'rejected', carReason: `LIFE_TERMINAL_${term.terminalStatus.toUpperCase()}:原支付已${label}，不再重复退款` }
+        : { origTicketStatus: 'rejected', ticketReason: `LIFE_TERMINAL_${term.terminalStatus.toUpperCase()}:原支付已${label}，不再重复退款` });
+      changed = true;
+    };
+    if (buyTerm.terminal) applyTerminalOverride(false, buyTerm.terminal);
+    if (carTerm.terminal) applyTerminalOverride(true, carTerm.terminal);
     for (const loc of readTerminalReceipts(this.opts.dataDir)) {
       const rc = loc.receipt;
       const isBuy = rc.pendingId === leg.spendPendingId;
       const isCar = Boolean(leg.carSpendPendingId && rc.pendingId === leg.carSpendPendingId);
       if (!isBuy && !isCar) continue;
+      if ((isBuy && buyTerm.block) || (isCar && carTerm.block)) continue;
+      const expectedAmount = expectedForSide(isCar);
+      const v = validateLifeTerminalReceipt(rc, {
+        id: rc.pendingId, kind: 'travel_basic', ...(expectedAmount !== undefined ? { amount: expectedAmount } : {}),
+      });
+      if (!v.ok) {
+        this.log?.warn(`票据 ${rc.pendingId} 终态回执与请求不一致（${v.reason}），暂停核账并保留原记录。`);
+        continue;
+      }
+      const term = isBuy ? buyTerm.terminal : carTerm.terminal;
+      if (term) {
+        // 已有持久已退终态：不把回执当 paid 覆盖，只归档该过期回执（已 applied 的保留原状）。
+        matched.push({ loc });
+        changed = true;
+        continue;
+      }
       Object.assign(leg, isBuy
         ? {
             origTicketStatus: rc.status,
@@ -5565,8 +5637,18 @@ export class JourneyWorld implements World {
     // 旧 life-spend 渠道兼容：读简表 + Life pendingPayments 份额，绝不换渠道重扣。
     const legacyTerm = (id: string | undefined, isCar: boolean, expectedAmount: number | undefined): void => {
       if (!id) return;
+      if ((isCar ? carTerm.block : buyTerm.block)) return;
       const t = this.transportTerminalOf(id, expectedAmount);
       if (!t || !t.fromLegacy) return;
+      if (t.lifeTerminal) {
+        const curStatus = isCar ? leg.origCarStatus : leg.origTicketStatus;
+        if (curStatus === 'applied') return;
+        Object.assign(leg, isCar
+          ? { origCarStatus: 'rejected', ...(t.reason ? { carReason: t.reason } : {}) }
+          : { origTicketStatus: 'rejected', ...(t.reason ? { ticketReason: t.reason } : {}) });
+        changed = true;
+        return;
+      }
       Object.assign(leg, isCar
         ? {
             origCarStatus: t.status,
@@ -5582,8 +5664,8 @@ export class JourneyWorld implements World {
           });
       changed = true;
     };
-    legacyTerm(leg.spendPendingId, false, leg.ticketFare ?? leg.fare);
-    legacyTerm(leg.carSpendPendingId, true, leg.carFare);
+    legacyTerm(leg.spendPendingId, false, expectedForSide(false) ?? leg.ticketFare ?? leg.fare);
+    legacyTerm(leg.carSpendPendingId, true, expectedForSide(true) ?? leg.carFare);
     if (!changed) return;
     /*
      * 单 41 返修：先把状态与份额/拒因落盘，只有 persist 成功才归档回执。
@@ -5876,7 +5958,20 @@ export class JourneyWorld implements World {
         leg, ex.id, ex.label === '租车' ? `${lock.cancelKey}:car` : lock.cancelKey, ex.refId, ex.total,
       );
     }
-    const locs = readTerminalReceipts(this.opts.dataDir).filter((l) => expected.some((e) => e.id === l.receipt.pendingId));
+    const locs: ReturnType<typeof readTerminalReceipts> = [];
+    for (const l of readTerminalReceipts(this.opts.dataDir)) {
+      const ex = expected.find((e) => e.id === l.receipt.pendingId);
+      if (!ex) continue;
+      const v = validateLifeTerminalReceipt(l.receipt, { id: ex.id, kind: 'travel_refund', amount: ex.total });
+      if (!v.ok) {
+        const reason = `退票回执与请求不一致（${ex.label}：${v.reason}）`;
+        this.log?.warn(`退款回执 ${ex.id} ${v.reason}，暂停核账并保留原记录。`);
+        this.st = { ...this.st, pendingLegCancel: { ...lock, phase: 'failed', failureReason: reason } };
+        this.persist();
+        return { text: `${reason}。这一趟不会宣称已全退，到站照常结算。`, isError: true };
+      }
+      locs.push(l);
+    }
     const byId = (id: string) => locs.find((l) => l.receipt.pendingId === id)?.receipt;
     for (const ex of expected) {
       const rec = byId(ex.id);
