@@ -17,7 +17,7 @@ import { join } from 'node:path';
 const { JourneyWorld } = await import('../src/world.ts');
 const { JOURNEY_DEFAULTS } = await import('../src/config.ts');
 const { cityById } = await import('../src/geo/cities.ts');
-const { evaluateLifeTravelGate, LIFE_GATE_FRESH_MS } = await import('../src/travel-gate.ts');
+const { evaluateLifeTravelGate, parseStrictIsoUtcMs, LIFE_GATE_FRESH_MS } = await import('../src/travel-gate.ts');
 const { applyAgreedStop } = await import('../src/duo-trip-bridge.ts');
 const { BRIDGE_SCHEMA, LIVE_FILE } = await import('../src/bridge.ts');
 const { initialState, StateStore } = await import('../src/state.ts');
@@ -868,5 +868,114 @@ test('P1 save 失败保持 dirty：恢复后同快照/同值重试落盘，仅 w
     const r = await goOf(u);
     assert.equal(r.isError, true);
     assert.match(r.text, /同步文件缺失/);
+  }
+});
+
+test('单50复验 P1 严格日历/整数毫秒：非法日与亚毫秒不得清零/降档，合法闰日与等价时区可用，冷启仍守 2000', async () => {
+  const T0 = new Date('2026-03-01T04:00:00Z');
+  const t0 = T0.getTime();
+  // 纯解析：真实日历、闰年、整数毫秒、等价时区
+  assert.equal(parseStrictIsoUtcMs('2026-02-29T04:00:00.000Z'), null, '2026 非闰年 2 月 29 日必须拒绝');
+  assert.equal(parseStrictIsoUtcMs('2028-02-29T04:00:00.000Z'), Date.parse('2028-02-29T04:00:00.000Z'), '2028 闰日合法');
+  assert.equal(parseStrictIsoUtcMs('2026-03-01T04:00:00Z'), t0, '无小数秒合法');
+  assert.equal(parseStrictIsoUtcMs('2026-03-01T12:00:00.000+08:00'), t0, '+08:00 等价时刻');
+  assert.equal(parseStrictIsoUtcMs('2026-03-01T04:00:00.5Z'), t0 + 500, '1 位小数按百毫秒');
+  assert.equal(parseStrictIsoUtcMs('2026-03-01T04:00:00.0009Z'), null, '非零亚毫秒必须拒绝');
+  assert.equal(parseStrictIsoUtcMs('2026-03-01T04:00:00.0000Z'), null, '4 位小数保守拒绝');
+  assert.equal(parseStrictIsoUtcMs('2026-03-01T24:00:00.000Z'), null, '24 点非法');
+  assert.equal(parseStrictIsoUtcMs('2026-13-01T04:00:00.000Z'), null, '13 月非法');
+  assert.equal(parseStrictIsoUtcMs('17 Dec 2026 04:00:00 GMT'), null, '非 ISO 字符串拒绝');
+  assert.equal(parseStrictIsoUtcMs('2026-03-01T04:00:00.000'), null, '缺时区拒绝');
+
+  const goAt = (w) => w.tools().find((t) => t.name === 'journey_go_to').handler({ city: '西安' });
+  const writeRawGate = (dir, gate, topIso = T0.toISOString()) => {
+    writeFileSync(join(dir, 'life-public.json'), JSON.stringify({
+      schema: 2,
+      updatedAt: topIso,
+      ledger: { cash: 6500, ownCash: 1500, allowanceCash: 5000, travelAllowance: 12000, currency: 'CNY' },
+      travelGate: gate,
+    }), 'utf8');
+  };
+  const bootAt = (dir) => {
+    const w = new JourneyWorld({
+      cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '兰州', meetUrl: 'https://meet.test', restDays: 0, ...DECOUPLED },
+      dataDir: dir,
+      botName: '大肥鱼',
+      now: () => T0,
+    });
+    w.host = makeHost([]);
+    w.bootedAt = t0 - 10 * 60_000;
+    w.st = { ...w.st, phase: 'home', hereId: 'lanzhou', restingUntil: null, restUntil: null, spent: 0, earned: 0, returning: false };
+    return w;
+  };
+  const lockAtT = (dir) => {
+    writeGate(dir, { ownCash: 1500, minOwnCash: 2000, updatedAtMs: t0 - 10 });
+    const w = bootAt(dir);
+    return w;
+  };
+  for (const [label, gate] of [
+    ['impossibleDayBoth', { minOwnCash: 0, updatedAtMs: t0, updatedAt: '2026-02-29T04:00:00.000Z' }],
+    ['impossibleDayOnly', { minOwnCash: 0, updatedAt: '2026-02-29T04:00:00.000Z' }],
+    ['impossibleDayLower', { minOwnCash: 1000, updatedAtMs: t0, updatedAt: '2026-02-29T04:00:00.000Z' }],
+    ['subMsBoth', { minOwnCash: 0, updatedAtMs: t0, updatedAt: '2026-03-01T04:00:00.0009Z' }],
+    ['subMsOnly', { minOwnCash: 0, updatedAt: '2026-03-01T04:00:00.0009Z' }],
+    ['invalidDayOnly', { minOwnCash: 0, updatedAt: '2026-12-32T04:00:00.000Z' }],
+    ['legacyString', { minOwnCash: 0, updatedAtMs: t0, updatedAt: '17 Dec 2026 04:00:00 GMT' }],
+  ]) {
+    const dir = mkdtempSync(join(tmpdir(), `jr-gate-strict-${label}-`));
+    try {
+      const w = lockAtT(dir);
+      assert.equal((await goAt(w)).isError, true, `${label} 前提应先由 2000 拒绝`);
+      assert.deepEqual(w.st.lifeTravelGatePolicy, { minOwnCash: 2000, syncedAtMs: t0 - 10, lifeSeen: true });
+      writeRawGate(dir, gate);
+      const r = await goAt(w);
+      assert.equal(r.isError, true, `${label}：非法时间戳不得放行`);
+      assert.equal(w.st.phase, 'home');
+      assert.deepEqual(w.st.lifeTravelGatePolicy, { minOwnCash: 2000, syncedAtMs: t0 - 10, lifeSeen: true }, `${label}：不降档不清零`);
+      rmSync(join(dir, 'life-public.json'), { force: true });
+      const u = bootAt(dir);
+      await u.start(makeHost([]));
+      const cold = await goAt(u);
+      assert.equal(cold.isError, true, `${label}：冷启仍守 2000`);
+      assert.equal(u.st.lifeTravelGatePolicy?.minOwnCash, 2000);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+  // 合法等价时区与闰日（用 2028-02-29 冻结时钟）严格更新可清零/降档
+  {
+    const T2028 = new Date('2028-02-29T04:00:00Z');
+    const t28 = T2028.getTime();
+    const dir = mkdtempSync(join(tmpdir(), 'jr-gate-leap-'));
+    try {
+      writeGate(dir, { ownCash: 1500, minOwnCash: 2000, updatedAtMs: t28 - 10 });
+      const w = new JourneyWorld({
+        cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '兰州', meetUrl: 'https://meet.test', restDays: 0, ...DECOUPLED },
+        dataDir: dir, botName: '大肥鱼', now: () => T2028,
+      });
+      w.host = makeHost([]);
+      w.bootedAt = t28 - 10 * 60_000;
+      w.st = { ...w.st, phase: 'home', hereId: 'lanzhou', restingUntil: null, restUntil: null, spent: 0, earned: 0, returning: false };
+      assert.equal((await goAt(w)).isError, true);
+      // 共存：updatedAtMs 整毫秒 + +08:00 等价 ISO（同一时刻）
+      writeRawGate(dir, { minOwnCash: 1000, updatedAtMs: t28, updatedAt: '2028-02-29T12:00:00.000+08:00' }, T2028.toISOString());
+      const r = await goAt(w);
+      assert.notEqual(r.isError, true, `合法闰日+等价时区应放行：${r.text}`);
+      assert.equal(w.st.lifeTravelGatePolicy?.minOwnCash, 1000);
+      assert.equal(w.st.lifeTravelGatePolicy?.syncedAtMs, t28);
+      // 单 ISO +08:00 同刻严格更新清零
+      w.st = { ...w.st, phase: 'home', hereId: 'lanzhou', leg: null };
+      writeRawGate(dir, { minOwnCash: 0, updatedAt: '2028-02-29T12:00:00.001+08:00' }, T2028.toISOString());
+      const r2 = await goAt(w);
+      assert.notEqual(r2.isError, true, `单 ISO 等价时区清零应放行：${r2.text}`);
+      assert.equal(w.st.lifeTravelGatePolicy?.minOwnCash, 0);
+      // 单 ISO 非法日（2028 闰年不存在 2 月 30 日）拒绝
+      w.st = { ...w.st, phase: 'home', hereId: 'lanzhou', leg: null };
+      writeGate(dir, { ownCash: 1500, minOwnCash: 2000, updatedAtMs: t28 + 10 });
+      assert.equal((await goAt(w)).isError, true);
+      w.st = { ...w.st, phase: 'home', hereId: 'lanzhou', leg: null };
+      writeRawGate(dir, { minOwnCash: 0, updatedAt: '2028-02-30T04:00:00.000Z' }, T2028.toISOString());
+      const r3 = await goAt(w);
+      assert.equal(r3.isError, true, '2028-02-30 非法日必须拒绝');
+      assert.equal(w.st.lifeTravelGatePolicy?.minOwnCash, 2000);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   }
 });

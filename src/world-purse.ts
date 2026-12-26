@@ -23,7 +23,7 @@ import { bodyFeeling, climateOfCity } from './geo/climate.ts';
 import { bearingDeg } from './geo/distance.ts';
 import { readNowPlaying, songLine, cityMentioned, type NowPlaying } from './music-peer.ts';
 import { rollTrouble } from './easter.ts';
-import { evaluateLifeTravelGate, toCents, type LifeTravelGateVerdict } from './travel-gate.ts';
+import { evaluateLifeTravelGate, parseStrictIsoUtcMs, toCents, type LifeTravelGateVerdict } from './travel-gate.ts';
 import { makeSchedule, scheduleText } from './plan/timetable.ts';
 import { join, dirname, resolve } from 'node:path';
 import { planDay, fmtHour, pickFood, CAR_TIERS, type DayPlan, type Beat, type BeatKind } from './plan/dayplan.ts';
@@ -601,15 +601,15 @@ export const purseMethods: Record<string, any> = {
         let upd: number | null = null;
         if (gateMs === undefined || gateMs === null) {
           if (typeof gateIso === 'string') {
-            const parsed = Date.parse(gateIso);
-            if (isPosIntMs(parsed)) upd = parsed;
+            const parsed = parseStrictIsoUtcMs(gateIso);
+            if (parsed !== null && isPosIntMs(parsed)) upd = parsed;
           }
         } else if (isPosIntMs(gateMs)) {
           if (gateIso === undefined || gateIso === null) {
             upd = gateMs;
           } else if (typeof gateIso === 'string') {
-            const parsed = Date.parse(gateIso);
-            if (isPosIntMs(parsed) && parsed === gateMs) upd = gateMs;
+            const parsed = parseStrictIsoUtcMs(gateIso);
+            if (parsed !== null && isPosIntMs(parsed) && parsed === gateMs) upd = gateMs;
           }
         }
         snap = {

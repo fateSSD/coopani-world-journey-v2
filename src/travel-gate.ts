@@ -55,8 +55,47 @@ export function toCents(v: unknown): number | null {
   return c === 0 ? 0 : c;
 }
 
-const same = (a: LifeTravelGatePolicy | null, b: LifeTravelGatePolicy | null): boolean =>
-  a === b || (a !== null && b !== null
+/**
+ * 单 50 复验：严格 ISO8601 带时区解析为整数 UTC 毫秒。
+ * 只接受 YYYY-MM-DDTHH:mm:ss(.fraction)?(Z|±HH:MM)，严格校验真实日历与时分秒范围，
+ * 小数秒最多 3 位（非零亚毫秒一律拒绝），绝不借助 Date.parse 的自动进位/截断。
+ */
+export function parseStrictIsoUtcMs(raw: unknown): number | null {
+  if (typeof raw !== 'string') return null;
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})$/.exec(raw.trim());
+  if (!m) return null;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const hour = Number(m[4]);
+  const minute = Number(m[5]);
+  const second = Number(m[6]);
+  const frac = m[7] ?? '';
+  const tz = m[8];
+  if (month < 1 || month > 12) return null;
+  const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+  if (day < 1 || day > days) return null;
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59) return null;
+  if (frac.length > 3) return null;
+  const ms = frac ? Number(frac.padEnd(3, '0')) : 0;
+  let offsetMin = 0;
+  if (tz !== 'Z') {
+    const sign = tz[0] === '+' ? 1 : -1;
+    const offH = Number(tz.slice(1, 3));
+    const offM = Number(tz.slice(4, 6));
+    if (offH > 23 || offM > 59) return null;
+    offsetMin = sign * (offH * 60 + offM);
+  }
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day);
+  date.setUTCHours(hour, minute, second, ms);
+  const utc = date.getTime() - offsetMin * 60_000;
+  if (!Number.isSafeInteger(utc)) return null;
+  return utc;
+}
+
+const same = (a: LifeTravelGatePolicy | null, b: LifeTravelGatePolicy | null): boolean =>  a === b || (a !== null && b !== null
     && toCents(a.minOwnCash) === toCents(b.minOwnCash) && a.syncedAtMs === b.syncedAtMs && a.lifeSeen === b.lifeSeen);
 
 const yuan = (n: number): string => {
