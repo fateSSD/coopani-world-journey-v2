@@ -104,7 +104,7 @@ import { TOOL_DECLS, JOURNEY_DESCRIBE } from './describe.ts';
 export { TOOL_DECLS, JOURNEY_DESCRIBE };
 import {
   decisionCrossedWhileAway, trainUnit, pick, seedOf, parseClock, parseSlotKind,
-  slotClock, slotBrief, coverLine, whoOf, namesIn, impressionAsk, festivalCities,
+  slotClock, slotBrief, coverLine, whoOf, namesIn, impressionAsk, festivalCities, isDuoPledge, mixedDuoPledge,
   photoProtocolOf, shouldCropWatermark, gist, homeReasonText, weatherLine,
   partWord, seededRandom, modeIdOf, roadText, matchSpot, todayPilgrimLines,
   pilgrimNote, beatText, pledgeWaitDays,
@@ -571,7 +571,7 @@ export const socialMethods: Record<string, any> = {
    */
   mateLine(
     p: {
-      cityId: string; days: number; withPet: string;
+      cityId: string; days: number; withPet: string; inviteId?: string; withPetIds?: readonly string[];
       withPets?: readonly string[]; arrivedAt: string | null;
       meetCityId?: string; meetArrivedAt?: string | null; pausedWaitMs?: number;
       meetSeenAt?: string | null;
@@ -581,6 +581,12 @@ export const socialMethods: Record<string, any> = {
     now?: Date,
   ): string {
     if (!p) return '';
+    if (mixedDuoPledge(p)) return '旧双人旅票的同行对象不唯一，已暂停。';
+    if (isDuoPledge(p)) {
+      if (p.meetArrivedAt && p.meetCityId === hereId) return '你已到碰头地点，旅伴是否到场尚未确认。';
+      return p.arrivedAt && p.cityId === hereId
+        ? `你已到约定的城市，计划待 ${p.days} 天。尚未确认${this.whoOfPledge(p)}是否已到。` : '';
+    }
     /*
      * **在见面城等的那几天**（2026-11-07）。
      *
@@ -897,7 +903,7 @@ export const socialMethods: Record<string, any> = {
      */
     const now = this.worldNow();
     const p = this.activePledge(now);
-    if (p && p.meetCityId && !p.arrivedAt && p.meetArrivedAt && p.meetCityId === cityId && !p.meetSeenAt) {
+    if (p && !isDuoPledge(p) && p.meetCityId && !p.arrivedAt && p.meetArrivedAt && p.meetCityId === cityId && !p.meetSeenAt) {
       const want = new Set(namesIn(p).map((x) => x.trim()));
       if (board.list.some((x) => want.has(x.pet.trim()))) {
         this.st = { ...this.st, pledge: { ...p, meetSeenAt: now.toISOString() } };
@@ -2520,6 +2526,7 @@ export const socialMethods: Record<string, any> = {
 
 
   async matesHere(p: Pledge, here: City, now: Date): Promise<{ names: string[]; ok: boolean }> {
+    if (isDuoPledge(p)) return { names: [], ok: false };
     const meet = await resolveMeetOpt(this);
     if (!meet) return { names: [], ok: false };
     const names = (p.withPets ?? [p.withPet]).map((x) => x.trim()).filter(Boolean);
@@ -2560,7 +2567,7 @@ export const socialMethods: Record<string, any> = {
 
   activePledge(now: Date): Pledge | null {
     const p = this.st.pledge;
-    if (!p) return null;
+    if (!p || mixedDuoPledge(p)) return null;
     if (!cityById(p.cityId)) return null;
     /* 见面城写坏了就当没有这一级 —— 别因为一个字段把她整份约定废掉。 */
     const meet = p.meetCityId && cityById(p.meetCityId) ? p.meetCityId : undefined;
@@ -2653,7 +2660,8 @@ export const socialMethods: Record<string, any> = {
    * 3. **给退路。** 明确写「没记住就空着」。不写这一句，她会为了完成指令
    *    编一句「是个好旅伴」—— 那正是这个字段最没用的形态。
    */
-  impressionAsk(p: { withPet: string; withPets?: readonly string[]; days?: number }): string {
+  impressionAsk(p: { withPet: string; withPets?: readonly string[]; days?: number; inviteId?: string }): string {
+    if (isDuoPledge(p)) return '';
     return impressionAsk(namesIn(p), this.st.pets ?? {}, Number(p.days) || 1);
   },
 
@@ -2807,6 +2815,10 @@ export const socialMethods: Record<string, any> = {
   prunePledge(now: Date): void {
     const p = this.st.pledge;
     if (!p) return;
+    if (mixedDuoPledge(p)) {
+      this.dropPledge(now, '旧双人旅票的同行对象不唯一，不再按这份约定出发。请重新约定。');
+      return;
+    }
     /*
      * **人在路上，去的却不是约定的那座城**（2026-11-06）。
      *

@@ -96,7 +96,7 @@ import { TOOL_DECLS, JOURNEY_DESCRIBE } from './describe.ts';
 export { TOOL_DECLS, JOURNEY_DESCRIBE };
 import {
   decisionCrossedWhileAway, trainUnit, pick, seedOf, parseClock, parseSlotKind,
-  slotClock, slotBrief, coverLine, whoOf, namesIn, impressionAsk, festivalCities,
+  slotClock, slotBrief, coverLine, whoOf, namesIn, impressionAsk, festivalCities, isDuoPledge, mixedDuoPledge,
   photoProtocolOf, shouldCropWatermark, gist, homeReasonText, weatherLine,
   partWord, seededRandom, modeIdOf, seatHintOf, roadText, matchSpot, todayPilgrimLines,
   pilgrimNote, beatText, lifeBusyUntilFromView, lifeNeedsCareFromView, shouldDeferBeatOnLifeBusy, pledgeWaitDays,
@@ -1649,7 +1649,7 @@ export const purseMethods: Record<string, any> = {
       const leg = this.st.phase === 'traveling' && this.st.leg ? citiesOf(this.st.leg) : null;
       const restEnd = this.restEndsAt();
       const w = this.st.work;
-      const pl = this.st.pledge;
+      const pl = mixedDuoPledge(this.st.pledge) ? null : this.st.pledge;
       const partyNames = pl
         ? [...(pl.withPets?.length ? pl.withPets : (pl.withPet ? [pl.withPet] : []))]
         : [];
@@ -2702,6 +2702,10 @@ export const purseMethods: Record<string, any> = {
     if (!p) return '';
     const name = this.cityName(p.cityId);
     const meetName = p.meetCityId ? this.cityName(p.meetCityId) : name;
+    if (isDuoPledge(p)) {
+      const reached = p.arrivedAt && this.st.hereId === p.cityId ? '你已到达。' : '';
+      return `和${this.whoOfPledge(p)}约好去${name}待 ${p.days} 天。${reached}旅伴是否到场尚未确认。`;
+    }
     /*
      * 会见面的三态（2026-11-07）。**「还没到」这一句原来把两种处境混成了一种**：
      * 一种是在往见面城赶，一种是已经在见面城等着了。她分不清，就会说

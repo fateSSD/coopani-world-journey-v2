@@ -80,6 +80,13 @@ function cleanStringArray(v: unknown, maxItems: number, maxLen: number): string[
   return out;
 }
 
+// v1 的同伴列表不含自己。名字只用于展示，不能凭名字补出 ID 或从多人里任选一位。
+function singlePartner(a: DuoAgreementLike): string | undefined {
+  const ids = new Set([a.withPetId, ...(a.withPetIds ?? [])].filter(Boolean));
+  if (ids.size !== 1 || new Set(a.withPetNames).size > 1) return undefined;
+  return ids.values().next().value;
+}
+
 /** 读取并校验指令票；文件缺失/坏 JSON/版本不符返回 null 并 log warn（不崩）。 */
 export function readDuoTicketFile(dataDir: string, log?: BridgeLog): { agreements: DuoAgreement[]; updatedAtMs: number } | null {
   if (!dataDir) return null;
@@ -314,6 +321,7 @@ export async function applyAgreedStop(
   agreement: DuoAgreementLike,
   stop: DuoAgreementStop,
   now: Date,
+  tickets: readonly DuoAgreement[] = [],
 ): Promise<ApplyResult> {
   const reject = (code: string, reason: string, cityId?: string): ApplyResult => ({
     status: 'rejected',
@@ -322,6 +330,10 @@ export async function applyAgreedStop(
     ...(cityId ? { cityId } : {}),
   });
   const cityId = clip(stop?.cityId, 64);
+  const partner = singlePartner(agreement);
+  if (!partner || tickets.some((a) => a.agreementId === agreement.agreementId && singlePartner(a) !== partner)) {
+    return reject('MALFORMED_TICKET', '无法确认唯一的同伴，这张双人旅票已停用。请重新约定。', cityId);
+  }
   const cityNameRaw = clip(stop?.city, 40);
   const daysNum = Number(stop?.days);
   if (!cityNameRaw || !Number.isInteger(daysNum) || daysNum < 1 || daysNum > 14) {
@@ -465,7 +477,7 @@ function hasReceipt(bridge: DuoBridgeState, agreementId: string, stopIndex: numb
   return bridge.receipts.some((r) => receiptKey(r) === key);
 }
 
-async function progressOnePendingRoute(world: any, now: Date): Promise<boolean> {
+async function progressOnePendingRoute(world: any, now: Date, tickets: readonly DuoAgreement[]): Promise<boolean> {
   const st = world.st;
   if (st.phase !== 'home' || st.pledge !== null) return false;
   const bridge = ensureBridge(st);
@@ -512,7 +524,7 @@ async function progressOnePendingRoute(world: any, now: Date): Promise<boolean> 
     withPetIds: route.meta.withPetIds,
     withPetNames: route.meta.withPetNames,
   };
-  const result = await applyAgreedStop(world, agreementLike, stop, now);
+  const result = await applyAgreedStop(world, agreementLike, stop, now, tickets);
   if (result.status === 'rejected') {
     commitReceipt(
       world,
@@ -608,7 +620,7 @@ async function consumeInner(world: any, now: Date): Promise<void> {
     );
   }
 
-  const progressed = await progressOnePendingRoute(world, now);
+  const progressed = await progressOnePendingRoute(world, now, agreements);
   if (progressed) return;
 
   for (const a of agreements) {
@@ -671,7 +683,7 @@ async function consumeInner(world: any, now: Date): Promise<void> {
       continue;
     }
 
-    const result = await applyAgreedStop(world, a, firstStop, now);
+    const result = await applyAgreedStop(world, a, firstStop, now, agreements);
     if (result.status === 'rejected') {
       commitReceipt(
         world,

@@ -273,6 +273,15 @@ export function namesIn(p: { withPet: string; withPets?: readonly string[] }): s
   return [...new Set(raw)];
 }
 
+/** 本机 Duo 票只约定行程，既不是 Hub 的成员 ID，也没有对方到场回执。 */
+export function isDuoPledge(p: { inviteId?: string } | null | undefined): boolean {
+  return p?.inviteId?.startsWith('duo:') === true;
+}
+
+export function mixedDuoPledge(p: { inviteId?: string; withPetIds?: readonly string[]; withPets?: readonly string[] } | null): boolean {
+  return isDuoPledge(p) && (new Set(p?.withPetIds).size > 1 || new Set(p?.withPets).size > 1);
+}
+
 /**
  * 散伙那一刻催她写印象的那句话。没有该问的人就返回空串。
  *

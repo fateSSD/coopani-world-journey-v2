@@ -646,3 +646,91 @@ test('journey-public.json 写入 wishlist 与 plannedRoute（有 pledge 时）�
     await b2.cleanup();
   }
 });
+
+test('旧 Duo 旅票只接受唯一同伴，拒绝多人或矛盾字段时不查资金、不出发、不写同行计划', async () => {
+  for (const over of [
+    { withPetIds: ['p1', 'p2'], withPetNames: ['同名', '同名'] },
+    { withPetIds: ['p2'] },
+    { withPetNames: ['甲', '乙'] },
+    { withPetId: '', withPetIds: [] },
+  ]) {
+    const a = makeAgreement({ withPetId: 'p1', withPetIds: ['p1'], withPetName: '甲', withPetNames: ['甲'], ...over });
+    const b = await boot({ ticket: [a] });
+    try {
+      const w = b.world;
+      const before = w.st.spent;
+      const calls = [];
+      for (const method of ['goTo', 'lifeTravelGateCheck', 'addSpent', 'queueLifeSpend']) {
+        const original = w[method];
+        w[method] = function (...args) { calls.push(method); return original.apply(this, args); };
+      }
+      await w.consumeDuoAgreements(b.getNow());
+      await w.consumeDuoAgreements(b.getNow());
+      assert.deepEqual(calls, []);
+      assert.equal(w.st.phase, 'home');
+      assert.equal(w.st.leg, null);
+      assert.equal(w.st.pledge, null);
+      assert.equal(w.st.spent, before);
+      assert.equal(existsSync(join(b.dir, 'life-spend')), false);
+      assert.equal(existsSync(join(b.dir, 'life-pending')), false);
+      assert.deepEqual(w.st.duoBridge.preferredSpots, {});
+      assert.deepEqual(w.st.duoBridge.pendingRoutes, []);
+      assert.deepEqual(readReceipts(b.dir).receipts.map(r => [r.status, r.code]), [['rejected', 'MALFORMED_TICKET']]);
+      assert.match(readReceipts(b.dir).receipts[0].reason, /唯一.*同伴/);
+    } finally { await b.cleanup(); }
+  }
+});
+
+test('旧 Duo 队列冷启及同号改票都不能给第三位续行，已完成站保留且取消优先', async () => {
+  const a = makeAgreement({ withPetId: 'p1', withPetIds: ['p1'], withPetName: '甲', withPetNames: ['甲'] });
+  const mixed = { ...a, withPetIds: ['p1', 'p2'], withPetNames: ['甲', '乙'] };
+  for (const [meta, ticket, expected] of [
+    [mixed, null, 'rejected'],
+    [a, [mixed], 'rejected'],
+    [a, [{ ...a, withPetId: 'p2', withPetIds: ['p2'] }], 'rejected'],
+    [mixed, [{ ...mixed, status: 'cancelled' }], 'ignored'],
+  ]) {
+    const stops = [...a.routeStops, { stopIndex: 1, cityId: 'xian', city: '西安', days: 2 }];
+    const prior = { agreementId: a.agreementId, stopIndex: 0, status: 'applied', cityId: 'chengdu', appliedAtMs: 1000, worldAtMs: 1000 };
+    const pending = { agreementId: a.agreementId, tripId: a.tripId, nextIndex: 1, acceptedAtIso: NOW_ISO, meta, stops };
+    const b = await boot({ state: { duoBridge: { appliedAgreementIds: [], preferredSpots: {}, pendingRoutes: [pending], receipts: [prior] } }, ticket });
+    try {
+      assert.equal(b.world.st.duoBridge.pendingRoutes.length, 1);
+      await b.world.consumeDuoAgreements(b.getNow());
+      const { st } = b.world;
+      assert.equal(st.phase, 'home');
+      assert.equal(st.pledge, null);
+      assert.deepEqual(st.duoBridge.pendingRoutes, []);
+      assert.deepEqual(st.duoBridge.receipts.map(r => [r.stopIndex, r.status]), [[0, 'applied'], [1, expected]]);
+    } finally { await b.cleanup(); }
+  }
+});
+
+test('旧 Duo 单值旅票照常出发；同名邻居和本人抵达都不能证实旅伴到场', async () => {
+  const b = await boot({ ticket: [makeAgreement({ withPetId: 'p1', withPetName: '同名', withPetIds: undefined, withPetNames: undefined })] });
+  try {
+    const w = b.world;
+    await w.consumeDuoAgreements(b.getNow());
+    assert.equal(w.st.phase, 'traveling');
+    assert.deepEqual(w.st.pledge.withPetIds, ['p1']);
+    const pledge = w.st.pledge;
+    w.st = { ...w.st, phase: 'staying', leg: null, hereId: 'xian',
+      pledge: { ...pledge, meetCityId: 'xian', meetArrivedAt: NOW_ISO } };
+    const board = { list: [{ pet: '同名', doing: '逛街' }], here: 1 };
+    w.plan = { neighbors: board.list };
+    w.noteNeighbors('xian', DATE, board, NOW_MS);
+    assert.ok(!w.st.pledge.meetSeenAt);
+    assert.match(w.mateLine(w.st.pledge, 'xian', 1, b.getNow()), /未确认/);
+    assert.match(w.basePledgeText(b.getNow()), /未确认/);
+    assert.deepEqual(await w.matesHere(w.st.pledge, cityById('xian'), b.getNow()), { names: [], ok: false });
+    w.st = { ...w.st, hereId: 'chengdu', pledge: { ...pledge, arrivedAt: NOW_ISO } };
+    assert.doesNotMatch(w.photoCompanionLabel('chengdu'), /同名/);
+    assert.equal(w.impressionAsk(w.st.pledge), '');
+    assert.match(w.mateLine(w.st.pledge, 'chengdu', 1, b.getNow()), /未确认/);
+    assert.match(w.basePledgeText(b.getNow()), /未确认/);
+    w.st.pledge = { ...w.st.pledge, withPetIds: ['p1', 'p2'] };
+    assert.equal(w.activePledge(b.getNow()), null);
+    w.st.pledge.inviteId = '12345678abcdef90';
+    assert.ok(w.activePledge(b.getNow()), '原有联机多人约定仍有效');
+  } finally { await b.cleanup(); }
+});

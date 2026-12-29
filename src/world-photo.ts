@@ -115,7 +115,7 @@ import { TOOL_DECLS, JOURNEY_DESCRIBE } from './describe.ts';
 export { TOOL_DECLS, JOURNEY_DESCRIBE };
 import {
   decisionCrossedWhileAway, trainUnit, pick, seedOf, parseClock, parseSlotKind,
-  slotClock, slotBrief, coverLine, whoOf, namesIn, impressionAsk, festivalCities,
+  slotClock, slotBrief, coverLine, whoOf, namesIn, impressionAsk, festivalCities, isDuoPledge,
   photoProtocolOf, shouldCropWatermark, gist, homeReasonText, weatherLine,
   partWord, seededRandom, modeIdOf, roadText, matchSpot, todayPilgrimLines,
   pilgrimNote, beatText,
@@ -754,7 +754,7 @@ export const photoMethods: Record<string, any> = {
 
   /** 当前在场同伴标签（用于防止生图编出不存在的路人或漏掉真实同伴）。 */
   photoCompanionLabel(cityId: string): string {
-    const mates = this.st.pledge?.arrivedAt && this.st.pledge.cityId === cityId
+    const mates = !isDuoPledge(this.st.pledge) && this.st.pledge?.arrivedAt && this.st.pledge.cityId === cityId
       ? namesIn(this.st.pledge).join('、')
       : '';
     if (mates && this.cfg.withUser) return `${mates}、他（叙事同行）`;

@@ -98,7 +98,7 @@ import { TOOL_DECLS, JOURNEY_DESCRIBE } from './describe.ts';
 export { TOOL_DECLS, JOURNEY_DESCRIBE };
 import {
   decisionCrossedWhileAway, trainUnit, pick, seedOf, parseClock, parseSlotKind,
-  slotClock, slotBrief, coverLine, whoOf, namesIn, impressionAsk, festivalCities,
+  slotClock, slotBrief, coverLine, whoOf, namesIn, impressionAsk, festivalCities, isDuoPledge,
   photoProtocolOf, shouldCropWatermark, gist, homeReasonText, weatherLine,
   partWord, seededRandom, modeIdOf, roadText, matchSpot, todayPilgrimLines, clockInText,
   pilgrimNote, beatText, stripClashClock, lifeBusyUntilFromView, lifeNeedsCareFromView, dailyErrandHint,
@@ -647,7 +647,7 @@ export const planMethods: Record<string, any> = {
     }
     if (!spots.length && !meals.length) return null;
     const pl = this.activePledge(now);
-    const mate = pl && pl.arrivedAt && pl.cityId === city.id ? this.whoOfPledge(pl) : null;
+    const mate = pl && !isDuoPledge(pl) && pl.arrivedAt && pl.cityId === city.id ? this.whoOfPledge(pl) : null;
     return {
       dateKey: plan.dateKey,
       cityId: city.id,
@@ -1121,14 +1121,14 @@ export const planMethods: Record<string, any> = {
        * 一起待着的人（2026-11-08）：交给排程，让「一起」出现在日程和饭菜里，
        * 不只出现在「跟谁约了几天」那一句里。
        */
-      mate: this.st.pledge && this.st.pledge.arrivedAt && this.st.pledge.cityId === c.id
+      mate: this.st.pledge && !isDuoPledge(this.st.pledge) && this.st.pledge.arrivedAt && this.st.pledge.cityId === c.id
         ? this.whoOfPledge(this.st.pledge)
         : undefined,
       /*
        * 熟络度跟着一起下去（2026-11-08）—— 日程要知道「今天能不能说那些话」、
        * 「今天有几处会写到他」。不传就等于两个刚约上的人。
        */
-      warmth: this.st.pledge && this.st.pledge.arrivedAt && this.st.pledge.cityId === c.id
+      warmth: this.st.pledge && !isDuoPledge(this.st.pledge) && this.st.pledge.arrivedAt && this.st.pledge.cityId === c.id
         ? this.warmthOf(this.st.pledge)
         : undefined,
       /* 她的口味（2026-11-08）：不想再吃的不会再被排到。 */
@@ -1446,7 +1446,7 @@ export const planMethods: Record<string, any> = {
     const r = this.st.rest;
     const resting = r && r.dateKey === dateKey;
     const allDue = plan.beats.filter((b) => b.at <= localNow && !(resting && b.kind === 'activity' && b.at >= r.from));
-    const hasMate = Boolean(this.cfg.withUser || (this.st.pledge?.arrivedAt && this.st.pledge.cityId === city.id));
+    const hasMate = Boolean(this.cfg.withUser || (!isDuoPledge(this.st.pledge) && this.st.pledge?.arrivedAt && this.st.pledge.cityId === city.id));
     /* 单 33：带 spot 的 activity 节拍越过当前当地时刻即记进景点级访问账本（幂等；重复结算不重复）。 */
     for (const b of allDue) {
       if (b.kind !== 'activity') continue;

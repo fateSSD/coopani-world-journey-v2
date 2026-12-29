@@ -129,7 +129,7 @@ import { TOOL_DECLS, JOURNEY_DESCRIBE } from './describe.ts';
 export { TOOL_DECLS, JOURNEY_DESCRIBE };
 import {
   decisionCrossedWhileAway, trainUnit, pick, seedOf, parseClock, parseSlotKind,
-  slotClock, slotBrief, coverLine, whoOf, namesIn, impressionAsk, festivalCities,
+  slotClock, slotBrief, coverLine, whoOf, namesIn, impressionAsk, festivalCities, isDuoPledge, mixedDuoPledge,
   photoProtocolOf, shouldCropWatermark, gist, homeReasonText, weatherLine,
   partWord, seededRandom, modeIdOf, roadText, matchSpot, todayPilgrimLines,
   pilgrimNote, beatText, lifeBusyUntilFromView, dailyErrandHint, isCrossCityCharterWord,
@@ -3308,7 +3308,7 @@ export class JourneyWorld implements World {
      * 那两天不该算进「一起待的三天」。到了别的地方就把约定清掉：
      * 那是她半路改了主意，硬留着只会在 `journey_now` 里挂一句做不到的话。
      */
-    const pledgeOf = this.st.pledge;
+    const pledgeOf = mixedDuoPledge(this.st.pledge) ? null : this.st.pledge;
     /*
      * **落地这座城可能是见面城，也可能是一起走的那座**（2026-11-07）。
      *
@@ -3369,7 +3369,7 @@ export class JourneyWorld implements World {
      * 单人时凑巧等于人名，看不出问题；三个人一起走到站，记忆里会多出一个
      * 叫这串名字的假人，而真正的三个人一个都没记上。见 `namesIn`。
      */
-    if (atDest) {
+    if (atDest && !isDuoPledge(atDest)) {
       for (const who of namesIn(atDest)) this.rememberPet(who, 6);
       this.queueLifeEffect?.('和旅伴碰头', {
         vitalsDelta: { social: 20, fun: 10 },
@@ -3481,7 +3481,7 @@ export class JourneyWorld implements World {
           // 上面几行的 `rebuildPlan` 已经把同城邻居拉过了，直接用手上这份，不再多问一次服务端。
           ? (() => {
               const mates = (atMeet.withPets ?? [atMeet.withPet]).map((x) => x.trim());
-              const who = (this.plan?.neighbors ?? [])
+              const who = isDuoPledge(atMeet) ? [] : (this.plan?.neighbors ?? [])
                 .filter((n) => mates.includes(n.pet.trim())).map((n) => this.nameOf(n.pet));
               return `\n到${to.name}了 —— 跟${this.whoOfPledge(atMeet)}约在这儿碰头，`
                 + (who.length
@@ -3501,7 +3501,7 @@ export class JourneyWorld implements World {
        * 只写「房间关系」—— 酒店本身已经由 `lodgingLabel` 说了，
        * 这里再描述一遍房型就是重复，而重复会让用户觉得是模板。
        */
-      + (atDest ? stayWith(this.whoOfPledge(atDest), seedOf(`${leg.id}|stay`), this.warmthOf(atDest)) : '')
+      + (atDest && !isDuoPledge(atDest) ? stayWith(this.whoOfPledge(atDest), seedOf(`${leg.id}|stay`), this.warmthOf(atDest)) : '')
       + weatherLine(this.plan?.weather ?? null)
       + (social ? `\n${social}` : '')
       + (isReturnTransit
@@ -3885,7 +3885,7 @@ export class JourneyWorld implements World {
          */
         if (pledge.meetCityId && !pledge.arrivedAt && pledge.meetArrivedAt) {
           let mates: { names: string[]; ok: boolean };
-          if (pledge.meetSeenAt) {
+          if (pledge.meetSeenAt && !isDuoPledge(pledge)) {
             mates = { names: namesIn(pledge), ok: true };
           } else {
             const ps = await this.checkPartyStatus(pledge, now);
@@ -3970,7 +3970,8 @@ export class JourneyWorld implements World {
           await this.push(
             'journey.part',
             `part-${pledge.inviteId}-${pledge.arrivedAt}`,
-            `跟${this.whoOfPledge(pledge)}在${here.name}待满 ${pledge.days} 天，今天各走各的。`
+            isDuoPledge(pledge) ? `在${here.name}待满了约定的 ${pledge.days} 天，今天继续自己的行程。`
+            : `跟${this.whoOfPledge(pledge)}在${here.name}待满 ${pledge.days} 天，今天各走各的。`
             + `\n${partWith(this.whoOfPledge(pledge), seedOf(`${pledge.inviteId}|part`), this.warmthOf(pledge))}`
             + `\n（这一段到此为止 —— 接下来自己往下走，对方走对方的。）`,
             'flush',
