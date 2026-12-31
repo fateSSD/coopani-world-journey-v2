@@ -63,15 +63,44 @@ interface CacheEntry {
  * - 2（0.4.1）：带 `tier` 字段
  * - 3（0.4.2）：品牌表扩到 90 个 —— 缓存里存的是**旧表算出来的结果**，
  *   不升版本号的话，升级后七天内她还会按旧表分档，看着像没生效。
+ * - 4（2026-12-31 Item 290）：国内高德回退升级为 `place/around` 坐标半径检索 +
+ *   真实坐标超距硬过滤（≤10 km），且 18 座国内主城坐标已校准回核心城区，必须作废旧缓存。
  */
-const CACHE_VERSION = 3;
+export const CACHE_VERSION = 4;
 
 /** 七天。酒店会换牌，但不会七天一换。 */
 const CACHE_TTL_MS = 7 * 86_400_000;
 const TIMEOUT_MS = 6_000;
+const AROUND_URL = 'https://restapi.amap.com/v3/place/around';
 const POI_URL = 'https://restapi.amap.com/v3/place/text';
 /** 一次拉 25 条，够按档次挑了。 */
 const PAGE_SIZE = 25;
+/** 高德回退最大允许直线距离（km）：剔除远郊/下辖县，同时保留市中心老火车站（通常 1–3 km）。 */
+export const MAX_AMAP_DIST_KM = 10;
+const MIN_AROUND_HITS = 5;
+
+const EARTH_RADIUS_KM = 6371;
+const toRad = (deg: number): number => (deg * Math.PI) / 180;
+
+function coordsDistanceKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const h =
+    Math.sin(dLat / 2) ** 2
+    + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+  return 2 * EARTH_RADIUS_KM * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
+function parseAmapLocation(loc: unknown): { lat: number; lon: number } | null {
+  if (typeof loc !== 'string') return null;
+  const parts = loc.split(',');
+  if (parts.length !== 2) return null;
+  const lon = Number(parts[0]);
+  const lat = Number(parts[1]);
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+  if (lat < -90 || lat > 90 || lon < -180 || lon > 180) return null;
+  return { lat, lon };
+}
 
 /**
  * 状态不合格的：关了的店不能让她住。
@@ -424,20 +453,10 @@ export class HotelDirectory {
     return out.length ? out : null;
   }
 
-  private async fetch(city: City): Promise<HotelPoi[] | null> {
-    const params = new URLSearchParams({
-      key: this.key,
-      types: '100000',        // 住宿服务
-      city: city.name,
-      citylimit: 'true',      // 只要本城的，别把邻市也算进来
-      offset: String(PAGE_SIZE),
-      page: '1',
-      extensions: 'all',      // 要 biz_ext 里的评分/价格
-      output: 'JSON',
-    });
+  private async fetchAmapEndpoint(url: string, params: URLSearchParams): Promise<unknown[] | null> {
     let payload: unknown;
     try {
-      const res = await fetch(`${POI_URL}?${params}`, { signal: AbortSignal.timeout(TIMEOUT_MS) });
+      const res = await fetch(`${url}?${params}`, { signal: AbortSignal.timeout(TIMEOUT_MS) });
       if (!res.ok) {
         this.log('warn', `酒店查询 HTTP ${res.status}，这次按没有处理。`);
         return null;
@@ -459,15 +478,25 @@ export class HotelDirectory {
       }
       return null;
     }
-    if (!Array.isArray(o.pois)) return null;
+    return Array.isArray(o.pois) ? o.pois : null;
+  }
 
+  private parseAmapPois(pois: readonly unknown[], city: City, seen: Set<string>): HotelPoi[] {
     const out: HotelPoi[] = [];
-    for (const raw of o.pois) {
-      const p = raw as { name?: unknown; address?: unknown; biz_ext?: unknown; type?: unknown };
+    for (const raw of pois) {
+      const p = raw as { name?: unknown; address?: unknown; biz_ext?: unknown; type?: unknown; location?: unknown };
       const name = typeof p.name === 'string' ? p.name.trim() : '';
-      if (!name || name.length > 40) continue;
+      if (!name || name.length > 40 || seen.has(name)) continue;
       if (CLOSED_WORDS.some((w) => name.includes(w))) continue;
       if (NOT_LODGING.some((w) => name.includes(w))) continue;
+      /*
+       * 按 POI 自身经纬度计算与主城核心的真实直线距离，硬过滤 >10 km 的远郊/下辖县店；
+       * 故意不用「火车站/站」等粗暴关键词拦截，避免误杀哈尔滨站、大连站、南宁站、
+       * 无锡站、汉中站、张家界老站等位于市中心步行圈内的老站周边酒店。
+       */
+      const loc = parseAmapLocation(p.location);
+      if (loc && coordsDistanceKm(city.lat, city.lon, loc.lat, loc.lon) > MAX_AMAP_DIST_KM) continue;
+      seen.add(name);
       const ext = (p.biz_ext ?? {}) as { cost?: unknown; rating?: unknown };
       const cost = Number(ext.cost);
       const amapType = typeof p.type === 'string' ? p.type : '';
@@ -480,6 +509,52 @@ export class HotelDirectory {
         tier: resolveTier(amapType, name),
       });
     }
+    return out;
+  }
+
+  private async fetch(city: City): Promise<HotelPoi[] | null> {
+    const seen = new Set<string>();
+    const out: HotelPoi[] = [];
+
+    const runAround = async (radius: number): Promise<void> => {
+      if (this.disabled) return;
+      const params = new URLSearchParams({
+        key: this.key,
+        types: '100000',
+        location: `${city.lon},${city.lat}`,
+        radius: String(radius),
+        offset: String(PAGE_SIZE),
+        page: '1',
+        sortrule: 'weight',
+        extensions: 'all',
+        output: 'JSON',
+      });
+      const pois = await this.fetchAmapEndpoint(AROUND_URL, params);
+      if (pois) out.push(...this.parseAmapPois(pois, city, seen));
+    };
+
+    // 1) 优先 5 km 核心周边检索
+    await runAround(5000);
+    // 2) 命中过少时放宽至 8 km
+    if (out.length < MIN_AROUND_HITS && !this.disabled) {
+      await runAround(8000);
+    }
+    // 3) 仍为空才谨慎回落 place/text，且同样执行 <=10 km 坐标直线距离硬过滤
+    if (!out.length && !this.disabled) {
+      const params = new URLSearchParams({
+        key: this.key,
+        types: '100000',
+        city: city.name,
+        citylimit: 'true',
+        offset: String(PAGE_SIZE),
+        page: '1',
+        extensions: 'all',
+        output: 'JSON',
+      });
+      const pois = await this.fetchAmapEndpoint(POI_URL, params);
+      if (pois) out.push(...this.parseAmapPois(pois, city, seen));
+    }
+
     return out.length ? out : null;
   }
 

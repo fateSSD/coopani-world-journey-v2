@@ -26,7 +26,7 @@ const { JOURNEY_DEFAULTS } = await import('../src/config.ts');
 const { StateStore, initialState } = await import('../src/state.ts');
 
 const NEW_IDS = ['fukuoka', 'naha', 'kanazawa', 'hiroshima', 'nagoya', 'sendai'];
-const JP_IDS = ['tokyo', 'osaka', 'sapporo', 'kyoto', ...NEW_IDS];
+const JP_IDS = ['tokyo', 'osaka', 'sapporo', 'kyoto', 'nara', ...NEW_IDS];
 
 function makeWorld(dir, cityId) {
   new StateStore(dir).save(initialState('lanzhou'));
@@ -116,10 +116,10 @@ function bigJpeg(targetBytes) {
 
 /* ---------- 判据 1 ---------- */
 
-test('判据 1a：267 城 / 日本 10 城 / 枢纽与枚举对齐 / 跨海交通', () => {
-  assert.equal(CITIES.length, 267, '城市总数该是 267');
+test('判据 1a：268 城 / 日本 11 城 / 枢纽与枚举对齐 / 跨海交通', () => {
+  assert.equal(CITIES.length, 268, '城市总数该是 268');
   const jp = CITIES.filter((c) => c.country === 'JP');
-  assert.equal(jp.length, 10, `日本该有 10 座城，实际 ${jp.length}`);
+  assert.equal(jp.length, 11, `日本该有 11 座城，实际 ${jp.length}`);
   assert.deepEqual(jp.map((c) => c.id).sort(), [...JP_IDS].sort());
 
   const naha = cityById('naha');

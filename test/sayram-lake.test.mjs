@@ -63,8 +63,8 @@ function bootStaying(hereId, overrides = {}, cfgOverrides = {}, dir = null) {
 /* 判据 1：267 城 + 十二张表自洽                                        */
 /* ------------------------------------------------------------------ */
 
-test('CITIES.length === 267，赛里木湖坐标/枢纽/价格/地形/原型/气候齐全', () => {
-  assert.equal(CITIES.length, 267);
+test('CITIES.length === 268，赛里木湖坐标/枢纽/价格/地形/原型/气候齐全', () => {
+  assert.equal(CITIES.length, 268);
   const c = cityById('sailimuhu');
   assert.ok(c, '找不到赛里木湖');
   assert.equal(c.name, '赛里木湖');
@@ -124,7 +124,7 @@ test('旧伊犁重复景点已清理：yili 仍有 ≥5 景点、slots ≥6', ()
   assert.ok(yili.slots.length >= 6);
 });
 
-test('city-play 有 2 条夜间去处；hotel-facts 未编造假酒店；pets 两页同步 267 城', () => {
+test('city-play 有 2 条夜间去处；hotel-facts 未编造假酒店；pets 两页同步 268 城', () => {
   const play = JSON.parse(readFileSync(new URL('../data/city-play.json', import.meta.url), 'utf8'));
   assert.equal(play.sailimuhu?.length, 2);
   for (const p of play.sailimuhu) assert.ok(p.n?.trim() && p.d?.trim());
@@ -133,7 +133,7 @@ test('city-play 有 2 条夜间去处；hotel-facts 未编造假酒店；pets �
 
   const html = readFileSync(new URL('../site/pets.html', import.meta.url), 'utf8');
   const table = JSON.parse(/var CITY = (\{.*?\});/.exec(html)[1]);
-  assert.equal(Object.keys(table).length, 267);
+  assert.equal(Object.keys(table).length, 268);
   assert.equal(table.sailimuhu, '赛里木湖');
   const cloud = readFileSync(new URL('../cloud/sight-cf/src/pets-page.js', import.meta.url), 'utf8');
   assert.ok(cloud.includes('sailimuhu'), 'cloud pets 页没同步');

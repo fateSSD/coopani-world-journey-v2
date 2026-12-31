@@ -270,6 +270,7 @@ const CLIMATE: Record<string, SeasonRegion> = {
   tokyo: 'eastAsia',
   osaka: 'eastAsia',
   kyoto: 'eastAsia',
+  nara: 'eastAsia',
   fukuoka: 'eastAsia',
   naha: 'eastAsia',
   kanazawa: 'eastAsia',

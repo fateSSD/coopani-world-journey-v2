@@ -1,31 +1,22 @@
 #!/usr/bin/env node
 /*
- * 从 TourMind 拉真实酒店数据，落成 `data/hotel-facts.json`。
+ * 从 TourMind 公开个人接口（/skill/toc/*）拉取核心城区真实酒店数据，落成 `data/hotel-facts.json`。
  *
- * ## 为什么要做这件事
+ * ## 2026-12-31 Item 290 加固（修复三重结构性缺陷）
  *
- * 2026-11-09 Mr.Q： 「你就让子agent去查查 185 座城市的酒店呗，
- * 把它有什么设施、活动都全部查清楚嘛，以后别再返工了。我也不差那点 token。」
- *
- * 返工的根源是：原来的酒店信息全是**猜**的 ——
- * 档位靠名字里的「大酒店」「国际」，设施靠模板里的「温泉度假酒店·带私汤」。
- * 用户去携程一查，二钻、92 块、只有餐厅和停车场。
- *
- * TourMind 的 `get_hotel_detail` 给三样真东西：
- *   - `amenities_hotel` / `amenities_room` —— 结构化设施清单
- *   - `descriptions.Attractions` —— 周边景点 + 距离（这就是「周遭环境」）
- *   - `star_rating` + `min_price` —— 档次和真实房价
- *
- * 拉一次存下来，以后代码只读本地，不再联网猜。
+ * 1. `regionsOf()` 强校验候选区域坐标与目标城市核心坐标的直线距离与国家归属，
+ *    杜绝岳阳→汨罗、克鲁姆洛夫→摩拉瓦克鲁姆洛夫、伊斯坦布尔→Arnavutköy、瓜纳华托→圣米格尔等跨城错配。
+ * 2. 拉店改为目标核心城区坐标 Nearby 模式（`latitude`, `longitude`, `radius_km` 从 3 km 起、
+ *    不足再扩至 5 km，并补充中高价档探测），对列表项与详情页双向硬校验经纬度距离、国家码与行政区边界
+ *    （对澳门强制拦截广东珠海/拱北；对奈良拦截大阪/京都跨城），杜绝新市政府/机场/高铁远郊偏移。
+ * 3. 重写 `pickPerTier()`：废除按低价 `sorted[0]` 抽样捞进远郊廉价店的逻辑，改为核心距离优先、
+ *    按价格四分位均衡覆盖 `dingy/budget/view/luxury` 四档并避开 `TIER_BLOCK` 档名冲突。
  *
  * ## 用法
  *
- *   node tools/fetch-hotel-facts.mjs                # 全量（断点续跑）
- *   node tools/fetch-hotel-facts.mjs --only chengdu,lanzhou
- *   node tools/fetch-hotel-facts.mjs --index-only   # 只跑第一遍（城市→酒店池）
- *   node tools/fetch-hotel-facts.mjs --refresh chengdu   # 重查某城
- *
- * 进度写在 `data/hotel-facts.json` 里，中断再跑会跳过已完成的城市。
+ *   npx tsx tools/fetch-hotel-facts.mjs --refresh kunming,changsha,nara
+ *   npx tsx tools/fetch-hotel-facts.mjs --only kunming --date 2027-01-12
+ *   npx tsx tools/fetch-hotel-facts.mjs --index-only --only nara
  */
 
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
@@ -36,86 +27,111 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..');
 const OUT = join(ROOT, 'data', 'hotel-facts.json');
 
-const UPSTREAM = 'https://api.tourmind.com/mcp/toc';
-const PROTO = '2025-06-18';
+const BASE_URL = 'https://api.tourmind.com';
+const EARTH_RADIUS_KM = 6371;
+
+/* ---------------------------------------------------------------- 地理与边界守卫 */
+
+const rad = (deg) => (deg * Math.PI) / 180;
+
+export function haversineKm(lat1, lon1, lat2, lon2) {
+  if (![lat1, lon1, lat2, lon2].every((x) => Number.isFinite(x))) return Infinity;
+  const dLat = rad(lat2 - lat1);
+  const dLon = rad(lon2 - lon1);
+  const h =
+    Math.sin(dLat / 2) ** 2
+    + Math.cos(rad(lat1)) * Math.cos(rad(lat2)) * Math.sin(dLon / 2) ** 2;
+  return 2 * EARTH_RADIUS_KM * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
+/** 显式核心游览/老城锚点（覆盖部分主城中心偏移或微调点位）。 */
+const CORE_COORDS = {
+  kunming: { lat: 25.0435, lon: 102.7068, label: '昆明五华区', maxKm: 5.5 },
+  changsha: { lat: 28.1945, lon: 112.9765, label: '长沙五一广场', maxKm: 5.5 },
+  yueyang: { lat: 29.3755, lon: 113.0950, label: '岳阳楼区', maxKm: 5.5 },
+  krumlov: { lat: 48.8109, lon: 14.3152, label: 'Cesky Krumlov', maxKm: 5.0 },
+  istanbul: { lat: 41.0082, lon: 28.9784, label: 'Istanbul Fatih', maxKm: 5.5 },
+  guanajuato: { lat: 21.0190, lon: -101.2574, label: 'Guanajuato Centro', maxKm: 5.0 },
+  fuzhou: { lat: 26.0825, lon: 119.2975, label: '福州鼓楼区', maxKm: 5.5 },
+  haikou: { lat: 20.0440, lon: 110.3418, label: '海口骑楼老街', maxKm: 5.5 },
+  dali: { lat: 25.6948, lon: 100.1627, label: '大理古城', maxKm: 5.0 },
+  jinan: { lat: 36.6615, lon: 117.0209, label: '济南趵突泉', maxKm: 5.5 },
+  luoyang: { lat: 34.6820, lon: 112.4567, label: '洛阳老城', maxKm: 5.5 },
+  aomen: { lat: 22.1937, lon: 113.5416, label: '澳门半岛', maxKm: 5.0 },
+  nara: { lat: 34.6851, lon: 135.8048, label: 'Nara City Center', maxKm: 5.0 },
+};
+
+/** 城市级跨区/跨城/远郊污染硬拦截表。 */
+const CITY_BLOCK_RE = {
+  kunming: /呈贡|昆明南站|高铁南站|实力心城|七彩云南第壹城|吴家营/i,
+  changsha: /黄花机场|黄花国际|干杉|临空|黄兴镇|长沙机场/i,
+  yueyang: /汨罗|湘阴|新墙|荣家湾|临湘|华容|平江/i,
+  krumlov: /摩拉瓦|布尔诺|Moravsk|Brno/i,
+  istanbul: /Arnavutk|阿尔纳武特|Esenyurt|Beylikd|Basaksehir|Başakşehir|新机场|Istanbul Airport/i,
+  guanajuato: /克雷塔罗|Quer[eé]taro|圣米格尔|San Miguel|塞拉亚|Celaya/i,
+  fuzhou: /闽侯|冻品|蔬菜批发|南通镇|建新镇|仓山南郊/i,
+  haikou: /长流|澄迈|西海岸|新海港|盈滨|长影环球/i,
+  dali: /下关|大理站|大理高铁|经开区|洱海公园|满江/i,
+  jinan: /龙奥|奥体中心|全运村|高新区|汉峪/i,
+  luoyang: /洛龙|龙门高铁|龙门站|伊滨/i,
+  aomen: /珠海|拱北|横琴|湾仔|香洲|广东|Zhuhai|Gongbei|Guangdong/i,
+  nara: /大阪|京都|Osaka|Kyoto/i,
+};
+
+const CLOSED_OR_BAD_RE = /暂停营业|已关闭|停业|装修中|歇业|(大堂|宴会厅|多功能厅|会议厅|餐厅|停车场|前台|售票处|汤泉|水疗|足浴|洗衣)$/;
+
+const TAIWAN_IDS = new Set(['taibei', 'taizhong', 'tainan', 'gaoxiong', 'hualian']);
+
+function expectedCountryCode(city) {
+  if (city.id === 'aomen') return 'MO';
+  if (city.id === 'xianggang') return 'HK';
+  if (TAIWAN_IDS.has(city.id)) return 'TW';
+  return city.country;
+}
+
+function coreOf(city) {
+  const ov = CORE_COORDS[city.id];
+  if (ov) return ov;
+  return { lat: city.lat, lon: city.lon, label: city.name, maxKm: 5.5 };
+}
+
+function isBlockedText(cityId, text) {
+  if (!text) return false;
+  if (CLOSED_OR_BAD_RE.test(text)) return true;
+  const re = CITY_BLOCK_RE[cityId];
+  return Boolean(re && re.test(text));
+}
+
+function nextOffSeasonTuesday(now = new Date()) {
+  // 未来第 10–16 天内的周二（避开当天关房，也避开远期国内小店未开库存）
+  const d = new Date(now.getTime() + 10 * 86_400_000);
+  const diff = (2 - d.getUTCDay() + 7) % 7; // 2 = Tuesday
+  d.setUTCDate(d.getUTCDate() + diff);
+  const out = new Date(d.getTime() + 86_400_000);
+  const iso = (x) => x.toISOString().slice(0, 10);
+  return { checkIn: iso(d), checkOut: iso(out) };
+}
 
 /* ---------------------------------------------------------------- 上游调用 */
 
-let sid = null;
-
-function parseSse(text) {
-  const out = [];
-  let buf = [];
-  const flush = () => {
-    if (!buf.length) return;
-    const payload = buf.join('\n').trim();
-    buf = [];
-    if (payload && payload !== '[DONE]') out.push(JSON.parse(payload));
-  };
-  for (const line of text.split(/\r?\n/)) {
-    if (line === '') flush();
-    else if (line.startsWith('data:')) buf.push(line.slice(5).trimStart());
-  }
-  flush();
-  return out;
-}
-
-async function post(msg, timeout = 60000) {
-  const headers = {
-    Accept: 'application/json, text/event-stream',
-    'Content-Type': 'application/json',
-    'MCP-Protocol-Version': PROTO,
-  };
-  if (sid) headers['Mcp-Session-Id'] = sid;
-  const res = await fetch(UPSTREAM, {
+async function postJson(path, body, timeout = 45000) {
+  const res = await fetch(`${BASE_URL}${path}`, {
     method: 'POST',
-    headers,
-    body: JSON.stringify(msg),
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify(body),
     signal: AbortSignal.timeout(timeout),
   });
-  const nextSid = res.headers.get('mcp-session-id');
-  if (nextSid && msg.method === 'initialize') sid = nextSid;
-  if (res.status === 202 || res.status === 204) return [];
-  const body = await res.text();
-  if (!res.ok) throw new Error(`HTTP ${res.status}: ${body.slice(0, 200)}`);
-  if (!body.trim()) return [];
-  const ct = res.headers.get('content-type') ?? '';
-  return ct.includes('event-stream') ? parseSse(body) : [JSON.parse(body)];
-}
-
-async function handshake() {
-  const init = await post({
-    jsonrpc: '2.0',
-    id: 1,
-    method: 'initialize',
-    params: { protocolVersion: PROTO, capabilities: {}, clientInfo: { name: 'hotel-facts', version: '1' } },
-  });
-  if (!init.find((m) => m.id === 1)?.result) throw new Error('TourMind 握手失败');
-  await post({ jsonrpc: '2.0', method: 'notifications/initialized' });
-}
-
-async function call(name, args, timeout = 60000) {
-  const msgs = await post(
-    { jsonrpc: '2.0', id: Math.floor(Math.random() * 1e9), method: 'tools/call', params: { name, arguments: args } },
-    timeout,
-  );
-  const hit = msgs.find((m) => m.result || m.error);
-  if (hit?.error) throw new Error(`${name}: ${JSON.stringify(hit.error).slice(0, 200)}`);
-  const text = hit?.result?.content?.[0]?.text;
-  if (!text) return null;
+  const text = await res.text();
+  if (!res.ok) throw new Error(`HTTP ${res.status} ${path}: ${text.slice(0, 200)}`);
+  let parsed;
   try {
-    return JSON.parse(text);
+    parsed = JSON.parse(text);
   } catch {
-    return null;
+    throw new Error(`Invalid JSON ${path}: ${text.slice(0, 200)}`);
   }
+  return parsed;
 }
 
-/**
- * 重试。上游并发时偶尔会 429 或短暂 5xx ——
- * 2026-11-09 第一轮 185 城并发 8，17 个城市报「酒店池为空」，
- * 但单独再查（比如东京）是好的，说明是限流不是没数据。
- * 判据：**报错和空结果是两件事**，空结果不重试，报错要重试。
- */
 async function retry(fn, times = 3) {
   let last;
   for (let i = 0; i < times; i++) {
@@ -123,23 +139,16 @@ async function retry(fn, times = 3) {
       return await fn();
     } catch (e) {
       last = e;
-      await new Promise((r) => setTimeout(r, 500 * (i + 1)));
+      await new Promise((r) => setTimeout(r, 600 * (i + 1)));
     }
   }
   throw last;
 }
 
-/* ---------------------------------------------------------------- 设施归一化 */
+/* ---------------------------------------------------------------- 设施与周边提取 */
 
-/*
- * 只保留「能写进描述」的那些设施 —— 不追求把上游 200 个英文项全翻一遍，
- * 那既做不完也没用：游戏里只有 `feel` 那一两句话用得上。
- *
- * 判据：**这一项能不能变成一句人话**。能，就留；不能（`Vending machine`、
- * `Wheelchair accessible – no`），丢掉 —— 写进描述只会变成堆砌。
- */
 const FLAGS = [
-  ['pool', /swimming pool|indoor pool|outdoor pool|游泳池/i, '泳池'],
+  ['pool', /swimming pool|indoor pool|outdoor pool|游泳池|泳池/i, '泳池'],
   ['onsen', /hot spring|温泉|onsen/i, '温泉'],
   ['spa', /\bspa\b|massage|sauna|steam room|温泉浴|桑拿/i, '桑拿/SPA'],
   ['gym', /fitness|health club|gym|健身房/i, '健身房'],
@@ -153,7 +162,7 @@ const FLAGS = [
   ['elevator', /elevator|lift|电梯/i, '电梯'],
   ['ac', /air condition|空调/i, '空调'],
   ['wifi', /\bwi-?fi\b|wireless|上网|网络/i, 'WiFi'],
-  ['meeting', /meeting|banquet|conference|会议/i, '会议室'],
+  ['meeting', /meeting|banquet|conference|会议室/i, '会议室'],
   ['nosmoke', /smoke-free|non-smoking|无烟|禁烟/i, '无烟'],
   ['pet', /pet friendly|pets allowed|宠物/i, '可带宠物'],
 ];
@@ -162,84 +171,267 @@ function flagsOf(hotel) {
   const names = [
     ...(hotel.amenities_hotel ?? []),
     ...(hotel.amenities_room ?? []),
-  ].map((x) => String(x?.name ?? ''));
+    ...(hotel.amenities ?? []),
+  ].map((x) => String(typeof x === 'string' ? x : x?.name ?? ''));
 
-  /*
-   * 反向项要先排除：上游会写 `Wheelchair accessible – no`、`No accessible shuttle`，
-   * 含关键词但意思是「没有」。判据：`– no` / `No ` 开头的整条丢掉。
-   */
-  const positive = names.filter((n) => !/–\s*no$/i.test(n) && !/^no\s/i.test(n));
+  const positive = names.filter((n) => n && !/–\s*no$/i.test(n) && !/^no\s/i.test(n));
   const blob = positive.join(' | ');
   const out = [];
   for (const [key, re, label] of FLAGS) if (re.test(blob)) out.push({ key, label });
   return out;
 }
 
-/* 周边景点：`Attractions` 长这样 ——
- *   `Huai Hai Road Shopping District - 0.4 km / 0.3 mi <br /> …`
- * 只取前 10 个，只要公里数。 */
 function aroundOf(hotel) {
   const raw = String(hotel.descriptions?.Attractions ?? '');
   if (!raw) return [];
   const out = [];
-  for (const piece of raw.split(/<br\s*\/?>/i)) {
-    const m = /^(.+?)\s*-\s*([\d.]+)\s*km/i.exec(piece.replace(/<[^>]+>/g, ' ').trim());
+  const seen = new Set();
+  for (const piece of raw.split(/<br\s*\/?>|\n/i)) {
+    const clean = piece.replace(/<[^>]+>/g, ' ').trim();
+    const m = /^(.+?)\s*[-–—]\s*([\d.]+)\s*km/i.exec(clean);
     if (!m) continue;
     const name = m[1].trim();
-    const km = Number(m[2]);
-    if (!name || !Number.isFinite(km)) continue;
-    out.push({ n: name, km: Math.round(km * 10) / 10 });
-    if (out.length >= 10) break;
+    const km = Math.round(Number(m[2]) * 10) / 10;
+    if (!name || !Number.isFinite(km) || km < 0 || seen.has(name)) continue;
+    seen.add(name);
+    out.push({ n: name, km });
   }
-  return out;
+  out.sort((a, b) => a.km - b.km);
+  return out.slice(0, 10);
 }
 
 function shrink(hotel, listItem) {
+  const fs = flagsOf(hotel);
   return {
-    id: hotel.hotel_id ?? listItem?.hotel_id,
-    name: String(hotel.name_cn || hotel.name || listItem?.hotel_name_cn || '').trim(),
+    id: String(hotel.hotel_id ?? listItem?.hotel_id ?? ''),
+    name: String(hotel.name_cn || hotel.name || listItem?.hotel_name_cn || listItem?.hotel_name || '').trim(),
     star: Number(hotel.star_rating ?? listItem?.star_rating ?? 0) || 0,
     price: Number(listItem?.min_price ?? 0) || 0,
-    addr: String(hotel.address_cn || hotel.address || listItem?.address_cn || '').trim(),
-    flags: flagsOf(hotel).map((f) => f.key),
-    amen: flagsOf(hotel).map((f) => f.label),
+    addr: String(hotel.address_cn || hotel.address || listItem?.address_cn || listItem?.address || '').trim(),
+    flags: fs.map((f) => f.key),
+    amen: fs.map((f) => f.label),
     around: aroundOf(hotel),
   };
 }
 
-/* ---------------------------------------------------------------- 分档取样 */
+/* ---------------------------------------------------------------- 分档与核心距离优选 */
 
-/*
- * 每城留多少家：四个档位各 2 家。
- *
- * 为什么不是全留：detail 一家 100KB（58 个房型 + 图片），185 城全留要 200MB，
- * 而且游戏里一城最多住三四晚 —— **用不上的数据不该进包**。
- * 四档 × 2 家在真实店铺里已经够抽签了。
- *
- * 档位按 `star_rating` 分（这是上游给的真星级，不是名字猜的）：
- *   5 星 → luxury，4 星 → view，3 星 → budget，≤2 星 → dingy
- */
-const TIER_OF_STAR = (star) => (star >= 5 ? 'luxury' : star === 4 ? 'view' : star === 3 ? 'budget' : 'dingy');
 const PER_TIER = 3;
 
-function pickPerTier(list) {
-  const byTier = new Map();
-  for (const h of list) {
-    const star = Number(h.star_rating ?? 0);
-    if (!star) continue; // 没星级的无法分档，跳过
-    const tier = TIER_OF_STAR(star);
-    const bucket = byTier.get(tier) ?? [];
-    /* 同档里优先取价格差异大的 —— 便宜的和贵的各留一家，别留两家一模一样的 */
-    bucket.push(h);
-    byTier.set(tier, bucket);
+const TIER_BLOCK_LOCAL = {
+  luxury: [
+    '宾馆', '招待所', '旅馆', '旅社', '旅店', '公寓', '招待', '小院', '农家',
+    'OYO', '7天', '七天', '如家', '汉庭', '布丁', '城市便捷', '99优选', '格林豪泰',
+    '尚客优', '派酒店', '轻住', '速8', '莫泰', '锦江之星', '宜必思', '青旅', '青年旅舍',
+  ],
+  view: [
+    '宾馆', '招待所', '旅社', '旅馆', '公寓', '农家', '快捷', '连锁', '青年旅舍',
+    'OYO', '7天', '七天', '如家', '汉庭', '布丁', '城市便捷', '99优选', '格林豪泰',
+    '尚客优', '派酒店', '轻住', '速8', '莫泰', '锦江之星', '宜必思',
+  ],
+  dingy: ['国际', '大酒店', '五星', '豪华', '山庄', '度假', '精品', '客栈', '民宿', '庄园'],
+  budget: ['五星', '豪华', '国际', '大酒店', '总统', '行政', '度假', '山庄', '庄园', '精品', '温泉'],
+};
+
+function stemOf(name) {
+  return String(name || '')
+    .replace(/[（(][^）)]*[)）]/g, '')
+    .replace(/\s*[-—·]\s*[^-—·]*$/, '')
+    .replace(/(大堂|宴会厅|多功能厅|会议厅|餐厅|停车场|前台|售票处|汤泉|水疗|足浴|洗衣)$/g, '')
+    .trim();
+}
+
+function tierCompatible(name, price, tier) {
+  const stem = stemOf(name);
+  if (TIER_BLOCK_LOCAL[tier].some((w) => stem.includes(w))) return false;
+  if (tier === 'luxury' && !(price >= 300)) return false;
+  return true;
+}
+
+/**
+ * 废除按低价 `sorted[0]` 抽样捞进远郊廉价店的旧逻辑。
+ * 在已通过核心距离过滤的候选池内，按价格四分位分 4 档（与 `hotel-facts.ts` 一致），
+ * 每档优先挑：1) 不触发该档 `TIER_BLOCK` 冲突；2) 距城市核心最近（`distance_km` 最小）。
+ */
+export function pickPerTier(list, maxKm = 5.5) {
+  const valid = list.filter((h) => {
+    const p = Number(h.min_price ?? 0);
+    const d = Number(h.distance_km ?? 0);
+    const name = String(h.hotel_name_cn || h.hotel_name || '').trim();
+    return Boolean(name) && p > 0 && (!Number.isFinite(d) || d <= maxKm);
+  });
+  if (!valid.length) return [];
+
+  const prices = valid.map((h) => Number(h.min_price)).sort((a, b) => a - b);
+  const q = (p) => prices[Math.min(Math.floor(prices.length * p), prices.length - 1)];
+  const q25 = q(0.25);
+  const q50 = q(0.5);
+  const q75 = q(0.75);
+
+  const buckets = { dingy: [], budget: [], view: [], luxury: [] };
+  for (const h of valid) {
+    const p = Number(h.min_price);
+    if (p <= q25) buckets.dingy.push(h);
+    else if (p <= q50) buckets.budget.push(h);
+    else if (p <= q75) buckets.view.push(h);
+    else buckets.luxury.push(h);
   }
+
   const chosen = [];
-  for (const [, bucket] of byTier) {
-    const sorted = [...bucket].sort((a, b) => Number(a.min_price ?? 0) - Number(b.min_price ?? 0));
-    if (sorted.length <= PER_TIER) chosen.push(...sorted);
-    else chosen.push(sorted[0], sorted[sorted.length - 1]);
+  const seen = new Set();
+  for (const tier of ['dingy', 'budget', 'view', 'luxury']) {
+    const bucket = buckets[tier];
+    const rank = (a, b) => {
+      const na = String(a.hotel_name_cn || a.hotel_name || '');
+      const nb = String(b.hotel_name_cn || b.hotel_name || '');
+      const ca = tierCompatible(na, Number(a.min_price), tier) ? 0 : 1;
+      const cb = tierCompatible(nb, Number(b.min_price), tier) ? 0 : 1;
+      if (ca !== cb) return ca - cb;
+      const da = Number.isFinite(Number(a.distance_km)) ? Number(a.distance_km) : 99;
+      const db = Number.isFinite(Number(b.distance_km)) ? Number(b.distance_km) : 99;
+      if (Math.abs(da - db) > 0.25) return da - db;
+      // 距离相近时：高端档偏好略高价/高星，低端档偏好有星级
+      return tier === 'luxury' || tier === 'view'
+        ? Number(b.min_price) - Number(a.min_price)
+        : Number(a.distance_km ?? 99) - Number(b.distance_km ?? 99);
+    };
+    const sorted = [...bucket].sort(rank);
+    let took = 0;
+    for (const h of sorted) {
+      const id = String(h.hotel_id);
+      if (seen.has(id)) continue;
+      seen.add(id);
+      chosen.push(h);
+      took++;
+      if (took >= PER_TIER) break;
+    }
   }
   return chosen;
+}
+
+/* ---------------------------------------------------------------- 区域校验与核心周边搜索 */
+
+export async function regionsOf(city, core = coreOf(city)) {
+  const res = await retry(() => postJson('/skill/toc/search_location', { keyword: city.name }, 45000));
+  const regions = res?.data?.regions ?? [];
+  const wantCC = expectedCountryCode(city);
+
+  const scored = [];
+  for (const r of regions) {
+    const rLat = Number(r.latitude);
+    const rLon = Number(r.longitude);
+    const distKm = Number.isFinite(rLat) && Number.isFinite(rLon)
+      ? haversineKm(core.lat, core.lon, rLat, rLon)
+      : Infinity;
+    // 硬过滤：直线距离超过 25 km 的同名/下辖县/错城区域直接剔除
+    if (Number.isFinite(distKm) && distKm > 25) continue;
+    const countryStr = String(r.country ?? '');
+    if (wantCC === 'MO' && countryStr && !/macao|macau|澳门/i.test(countryStr + String(r.full_name_cn ?? ''))) continue;
+    if (wantCC === 'CN' && countryStr && !/china|中国/i.test(countryStr)) continue;
+    if (wantCC !== 'CN' && wantCC !== 'MO' && wantCC !== 'HK' && wantCC !== 'TW' && /^china$/i.test(countryStr)) continue;
+    const fullName = String(r.full_name_cn || r.name_cn || r.name || '');
+    if (isBlockedText(city.id, fullName)) continue;
+
+    let n = 0;
+    if (r.name_cn === city.name) n += 100;
+    else if (String(r.name_cn ?? '').includes(city.name)) n += 40;
+    if (r.region_type === 'City' || r.region_type === 'Neighborhood') n += 20;
+    if (Number.isFinite(distKm)) n += Math.max(0, 30 - distKm);
+    scored.push({
+      regionId: String(r.region_id),
+      regionName: fullName,
+      distKm: Number.isFinite(distKm) ? Math.round(distKm * 10) / 10 : null,
+      score: n,
+    });
+  }
+  scored.sort((a, b) => b.score - a.score);
+  return scored.slice(0, 3);
+}
+
+async function searchNearbyProbe(city, core, dates, radiusKm, extra = {}) {
+  const res = await retry(() => postJson('/skill/toc/search_hotels', {
+    latitude: core.lat,
+    longitude: core.lon,
+    radius_km: radiusKm,
+    location_name: core.label,
+    check_in_date: dates.checkIn,
+    check_out_date: dates.checkOut,
+    adults: 1,
+    room_count: 1,
+    ...extra,
+  }, 60000));
+  if (!res?.ok) return [];
+  return res?.data?.hotels ?? [];
+}
+
+function filterListHotel(city, core, h) {
+  const name = String(h.hotel_name_cn || h.hotel_name || '').trim();
+  const addr = String(h.address_cn || h.address || '').trim();
+  if (!name || name.length > 50) return false;
+  if (isBlockedText(city.id, `${name} ${addr}`)) return false;
+  const dist = Number(h.distance_km);
+  if (Number.isFinite(dist) && dist > core.maxKm) return false;
+  const lat = Number(h.latitude);
+  const lon = Number(h.longitude);
+  if (Number.isFinite(lat) && Number.isFinite(lon)) {
+    if (haversineKm(core.lat, core.lon, lat, lon) > core.maxKm) return false;
+  }
+  return true;
+}
+
+async function hotelsOfCore(city, core, dates) {
+  const byId = new Map();
+  const merge = (arr) => {
+    for (const h of arr) {
+      if (!filterListHotel(city, core, h)) continue;
+      const id = String(h.hotel_id);
+      if (!byId.has(id)) byId.set(id, h);
+    }
+  };
+
+  // 1) 从 3 km 核心圈起步
+  merge(await searchNearbyProbe(city, core, dates, 3));
+  // 2) 不足 12 家再扩至 5 km
+  if (byId.size < 12) {
+    merge(await searchNearbyProbe(city, core, dates, 5));
+  }
+  // 3) 若缺少中高价档（>= 320 元不足 4 家），补一轮核心区高档探测，避免 view/luxury 空缺
+  const highCount = [...byId.values()].filter((h) => Number(h.min_price ?? 0) >= 320).length;
+  if (highCount < 4) {
+    merge(await searchNearbyProbe(city, core, dates, 3, { lowest_price: 320 }));
+    const highCount2 = [...byId.values()].filter((h) => Number(h.min_price ?? 0) >= 320).length;
+    if (highCount2 < 4) {
+      merge(await searchNearbyProbe(city, core, dates, 5, { lowest_price: 320 }));
+    }
+  }
+  // 4) 若缺少经济档（<= 220 元不足 3 家），补一轮核心区低价探测，避免 dingy/budget 空缺
+  const lowCount = [...byId.values()].filter((h) => Number(h.min_price ?? 0) > 0 && Number(h.min_price ?? 0) <= 220).length;
+  if (lowCount < 3 && city.country === 'CN') {
+    merge(await searchNearbyProbe(city, core, dates, 3, { highest_price: 220 }));
+  }
+
+  return [...byId.values()].sort((a, b) => Number(a.distance_km ?? 99) - Number(b.distance_km ?? 99));
+}
+
+function verifyDetailHotel(city, core, h) {
+  const wantCC = expectedCountryCode(city);
+  const cc = String(h.country_code ?? '').toUpperCase();
+  if (cc && wantCC && cc !== wantCC) {
+    return { ok: false, why: `国家码不符(${cc} != ${wantCC})` };
+  }
+  const lat = Number(h.latitude);
+  const lon = Number(h.longitude);
+  const km = haversineKm(core.lat, core.lon, lat, lon);
+  if (Number.isFinite(km) && km > core.maxKm) {
+    return { ok: false, why: `超距(${km.toFixed(2)}km > ${core.maxKm}km)` };
+  }
+  const blob = [
+    h.name_cn, h.name, h.address_cn, h.address, h.region_name_long_cn, h.region_name_long,
+  ].filter(Boolean).join(' ');
+  if (isBlockedText(city.id, blob)) {
+    return { ok: false, why: `命中跨区/污染拦截(${blob.slice(0, 60)})` };
+  }
+  return { ok: true, km: Number.isFinite(km) ? Math.round(km * 100) / 100 : null };
 }
 
 /* ---------------------------------------------------------------- 并发池 */
@@ -262,252 +454,153 @@ async function pool(items, limit, fn) {
   return out;
 }
 
-/* ---------------------------------------------------------------- 城市解析 */
-
-/**
- * 候选区域，按「有多像这座城市」排序。
- *
- * 2026-11-09 两个坑都出在这一步：
- *
- * 1. **同名区域不止一个。** 格尔木有 79 家和 17 家两个 City 区域，
- *    默认取第一个（79 家）—— 那一片恰好没有可订房源，于是报「池为空」，
- *    看起来像「TourMind 没有格尔木」。实际 17 家那个区域有房。
- * 2. **中文名会撞到别处。** 搜「加里宁格勒」第一个 City 型结果是「维什尼沃耶」。
- *
- * 所以返回**候选列表**，让调用方逐个试到有房源为止；
- * 排序上，名字完全一样的排最前，其次同国、其次店多的。
- */
-async function regionsOf(city) {
-  const res = await retry(() => call('search_location', { keyword: city.name }, 45000));
-  const regions = res?.data?.regions ?? [];
-  const wantCountry = city.country === 'CN' ? 'China' : null;
-  const cities = regions.filter((r) => r.region_type === 'City');
-
-  const score = (r) => {
-    let n = 0;
-    if (r.name_cn === city.name) n += 100;
-    else if (String(r.name_cn ?? '').includes(city.name)) n += 40;
-    if (wantCountry && r.country === wantCountry) n += 20;
-    if (!wantCountry && r.country && r.country !== 'China') n += 5;
-    n += Math.min(Number(r.hotel_count ?? 0) / 100, 5);
-    return n;
-  };
-  return [...cities]
-    .sort((a, b) => score(b) - score(a))
-    .slice(0, 3)
-    .map((r) => ({
-      regionId: String(r.region_id),
-      regionName: String(r.full_name_cn || r.name_cn || r.name || ''),
-    }));
-}
-
-async function hotelsOf(regionId) {
-  /*
-   * **入住日要用明天，不能用今天。**（2026-11-09 踩）
-   *
-   * 第一轮 17 个城市报「酒店池为空」，其中东京手工一查有 19 家 ——
-   * 差别就在日期：脚本传的是「今天入住」，而当天房源在日本等地已经关了。
-   * 上游对当天入住直接返回 `no hotels found with available rates`，
-   * 看起来跟「这个区域没有酒店」一模一样。
-   */
-  const base = new Date(Date.now() + 86400000);
-  const next = new Date(base.getTime() + 86400000);
-  const iso = (d) => d.toISOString().slice(0, 10);
-  const res = await retry(() => call(
-    'search_hotels',
-    {
-      region_id: regionId,
-      check_in_date: iso(base),
-      check_out_date: iso(next),
-      adults: 1,
-      room_count: 1,
-      limit: 20,
-    },
-    60000,
-  ));
-  return res?.data?.hotels ?? [];
-}
-
 /* ---------------------------------------------------------------- 主流程 */
 
-const args = process.argv.slice(2);
-const flag = (name) => {
-  const i = args.indexOf(`--${name}`);
-  return i >= 0 ? (args[i + 1] && !args[i + 1].startsWith('--') ? args[i + 1] : true) : undefined;
-};
-const only = flag('only') ? String(flag('only')).split(',').map((s) => s.trim()).filter(Boolean) : null;
-const indexOnly = flag('index-only') === true;
-const refresh = flag('refresh') ? String(flag('refresh')).split(',').map((s) => s.trim()) : [];
-const CONC = Number(flag('concurrency') ?? 6);
-
-if (!existsSync(dirname(OUT))) mkdirSync(dirname(OUT), { recursive: true });
-const db = existsSync(OUT)
-  ? JSON.parse(readFileSync(OUT, 'utf8'))
-  : { version: 1, fetchedAt: null, cities: {} };
-
-const { CITIES } = await import('../src/geo/cities.ts').catch(async () => {
-  /* 直接跑 .mjs 时 ts 不会被 strip —— 用 tsx 跑就好；这里给出清晰提示 */
-  console.error('需要 tsx：npx tsx tools/fetch-hotel-facts.mjs');
-  process.exit(1);
-});
-
-await handshake();
-
-let targets = CITIES.filter((c) => !only || only.includes(c.id));
-if (refresh.length) targets = CITIES.filter((c) => refresh.includes(c.id));
-
-/* 第一遍：城市 → region_id + 酒店池（已完成的跳过） */
-const needIndex = targets.filter((c) => {
-  const cur = db.cities[c.id];
-  return !cur || !cur.pool?.length || refresh.includes(c.id);
-});
-
-console.log(`城市 ${targets.length} 个，需要建索引 ${needIndex.length} 个`);
-
-const indexed = await pool(needIndex, CONC, async (city) => {
-  const candidates = await regionsOf(city);
-  if (!candidates.length) return { id: city.id, ok: false, why: '找不到区域' };
-  let region = null;
-  let hotels = [];
-  for (const cand of candidates) {
-    const list = await hotelsOf(cand.regionId);
-    if (list.length) {
-      region = cand;
-      hotels = list;
-      break;
-    }
-  }
-  if (!region) return { id: city.id, ok: false, why: '候选区域都没有可订房源', candidates };
-
-  const chosen = pickPerTier(hotels);
-  db.cities[city.id] = {
-    regionId: region.regionId,
-    regionName: region.regionName,
-    poolSize: hotels.length,
-    /*
-     * **整池都存下来**（2026-11-09）。原来只存被选中的那几家，结果发现
-     * 二钻档的真实设施覆盖率只有 35% —— 想补查时手里没有剩下的 id，只能重跑索引。
-     * 存全池多花约 300KB，省一次全量重来。
-     */
-    pool: hotels.map((h) => ({
-      id: String(h.hotel_id),
-      name: String(h.hotel_name_cn || h.hotel_name || ''),
-      star: Number(h.star_rating ?? 0),
-      price: Number(h.min_price ?? 0),
-    })),
-    picked: chosen.map((h) => ({
-      id: String(h.hotel_id),
-      name: String(h.hotel_name_cn || h.hotel_name || ''),
-      star: Number(h.star_rating ?? 0),
-      price: Number(h.min_price ?? 0),
-    })),
-    hotels: db.cities[city.id]?.hotels ?? [],
+async function main() {
+  const args = process.argv.slice(2);
+  const flag = (name) => {
+    const i = args.indexOf(`--${name}`);
+    return i >= 0 ? (args[i + 1] && !args[i + 1].startsWith('--') ? args[i + 1] : true) : undefined;
   };
-  return { id: city.id, ok: true, n: chosen.length, pool: hotels.length };
-});
-
-const failed = indexed.filter((x) => !x?.ok);
-console.log(`索引完成：成功 ${indexed.length - failed.length}，失败 ${failed.length}`);
-for (const f of failed.slice(0, 20)) console.log('  ×', f.id, f.why);
-
-writeFileSync(OUT, JSON.stringify(db, null, 1) + '\n', 'utf8');
-
-/* ---------------------------------------------------------------- 补查空档 */
-/*
- * 2026-11-09 第一轮跑完的实测覆盖率（1052 家）：
- *
- * | 档 | 城-档组合 | 有真实设施 |
- * |---|---|---|
- * | luxury | 105 | 93% |
- * | view | 144 | 66% |
- * | budget | 159 | 58% |
- * | dingy | 135 | 35% |
- *
- * 合计 61%。剩下那 39% 不是「上游没有这家店的数据」就完事 ——
- * **池里还有二十几家没查过**。这一轮就是去补：同档里再试几家，
- * 直到该档有一家有设施为止（或者把该档池子试完）。
- *
- * 为什么值得补：覆盖率直接决定描述能写多实。二钻档 35% 意味着
- * 大部分时候只能说「房间内部」—— 用户要的「周边环境」就写不出来。
- */
-const fill = flag('fill') === true;
-if (fill) {
-  const TIER = (star) => (star >= 5 ? 'luxury' : star === 4 ? 'view' : star === 3 ? 'budget' : star <= 2 ? 'dingy' : null);
-  const MAX_TRY = Number(flag('max-try') ?? 6);
-  const jobs = [];
-  for (const city of targets) {
-    const cur = db.cities[city.id];
-    if (!cur?.pool?.length) continue;
-    const have = new Set((cur.hotels ?? []).map((h) => String(h.id)));
-    const tiers = new Set(cur.pool.map((h) => TIER(h.star)).filter(Boolean));
-    for (const t of tiers) {
-      const rows = (cur.hotels ?? []).filter((h) => TIER(h.star) === t);
-      if (rows.some((h) => h.amen.length)) continue; // 这一档已经有真实数据了
-      const spare = cur.pool.filter((h) => TIER(h.star) === t && !have.has(String(h.id))).slice(0, MAX_TRY);
-      for (const p of spare) jobs.push({ cityId: city.id, item: p });
+  const only = flag('only') ? String(flag('only')).split(',').map((s) => s.trim()).filter(Boolean) : null;
+  const indexOnly = flag('index-only') === true;
+  const refresh = flag('refresh') ? String(flag('refresh')).split(',').map((s) => s.trim()).filter(Boolean) : [];
+  const CONC = Number(flag('concurrency') ?? 4);
+  const customDate = flag('date');
+  const dates = customDate
+    ? {
+      checkIn: String(customDate),
+      checkOut: new Date(new Date(`${customDate}T00:00:00Z`).getTime() + 86_400_000).toISOString().slice(0, 10),
     }
-  }
-  console.log(`补查 ${jobs.length} 家（空档）`);
-  let n = 0;
-  const t0 = Date.now();
-  await pool(jobs, CONC, async (job) => {
-    const res = await retry(() => call('get_hotel_detail', { hotel_id: String(job.item.id), language: 'zh-CN' }, 90000));
-    const h = res?.data?.hotel;
-    if (!h) throw new Error('详情为空');
-    const rec = shrink(h, { hotel_id: job.item.id, hotel_name_cn: job.item.name, star_rating: job.item.star, min_price: job.item.price });
-    const city = db.cities[job.cityId];
-    city.hotels = [...(city.hotels ?? []).filter((x) => String(x.id) !== String(rec.id)), rec];
-    n++;
-    if (n % 40 === 0) {
-      writeFileSync(OUT, JSON.stringify(db, null, 1) + '\n', 'utf8');
-      const rate = n / ((Date.now() - t0) / 1000);
-      console.log(`  ${n}/${jobs.length}  剩余约 ${Math.round((jobs.length - n) / Math.max(rate, 0.01))}s`);
-    }
-  });
-  db.fetchedAt = new Date().toISOString();
-  writeFileSync(OUT, JSON.stringify(db, null, 1) + '\n', 'utf8');
-  const all = Object.values(db.cities).flatMap((c) => c.hotels ?? []);
-  console.log(`补查完成：酒店 ${all.length} 家，有设施 ${all.filter((h) => h.amen.length).length} 家`);
-  process.exit(0);
-}
+    : nextOffSeasonTuesday();
 
-if (!indexOnly) {
-  /* 第二遍：逐店拉详情，提取设施与周边 */
-  const jobs = [];
-  for (const city of targets) {
-    const cur = db.cities[city.id];
-    if (!cur?.picked?.length) continue;
-    const have = new Set((cur.hotels ?? []).map((h) => String(h.id)));
-    for (const p of cur.picked) if (!have.has(String(p.id))) jobs.push({ cityId: city.id, item: p });
-  }
-  console.log(`需要拉详情 ${jobs.length} 家`);
+  if (!existsSync(dirname(OUT))) mkdirSync(dirname(OUT), { recursive: true });
+  const db = existsSync(OUT)
+    ? JSON.parse(readFileSync(OUT, 'utf8'))
+    : { version: 1, fetchedAt: null, cities: {} };
 
-  let done = 0;
-  const t0 = Date.now();
-  await pool(jobs, CONC, async (job) => {
-    const res = await retry(() => call('get_hotel_detail', { hotel_id: String(job.item.id), language: 'zh-CN' }, 90000));
-    const h = res?.data?.hotel;
-    if (!h) throw new Error('详情为空');
-    const rec = shrink(h, { hotel_id: job.item.id, hotel_name_cn: job.item.name, star_rating: job.item.star, min_price: job.item.price });
-    const city = db.cities[job.cityId];
-    city.hotels = [...(city.hotels ?? []).filter((x) => String(x.id) !== String(rec.id)), rec];
-    done++;
-    if (done % 20 === 0) {
-      writeFileSync(OUT, JSON.stringify(db, null, 1) + '\n', 'utf8');
-      const rate = done / ((Date.now() - t0) / 1000);
-      console.log(`  ${done}/${jobs.length}  剩余约 ${Math.round((jobs.length - done) / Math.max(rate, 0.01))}s`);
-    }
+  const { CITIES } = await import('../src/geo/cities.ts').catch(() => {
+    console.error('需要 tsx：npx tsx tools/fetch-hotel-facts.mjs');
+    process.exit(1);
   });
 
-  db.fetchedAt = new Date().toISOString();
-  writeFileSync(OUT, JSON.stringify(db, null, 1) + '\n', 'utf8');
+  let targets = CITIES.filter((c) => !only || only.includes(c.id));
+  if (refresh.length) targets = CITIES.filter((c) => refresh.includes(c.id));
+
+  const needIndex = targets.filter((c) => {
+    const cur = db.cities[c.id];
+    return !cur || !cur.pool?.length || refresh.includes(c.id);
+  });
+
+  console.log(`入住窗口 ${dates.checkIn}→${dates.checkOut}（1成人1间 CNY）｜目标 ${targets.length} 城，需建索引 ${needIndex.length} 城`);
+
+  const indexed = await pool(needIndex, CONC, async (city) => {
+    const core = coreOf(city);
+    const regions = await regionsOf(city, core).catch(() => []);
+    const region = regions[0] ?? {
+      regionId: `nearby:${core.lat.toFixed(4)},${core.lon.toFixed(4)}`,
+      regionName: core.label,
+    };
+
+    const hotels = await hotelsOfCore(city, core, dates);
+    if (!hotels.length) {
+      if (refresh.includes(city.id)) delete db.cities[city.id];
+      return { id: city.id, ok: false, why: '核心圈内无可订合规房源' };
+    }
+
+    const chosen = pickPerTier(hotels, core.maxKm);
+    db.cities[city.id] = {
+      regionId: region.regionId,
+      regionName: region.regionName,
+      poolSize: hotels.length,
+      pool: hotels.map((h) => ({
+        id: String(h.hotel_id),
+        name: String(h.hotel_name_cn || h.hotel_name || ''),
+        star: Number(h.star_rating ?? 0),
+        price: Number(h.min_price ?? 0),
+        km: Number.isFinite(Number(h.distance_km)) ? Math.round(Number(h.distance_km) * 100) / 100 : undefined,
+      })),
+      picked: chosen.map((h) => ({
+        id: String(h.hotel_id),
+        name: String(h.hotel_name_cn || h.hotel_name || ''),
+        star: Number(h.star_rating ?? 0),
+        price: Number(h.min_price ?? 0),
+        km: Number.isFinite(Number(h.distance_km)) ? Math.round(Number(h.distance_km) * 100) / 100 : undefined,
+      })),
+      hotels: refresh.includes(city.id) ? [] : (db.cities[city.id]?.hotels ?? []),
+    };
+    return { id: city.id, ok: true, n: chosen.length, pool: hotels.length, region: region.regionName };
+  });
+
+  const failed = indexed.filter((x) => !x?.ok);
+  console.log(`索引完成：成功 ${indexed.length - failed.length}，失败 ${failed.length}`);
+  for (const r of indexed) {
+    if (r?.ok) console.log(`  ✓ ${r.id} (${r.region}): pool=${r.pool}, picked=${r.n}`);
+    else console.log(`  × ${r?.id}: ${r?.why || r?.error}`);
+  }
+
+  writeFileSync(OUT, JSON.stringify(db, null, 2) + '\n', 'utf8');
+
+  if (!indexOnly) {
+    const jobs = [];
+    for (const city of targets) {
+      const cur = db.cities[city.id];
+      if (!cur?.picked?.length) continue;
+      const have = new Set((cur.hotels ?? []).map((h) => String(h.id)));
+      for (const p of cur.picked) if (!have.has(String(p.id))) jobs.push({ city, item: p });
+    }
+    console.log(`需要拉详情 ${jobs.length} 家`);
+
+    let done = 0;
+    let dropped = 0;
+    const t0 = Date.now();
+    await pool(jobs, CONC, async (job) => {
+      const res = await retry(() => postJson('/skill/toc/get_hotel_detail', { hotel_id: String(job.item.id) }, 60000));
+      const h = res?.data?.hotel;
+      if (!h) throw new Error('详情为空');
+      const core = coreOf(job.city);
+      const v = verifyDetailHotel(job.city, core, h);
+      if (!v.ok) {
+        dropped++;
+        console.log(`  [剔除] ${job.city.id} #${job.item.id} ${job.item.name}: ${v.why}`);
+        return;
+      }
+      const rec = shrink(h, {
+        hotel_id: job.item.id,
+        hotel_name_cn: job.item.name,
+        star_rating: job.item.star,
+        min_price: job.item.price,
+      });
+      const entry = db.cities[job.city.id];
+      entry.hotels = [...(entry.hotels ?? []).filter((x) => String(x.id) !== String(rec.id)), rec];
+      done++;
+      if (done % 20 === 0) {
+        writeFileSync(OUT, JSON.stringify(db, null, 2) + '\n', 'utf8');
+        const rate = done / ((Date.now() - t0) / 1000);
+        console.log(`  ${done}/${jobs.length} 剩余约 ${Math.round((jobs.length - done) / Math.max(rate, 0.01))}s`);
+      }
+    });
+
+    // 清理详情全部被剔除后的空城
+    for (const city of targets) {
+      if (db.cities[city.id] && !(db.cities[city.id].hotels?.length)) {
+        delete db.cities[city.id];
+      }
+    }
+
+    db.fetchedAt = new Date().toISOString();
+    writeFileSync(OUT, JSON.stringify(db, null, 2) + '\n', 'utf8');
+    console.log(`详情完成：入库 ${done} 家，拦截剔除 ${dropped} 家`);
+  }
+
+  const stat = Object.values(db.cities);
+  console.log(
+    `完成。城市 ${stat.length}，带酒店数据 ${stat.filter((c) => c.hotels?.length).length}，`
+    + `酒店 ${stat.reduce((n, c) => n + (c.hotels?.length ?? 0), 0)} 家`,
+  );
 }
 
-db.fetchedAt = new Date().toISOString();
-writeFileSync(OUT, JSON.stringify(db, null, 1) + '\n', 'utf8');
-
-const stat = Object.values(db.cities);
-console.log(
-  `完成。城市 ${stat.length}，带酒店数据 ${stat.filter((c) => c.hotels?.length).length}，`
-  + `酒店 ${stat.reduce((n, c) => n + (c.hotels?.length ?? 0), 0)} 家`,
-);
+const isMain = process.argv[1] && fileURLToPath(import.meta.url).toLowerCase() === join(process.argv[1]).toLowerCase();
+if (isMain) {
+  await main();
+}

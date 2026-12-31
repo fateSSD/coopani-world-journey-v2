@@ -20,7 +20,7 @@ test('香港 / 澳门 登记为中国香港 / 中国澳门 的别称', () => {
   assert.equal(cityByName('aomen')?.id, 'aomen');
   assert.equal(cityById('xianggang')?.name, '中国香港');
   assert.equal(cityById('aomen')?.name, '中国澳门');
-  assert.equal(CITIES.length, 267, '别名不得扩充城市总数');
+  assert.equal(CITIES.length, 268, '别名不得扩充城市总数');
   assert.equal(cityByName('北京')?.id, 'beijing');
   assert.equal(cityByName('不存在的城市xyz'), null);
 });

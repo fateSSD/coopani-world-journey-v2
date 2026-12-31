@@ -30,11 +30,11 @@ import { actionsPrompt } from './pet-vocab.ts';
 import { VersionCheck } from './version-check.ts';
 import { AMAP_KEY_NAME, IMAGE_KEY_NAME, adoptKey, readKey, type KeyPorts } from './secrets.ts';
 import {
-  rollLodging, rerollLodging, pickAffordableNicerLodging, withHotel, withRoomType, roomTypeOf, roomTypeForTier, lodgingLabel, camperLodging,
+  rollLodging, rerollLodging, pickAffordableNicerLodging, withHotel, withRoomType, roomTypeOf, roomTypeForTier, lodgingLabel, camperLodging, realFeel,
   type Lodging, type LodgingWant,
 } from './plan/lodging.ts';
 import { writePendingTicket, allocateNightShares, removePendingTicket, makePendingId, type PendingTicket } from './life-pending.ts';
-import { HotelDirectory } from './geo/hotels.ts';
+import { HotelDirectory, pickHotel } from './geo/hotels.ts';
 import { EateryDirectory } from './geo/eatery.ts';
 import {
   pickDestination, pickMode, canTravel, usableModesFor, buildJourney, progressOf, remainingRealHours, citiesOf,
@@ -760,6 +760,56 @@ export const planMethods: Record<string, any> = {
     };
   },
 
+  /**
+   * 单 37 安全存量自愈（2026-12-31 Item 290）：
+   * 当老存档 `st.lodging.value.name` 命中已被清理的旧远郊/跨城店（即 `factsFor(cityId)` 非空
+   * 且当前店名不在新版核心城区池内），在确认无任何在途单 37 换房/扣费/退差挂起项时，
+   * 仅无感换挂同档新版核心城区酒店的 `name`/`address`/`amen`/`around`/`feel`，
+   * 100% 保持原 `tier`/`roomTypeId`/`kind`/`price` 与 `stayNights` 逐夜账本不变，
+   * 严禁触发重复扣费、误退差或干扰 `pendingLodgingChange` / `pendingSettleNights`。
+   */
+  healStaleLodging(
+    lod: Lodging,
+    cityId: string,
+    seed: string,
+    ledger: StayLodging | null,
+  ): { lod: Lodging; healed: boolean } {
+    if (!lod.name || lod.kind === '房车营地露营过夜') return { lod, healed: false };
+    const facts = factsFor(cityId);
+    if (!facts.length) return { lod, healed: false };
+    if (facts.some((h) => h.name === lod.name)) return { lod, healed: false };
+    if (ledger) {
+      const nights = Object.values(ledger.stayNights ?? {});
+      const inFlight = Boolean(ledger.pendingLodgingChange)
+        || (ledger.pendingSettleNights?.length ?? 0) > 0
+        || nights.some((n) => Boolean(
+          n?.pendingDelta
+          || n?.pendingChargeIds?.length
+          || Object.keys(n?.pendingCharges ?? {}).length,
+        ));
+      if (inFlight) return { lod, healed: false };
+    }
+    const rnd = seededRandom(`${seed}|heal-stale`);
+    const rep = pickHotel(facts, lod.tier, rnd);
+    if (!rep) return { lod, healed: false };
+    const nextFeel = (rep.amen?.length || rep.around?.length)
+      ? realFeel(rep, lod.tier, seededRandom(`${seed}|heal-stale-feel`))
+      : lod.feel;
+    return {
+      lod: {
+        ...lod,
+        name: rep.name,
+        address: rep.address || '',
+        feel: nextFeel,
+        ...(rep.amen?.length ? { amen: [...rep.amen] } : { amen: undefined }),
+        ...(rep.around?.length
+          ? { around: rep.around.map((x) => ({ n: x.n, km: x.km })) }
+          : { around: undefined }),
+      },
+      healed: true,
+    };
+  },
+
 
   /**
    * 在家时也要有一份「今天的日程」。（2026-12-05，Mr.Q 要本地一日游）
@@ -873,10 +923,20 @@ export const planMethods: Record<string, any> = {
         ? camperLodging(c.priceIdx, c.country !== 'CN', terrainOf(c))
         : rollLodging(seededRandom(seed), this.isTight(), c.priceIdx, this.purseRich(),
           c.country !== 'CN', terrainOf(c)));
-    /* 旧存档缺设施就补一次（见 healLodgingFacts）。补上就地用，也写回盘。 */
+    /* 旧存档缺设施就补一次（见 healLodgingFacts）；若已清理旧远郊店且单 37 账本静默，无感换挂同档核心真店。 */
     const isCamperLodging = base.kind === '房车营地露营过夜';
+    const currentLedger = this.st.lodging
+      && this.st.lodging.cityId === c.id
+      && this.st.lodging.stayKey === stayKey
+      ? this.st.lodging
+      : null;
+    const staleHeal = (isCamperLodging || override)
+      ? { healed: false, lod: base }
+      : this.healStaleLodging(base, c.id, seed, currentLedger);
+    if (staleHeal.healed) base = staleHeal.lod;
     const heal = isCamperLodging ? { healed: false, lod: base } : this.healLodgingFacts(base, c.id);
     if (heal.healed) base = heal.lod;
+    const anyHealed = staleHeal.healed || heal.healed;
     /*
      * **先看本地真数据，再退回联网查。**（2026-11-09）
      *
@@ -900,7 +960,7 @@ export const planMethods: Record<string, any> = {
      * 定下来就记住。`override` 是用户明确要求换（`journey_lodging`），要覆盖旧的。
      * 只有这两种情况写盘 —— 普通重算不写，免得每次重建都落一次文件。
      */
-    if (override || !pinned || heal.healed) {
+    if (override || !pinned || anyHealed) {
       const prevLedger = this.st.lodging && this.st.lodging.cityId === c.id && this.st.lodging.stayKey === stayKey
         ? this.st.lodging
         : null;
@@ -950,6 +1010,9 @@ export const planMethods: Record<string, any> = {
           changeVersion: prevLedger?.changeVersion ?? 0,
           stayNights,
           pendingLodgingChange: prevLedger?.pendingLodgingChange ?? null,
+          ...(prevLedger?.pendingSettleNights?.length ? { pendingSettleNights: prevLedger.pendingSettleNights } : {}),
+          ...(prevLedger?.leftAtMs ? { leftAtMs: prevLedger.leftAtMs } : {}),
+          ...(prevLedger?.needsLeaveRefund !== undefined ? { needsLeaveRefund: prevLedger.needsLeaveRefund } : {}),
           value: {
             tier: lodging.tier,
             roomTypeId: roomTypeOf(lodging).id,
@@ -2558,17 +2621,23 @@ export const planMethods: Record<string, any> = {
       };
     }
 
-    const base = rerollLodging(cur, Math.random, this.isTight(), here.priceIdx, w,
+    const cityFacts = factsFor(here.id);
+    const curIsStale = Boolean(cityFacts.length && cur.name && !cityFacts.some((f) => f.name === cur.name));
+    let base = rerollLodging(cur, Math.random, this.isTight(), here.priceIdx, w,
       this.purseRich(), here.country !== 'CN', terrainOf(here));
-    if (base.kind === cur.kind && base.price === cur.price) {
+    if (base.kind === cur.kind && base.price === cur.price && !curIsStale) {
       return {
         text: `${lodgingLabel(cur)} 已经是这一带最便宜的了（一晚 ${cur.price} 块），今晚先住这儿。`
           + '再往下就只有车站边那种地方，不值得。',
       };
     }
+    if (curIsStale && base.name === cur.name) {
+      const { name: _n, address: _a, amen: _am, around: _ar, ...cleanBase } = base;
+      base = cleanBase;
+    }
     this.hotels.setKey(this.amapKey());
     this.eateries.setKey(this.amapKey());
-    const facts = factsFor(here.id).filter((f) => f.name !== cur.name);
+    const facts = cityFacts.filter((f) => f.name !== cur.name);
     const abroad = here.country !== 'CN';
     const pois = base.name ? null : (facts.length ? facts : await this.hotels.hotels(here).catch(() => null));
     let next = withRoomType(withHotel(base, pois, Math.random, here.priceIdx, abroad));

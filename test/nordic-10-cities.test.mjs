@@ -51,8 +51,8 @@ const NORDIC = [
 const MONDAY = '2026-12-21'; // 周一
 const LODGING = rollLodging(() => 0.2);
 
-test('判据 1a：CITIES 267 城 / 北欧 10 城零重复 ID / 字段与价格梯度 3.8–5.0', () => {
-  assert.equal(CITIES.length, 267, `城市总数该是 267，实际 ${CITIES.length}`);
+test('判据 1a：CITIES 268 城 / 北欧 10 城零重复 ID / 字段与价格梯度 3.8–5.0', () => {
+  assert.equal(CITIES.length, 268, `城市总数该是 268，实际 ${CITIES.length}`);
   const ids = new Set();
   for (const c of CITIES) {
     assert.ok(!ids.has(c.id), `CITIES 出现重复 id：${c.id}`);
@@ -358,14 +358,14 @@ test('判据 5：归途/常住主城读实时 home，不硬编码兰州', () => 
   }
 });
 
-test('数据同步：foreign-enrich 含 10 城且 city-play / pets 已同步到 267', () => {
+test('数据同步：foreign-enrich 含 10 城且 city-play / pets 已同步到 268', () => {
   const root = new URL('..', import.meta.url);
   const enrich = JSON.parse(readFileSync(new URL('../data-research/foreign-enrich.json', import.meta.url), 'utf8'));
   const ids = new Set(enrich.cities.map((c) => c.id));
   for (const want of NORDIC) assert.ok(ids.has(want.id), `foreign-enrich 缺 ${want.id}`);
   const html = readFileSync(new URL('../site/pets.html', import.meta.url), 'utf8');
   const table = JSON.parse(/var CITY = (\{.*?\});/.exec(html)[1]);
-  assert.equal(Object.keys(table).length, 267);
+  assert.equal(Object.keys(table).length, 268);
   for (const want of NORDIC) assert.equal(table[want.id], want.name);
   assert.ok(root);
 });

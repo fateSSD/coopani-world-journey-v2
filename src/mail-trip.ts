@@ -535,7 +535,7 @@ export const mailTripMethods: Record<string, any> = {
         const cityIdResolved = merged.cityId || resolveMailCityId('', merged.city);
         const routeLine = cityIdResolved
           ? ''
-          : `\n注意：「${merged.city}」不在环游世界内置 267 城名单里，直接 accept 后也没法自动买票过去；若想答应，建议用 counter 改成临近的大城市再确认（香港、澳门可直接写简称）。`;
+          : `\n注意：「${merged.city}」不在环游世界内置 268 城名单里，直接 accept 后也没法自动买票过去；若想答应，建议用 counter 改成临近的大城市再确认（香港、澳门可直接写简称）。`;
         const meetLine = merged.meet ? `，先在「${merged.meet}」会合` : '';
         const text = action === 'counter' || (prev && prev.phase === 'DRAFTING')
           ? `${who}在鱼间信箱里回了你的旅游提议，调整了方案：改为去「${merged.city}」玩 ${merged.days} 天（${merged.transportMode}${meetLine}，${formatMailDepartureText(merged.departureTsMs, tz)}）。${merged.note ? `附言：${merged.note}。` : ''}`
@@ -622,7 +622,7 @@ export const mailTripMethods: Record<string, any> = {
       await this.push(
         'journey.mailtrip',
         `mail-trip-unknown-city-${rec.tripId}`,
-        `信里和${rec.peerName}约好的目的地「${rec.city}」不在环游世界的 267 座城里，没法直接买票过去（香港请写「中国香港」或「香港」，其它小地方可挑临近大城市）。要改地方或取消，写信时用 life_social(kind="mail") 带 travel（counter 或 cancel，tripId="${rec.tripId}"）跟对方说一声。`,
+        `信里和${rec.peerName}约好的目的地「${rec.city}」不在环游世界的 268 座城里，没法直接买票过去（香港请写「中国香港」或「香港」，其它小地方可挑临近大城市）。要改地方或取消，写信时用 life_social(kind="mail") 带 travel（counter 或 cancel，tripId="${rec.tripId}"）跟对方说一声。`,
         'debounce',
       );
       return;
