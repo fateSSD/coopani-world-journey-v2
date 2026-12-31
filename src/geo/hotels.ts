@@ -91,12 +91,15 @@ function coordsDistanceKm(lat1: number, lon1: number, lat2: number, lon2: number
   return 2 * EARTH_RADIUS_KM * Math.asin(Math.min(1, Math.sqrt(h)));
 }
 
-function parseAmapLocation(loc: unknown): { lat: number; lon: number } | null {
+export function parseAmapLocation(loc: unknown): { lat: number; lon: number } | null {
   if (typeof loc !== 'string') return null;
   const parts = loc.split(',');
   if (parts.length !== 2) return null;
-  const lon = Number(parts[0]);
-  const lat = Number(parts[1]);
+  const lonRaw = parts[0]?.trim() ?? '';
+  const latRaw = parts[1]?.trim() ?? '';
+  if (!lonRaw || !latRaw) return null;
+  const lon = Number(lonRaw);
+  const lat = Number(latRaw);
   if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
   if (lat < -90 || lat > 90 || lon < -180 || lon > 180) return null;
   return { lat, lon };
@@ -481,7 +484,7 @@ export class HotelDirectory {
     return Array.isArray(o.pois) ? o.pois : null;
   }
 
-  private parseAmapPois(pois: readonly unknown[], city: City, seen: Set<string>): HotelPoi[] {
+  private parseAmapPois(pois: readonly unknown[], city: City, seen: Set<string>, requireLocation = false): HotelPoi[] {
     const out: HotelPoi[] = [];
     for (const raw of pois) {
       const p = raw as { name?: unknown; address?: unknown; biz_ext?: unknown; type?: unknown; location?: unknown };
@@ -493,9 +496,14 @@ export class HotelDirectory {
        * 按 POI 自身经纬度计算与主城核心的真实直线距离，硬过滤 >10 km 的远郊/下辖县店；
        * 故意不用「火车站/站」等粗暴关键词拦截，避免误杀哈尔滨站、大连站、南宁站、
        * 无锡站、汉中站、张家界老站等位于市中心步行圈内的老站周边酒店。
+       * 在全城 place/text 兜底路径（requireLocation=true）下，无有效坐标的条目一律拒收。
        */
       const loc = parseAmapLocation(p.location);
-      if (loc && coordsDistanceKm(city.lat, city.lon, loc.lat, loc.lon) > MAX_AMAP_DIST_KM) continue;
+      if (!loc) {
+        if (requireLocation) continue;
+      } else if (coordsDistanceKm(city.lat, city.lon, loc.lat, loc.lon) > MAX_AMAP_DIST_KM) {
+        continue;
+      }
       seen.add(name);
       const ext = (p.biz_ext ?? {}) as { cost?: unknown; rating?: unknown };
       const cost = Number(ext.cost);
@@ -552,7 +560,7 @@ export class HotelDirectory {
         output: 'JSON',
       });
       const pois = await this.fetchAmapEndpoint(POI_URL, params);
-      if (pois) out.push(...this.parseAmapPois(pois, city, seen));
+      if (pois) out.push(...this.parseAmapPois(pois, city, seen, true));
     }
 
     return out.length ? out : null;

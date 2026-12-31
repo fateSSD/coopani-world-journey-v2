@@ -34,13 +34,24 @@ const EARTH_RADIUS_KM = 6371;
 
 const rad = (deg) => (deg * Math.PI) / 180;
 
+function toFiniteNumber(v) {
+  if (v === null || v === undefined) return null;
+  if (typeof v === 'string' && !v.trim()) return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
 export function haversineKm(lat1, lon1, lat2, lon2) {
-  if (![lat1, lon1, lat2, lon2].every((x) => Number.isFinite(x))) return Infinity;
-  const dLat = rad(lat2 - lat1);
-  const dLon = rad(lon2 - lon1);
+  const a1 = toFiniteNumber(lat1);
+  const o1 = toFiniteNumber(lon1);
+  const a2 = toFiniteNumber(lat2);
+  const o2 = toFiniteNumber(lon2);
+  if (a1 === null || o1 === null || a2 === null || o2 === null) return Infinity;
+  const dLat = rad(a2 - a1);
+  const dLon = rad(o2 - o1);
   const h =
     Math.sin(dLat / 2) ** 2
-    + Math.cos(rad(lat1)) * Math.cos(rad(lat2)) * Math.sin(dLon / 2) ** 2;
+    + Math.cos(rad(a1)) * Math.cos(rad(a2)) * Math.sin(dLon / 2) ** 2;
   return 2 * EARTH_RADIUS_KM * Math.asin(Math.min(1, Math.sqrt(h)));
 }
 
@@ -255,10 +266,10 @@ function tierCompatible(name, price, tier) {
  */
 export function pickPerTier(list, maxKm = 5.5) {
   const valid = list.filter((h) => {
-    const p = Number(h.min_price ?? 0);
-    const d = Number(h.distance_km ?? 0);
+    const p = toFiniteNumber(h.min_price) ?? 0;
+    const d = toFiniteNumber(h.distance_km);
     const name = String(h.hotel_name_cn || h.hotel_name || '').trim();
-    return Boolean(name) && p > 0 && (!Number.isFinite(d) || d <= maxKm);
+    return Boolean(name) && p > 0 && (d === null || d <= maxKm);
   });
   if (!valid.length) return [];
 
@@ -287,13 +298,13 @@ export function pickPerTier(list, maxKm = 5.5) {
       const ca = tierCompatible(na, Number(a.min_price), tier) ? 0 : 1;
       const cb = tierCompatible(nb, Number(b.min_price), tier) ? 0 : 1;
       if (ca !== cb) return ca - cb;
-      const da = Number.isFinite(Number(a.distance_km)) ? Number(a.distance_km) : 99;
-      const db = Number.isFinite(Number(b.distance_km)) ? Number(b.distance_km) : 99;
+      const da = toFiniteNumber(a.distance_km) ?? 99;
+      const db = toFiniteNumber(b.distance_km) ?? 99;
       if (Math.abs(da - db) > 0.25) return da - db;
       // 距离相近时：高端档偏好略高价/高星，低端档偏好有星级
       return tier === 'luxury' || tier === 'view'
         ? Number(b.min_price) - Number(a.min_price)
-        : Number(a.distance_km ?? 99) - Number(b.distance_km ?? 99);
+        : da - db;
     };
     const sorted = [...bucket].sort(rank);
     let took = 0;
@@ -318,13 +329,12 @@ export async function regionsOf(city, core = coreOf(city)) {
 
   const scored = [];
   for (const r of regions) {
-    const rLat = Number(r.latitude);
-    const rLon = Number(r.longitude);
-    const distKm = Number.isFinite(rLat) && Number.isFinite(rLon)
-      ? haversineKm(core.lat, core.lon, rLat, rLon)
-      : Infinity;
-    // 硬过滤：直线距离超过 25 km 的同名/下辖县/错城区域直接剔除
-    if (Number.isFinite(distKm) && distKm > 25) continue;
+    const rLat = toFiniteNumber(r.latitude);
+    const rLon = toFiniteNumber(r.longitude);
+    if (rLat === null || rLon === null) continue;
+    const distKm = haversineKm(core.lat, core.lon, rLat, rLon);
+    // 硬过滤：无有效坐标或直线距离超过 25 km 的同名/下辖县/错城区域直接剔除
+    if (!Number.isFinite(distKm) || distKm > 25) continue;
     const countryStr = String(r.country ?? '');
     if (wantCC === 'MO' && countryStr && !/macao|macau|澳门/i.test(countryStr + String(r.full_name_cn ?? ''))) continue;
     if (wantCC === 'CN' && countryStr && !/china|中国/i.test(countryStr)) continue;
@@ -369,12 +379,15 @@ function filterListHotel(city, core, h) {
   const addr = String(h.address_cn || h.address || '').trim();
   if (!name || name.length > 50) return false;
   if (isBlockedText(city.id, `${name} ${addr}`)) return false;
-  const dist = Number(h.distance_km);
-  if (Number.isFinite(dist) && dist > core.maxKm) return false;
-  const lat = Number(h.latitude);
-  const lon = Number(h.longitude);
-  if (Number.isFinite(lat) && Number.isFinite(lon)) {
-    if (haversineKm(core.lat, core.lon, lat, lon) > core.maxKm) return false;
+  const dist = toFiniteNumber(h.distance_km);
+  if (dist !== null && dist > core.maxKm) return false;
+  const lat = toFiniteNumber(h.latitude);
+  const lon = toFiniteNumber(h.longitude);
+  if (lat !== null && lon !== null) {
+    const km = haversineKm(core.lat, core.lon, lat, lon);
+    if (!Number.isFinite(km) || km > core.maxKm) return false;
+  } else if (dist === null) {
+    return false;
   }
   return true;
 }
@@ -419,11 +432,14 @@ function verifyDetailHotel(city, core, h) {
   if (cc && wantCC && cc !== wantCC) {
     return { ok: false, why: `国家码不符(${cc} != ${wantCC})` };
   }
-  const lat = Number(h.latitude);
-  const lon = Number(h.longitude);
+  const lat = toFiniteNumber(h.latitude);
+  const lon = toFiniteNumber(h.longitude);
+  if (lat === null || lon === null) {
+    return { ok: false, why: '详情缺少有效经纬度坐标' };
+  }
   const km = haversineKm(core.lat, core.lon, lat, lon);
-  if (Number.isFinite(km) && km > core.maxKm) {
-    return { ok: false, why: `超距(${km.toFixed(2)}km > ${core.maxKm}km)` };
+  if (!Number.isFinite(km) || km > core.maxKm) {
+    return { ok: false, why: `超距(${Number.isFinite(km) ? km.toFixed(2) : 'NaN'}km > ${core.maxKm}km)` };
   }
   const blob = [
     h.name_cn, h.name, h.address_cn, h.address, h.region_name_long_cn, h.region_name_long,

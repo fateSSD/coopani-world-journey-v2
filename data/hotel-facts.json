@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "fetchedAt": "2026-12-31T06:45:00.871Z",
+  "fetchedAt": "2026-12-31T07:24:17.589Z",
   "cities": {
     "lanzhou": {
       "regionId": "1877",
@@ -29241,7 +29241,7 @@
     "dali": {
       "regionId": "34058",
       "regionName": "大理, 云南, 中国",
-      "poolSize": 20,
+      "poolSize": 19,
       "pool": [
         {
           "id": "8847741",
@@ -29284,13 +29284,6 @@
           "star": 3,
           "price": 616.19,
           "km": 0.34
-        },
-        {
-          "id": "52515803",
-          "name": "私席金照日出开房俱乐部酒店",
-          "star": 4,
-          "price": 617.29,
-          "km": 0.35
         },
         {
           "id": "37391499",
@@ -29435,13 +29428,6 @@
           "km": 0.48
         },
         {
-          "id": "52515803",
-          "name": "私席金照日出开房俱乐部酒店",
-          "star": 4,
-          "price": 617.29,
-          "km": 0.35
-        },
-        {
           "id": "12627358",
           "name": "大理古里居民宿",
           "star": 3,
@@ -29468,6 +29454,13 @@
           "star": 2,
           "price": 1336.59,
           "km": 0.44
+        },
+        {
+          "id": "12359323",
+          "name": "大理五彩云客栈",
+          "star": 3,
+          "price": 570.75,
+          "km": 0.48
         }
       ],
       "hotels": [
@@ -29562,81 +29555,6 @@
           "around": []
         },
         {
-          "id": "52515803",
-          "name": "私席金照日出开房俱乐部酒店",
-          "star": 4,
-          "price": 617.29,
-          "addr": "43 Yincang Rd, Dali Town",
-          "flags": [
-            "spa",
-            "gym",
-            "restaurant",
-            "parking",
-            "shuttle",
-            "laundry",
-            "luggage",
-            "ac",
-            "wifi",
-            "meeting",
-            "nosmoke"
-          ],
-          "amen": [
-            "桑拿/SPA",
-            "健身房",
-            "餐厅",
-            "停车场",
-            "接送",
-            "洗衣",
-            "行李寄存",
-            "空调",
-            "WiFi",
-            "会议室",
-            "无烟"
-          ],
-          "around": [
-            {
-              "n": "Yu'er Park",
-              "km": 0.1
-            },
-            {
-              "n": "South Gate",
-              "km": 1.4
-            },
-            {
-              "n": "Three Pagodas",
-              "km": 1.7
-            },
-            {
-              "n": "Dali University",
-              "km": 2.7
-            },
-            {
-              "n": "Dali Wenxian Road",
-              "km": 2.9
-            },
-            {
-              "n": "Cangshan National Geopark",
-              "km": 2.9
-            },
-            {
-              "n": "苍海高尔夫",
-              "km": 3.3
-            },
-            {
-              "n": "Dali Tianlong Babu Film and Television City",
-              "km": 3.4
-            },
-            {
-              "n": "Dali University (South Gate Campus)",
-              "km": 3.6
-            },
-            {
-              "n": "Erhai Lake",
-              "km": 4.3
-            }
-          ]
-        },
-        {
           "id": "8847741",
           "name": "大理和意居庭院",
           "star": 4,
@@ -29652,6 +29570,16 @@
           "star": 2,
           "price": 1336.59,
           "addr": "叶榆路福安巷9号",
+          "flags": [],
+          "amen": [],
+          "around": []
+        },
+        {
+          "id": "12359323",
+          "name": "大理五彩云客栈",
+          "star": 3,
+          "price": 570.75,
+          "addr": "古城博爱路玉白菜广场红龙井酒楼旁",
           "flags": [],
           "amen": [],
           "around": []
@@ -80017,13 +79945,6 @@
           "km": 0.06
         },
         {
-          "id": "913047",
-          "name": "兹拉季安德尔-卢瓦尔省酒店",
-          "star": 1,
-          "price": 2868,
-          "km": 0.06
-        },
-        {
           "id": "8962717",
           "name": "佩里格林酒店",
           "star": 3,
@@ -80122,11 +80043,18 @@
           "km": 0.16
         },
         {
-          "id": "7552568",
-          "name": "克鲁米洛夫米尔公寓酒店",
-          "star": 4,
-          "price": 1967.6,
-          "km": 0.17
+          "id": "10645971",
+          "name": "修道院花园酒吧及客房酒店",
+          "star": 3,
+          "price": 927.25,
+          "km": 0.28
+        },
+        {
+          "id": "9718815",
+          "name": "乌尔姆费尔德别墅酒店",
+          "star": 3,
+          "price": 985.06,
+          "km": 0.29
         }
       ],
       "picked": [
@@ -80194,13 +80122,6 @@
           "km": 0.08
         },
         {
-          "id": "913047",
-          "name": "兹拉季安德尔-卢瓦尔省酒店",
-          "star": 1,
-          "price": 2868,
-          "km": 0.06
-        },
-        {
           "id": "2765341",
           "name": "德沃夏克酒店",
           "star": 4,
@@ -80208,11 +80129,18 @@
           "km": 0.08
         },
         {
-          "id": "7552568",
-          "name": "克鲁米洛夫米尔公寓酒店",
-          "star": 4,
-          "price": 1967.6,
-          "km": 0.17
+          "id": "10645971",
+          "name": "修道院花园酒吧及客房酒店",
+          "star": 3,
+          "price": 927.25,
+          "km": 0.28
+        },
+        {
+          "id": "9718815",
+          "name": "乌尔姆费尔德别墅酒店",
+          "star": 3,
+          "price": 985.06,
+          "km": 0.29
         }
       ],
       "hotels": [
@@ -80871,131 +80799,46 @@
           ]
         },
         {
-          "id": "913047",
-          "name": "兹拉季安德尔-卢瓦尔省酒店",
-          "star": 1,
-          "price": 2868,
-          "addr": "NAMESTI SVORNOSTI 10,11",
+          "id": "10645971",
+          "name": "修道院花园酒吧及客房酒店",
+          "star": 3,
+          "price": 927.25,
+          "addr": "Klášterní 49",
           "flags": [
             "restaurant",
             "bar",
             "parking",
-            "shuttle",
             "laundry",
-            "front24",
             "luggage",
+            "ac",
             "wifi",
-            "meeting",
             "nosmoke"
           ],
           "amen": [
             "餐厅",
             "酒吧",
             "停车场",
-            "接送",
             "洗衣",
-            "24小时前台",
             "行李寄存",
-            "WiFi",
-            "会议室",
-            "无烟"
-          ],
-          "around": [
-            {
-              "n": "Svornosti Square",
-              "km": 0.1
-            },
-            {
-              "n": "The Museum of wax sculptures and Museum of execution right",
-              "km": 0.1
-            },
-            {
-              "n": "Wax Museum",
-              "km": 0.1
-            },
-            {
-              "n": "Mirror Labyrinth",
-              "km": 0.1
-            },
-            {
-              "n": "House of Mirrors",
-              "km": 0.1
-            },
-            {
-              "n": "Church of St. Vitus",
-              "km": 0.1
-            },
-            {
-              "n": "Jakoubek House",
-              "km": 0.1
-            },
-            {
-              "n": "Muzeum Historických Motocyklů",
-              "km": 0.2
-            },
-            {
-              "n": "Church of St Jošt",
-              "km": 0.2
-            },
-            {
-              "n": "Regional Museum",
-              "km": 0.2
-            }
-          ]
-        },
-        {
-          "id": "7552568",
-          "name": "克鲁米洛夫米尔公寓酒店",
-          "star": 4,
-          "price": 1967.6,
-          "addr": "Široka 82",
-          "flags": [
-            "spa",
-            "restaurant",
-            "parking",
-            "ac",
-            "wifi",
-            "nosmoke"
-          ],
-          "amen": [
-            "桑拿/SPA",
-            "餐厅",
-            "停车场",
             "空调",
             "WiFi",
             "无烟"
           ],
           "around": [
             {
-              "n": "Muzeum Historických Motocyklů",
+              "n": "Christi and our Lady of Sorrows Church",
               "km": 0.1
             },
             {
-              "n": "House of Mirrors",
+              "n": "Minorite Monastery",
               "km": 0.1
             },
             {
-              "n": "Cloak Bridge",
+              "n": "Latrán Houses",
               "km": 0.1
             },
             {
-              "n": "Mirror Labyrinth",
-              "km": 0.1
-            },
-            {
-              "n": "Egon Schiele Art Centrum",
-              "km": 0.2
-            },
-            {
-              "n": "Wax Museum",
-              "km": 0.2
-            },
-            {
-              "n": "The Museum of wax sculptures and Museum of execution right",
-              "km": 0.2
-            },
-            {
-              "n": "Svornosti Square",
+              "n": "Former Cesky Krumlov Brewery",
               "km": 0.2
             },
             {
@@ -81003,8 +80846,87 @@
               "km": 0.2
             },
             {
-              "n": "Church of St. Vitus",
+              "n": "Cesky Krumlov Castle",
               "km": 0.3
+            },
+            {
+              "n": "Svornosti Square",
+              "km": 0.4
+            },
+            {
+              "n": "Muzeum Historických Motocyklů",
+              "km": 0.4
+            },
+            {
+              "n": "Church of St. Vitus",
+              "km": 0.5
+            },
+            {
+              "n": "Jakoubek House",
+              "km": 0.5
+            }
+          ]
+        },
+        {
+          "id": "9718815",
+          "name": "乌尔姆费尔德别墅酒店",
+          "star": 3,
+          "price": 985.06,
+          "addr": "LINECKA 312",
+          "flags": [
+            "parking",
+            "laundry",
+            "luggage",
+            "wifi",
+            "nosmoke"
+          ],
+          "amen": [
+            "停车场",
+            "洗衣",
+            "行李寄存",
+            "WiFi",
+            "无烟"
+          ],
+          "around": [
+            {
+              "n": "Municipal Theater Cesky Krumlov",
+              "km": 0.1
+            },
+            {
+              "n": "St. Martin Chapel",
+              "km": 0.1
+            },
+            {
+              "n": "Museum Fotoatelier Seidel",
+              "km": 0.1
+            },
+            {
+              "n": "Svornosti Square",
+              "km": 0.4
+            },
+            {
+              "n": "The Museum of wax sculptures and Museum of execution right",
+              "km": 0.4
+            },
+            {
+              "n": "Wax Museum",
+              "km": 0.4
+            },
+            {
+              "n": "Jakoubek House",
+              "km": 0.4
+            },
+            {
+              "n": "Church of St. Vitus",
+              "km": 0.5
+            },
+            {
+              "n": "Mirror Labyrinth",
+              "km": 0.5
+            },
+            {
+              "n": "House of Mirrors",
+              "km": 0.5
             }
           ]
         }

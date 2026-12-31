@@ -782,6 +782,8 @@ export const planMethods: Record<string, any> = {
       const nights = Object.values(ledger.stayNights ?? {});
       const inFlight = Boolean(ledger.pendingLodgingChange)
         || (ledger.pendingSettleNights?.length ?? 0) > 0
+        || (ledger.pendingConsumeDateKeys?.length ?? 0) > 0
+        || ledger.needsLeaveRefund === true
         || nights.some((n) => Boolean(
           n?.pendingDelta
           || n?.pendingChargeIds?.length
@@ -792,9 +794,11 @@ export const planMethods: Record<string, any> = {
     const rnd = seededRandom(`${seed}|heal-stale`);
     const rep = pickHotel(facts, lod.tier, rnd);
     if (!rep) return { lod, healed: false };
-    const nextFeel = (rep.amen?.length || rep.around?.length)
-      ? realFeel(rep, lod.tier, seededRandom(`${seed}|heal-stale-feel`))
-      : lod.feel;
+    /*
+     * 无条件用新店重算 `feel`（Item 290 R1 P1-1）：即使新店 `amen`/`around` 为空，
+     * `realFeel` 也会返回干净中性的 `ROOM_FEEL[tier]`，杜绝残留旧远郊店「这一带偏」或旧设施文案。
+     */
+    const nextFeel = realFeel(rep, lod.tier, seededRandom(`${seed}|heal-stale-feel`));
     return {
       lod: {
         ...lod,
@@ -1011,8 +1015,10 @@ export const planMethods: Record<string, any> = {
           stayNights,
           pendingLodgingChange: prevLedger?.pendingLodgingChange ?? null,
           ...(prevLedger?.pendingSettleNights?.length ? { pendingSettleNights: prevLedger.pendingSettleNights } : {}),
+          ...(prevLedger?.pendingConsumeDateKeys?.length ? { pendingConsumeDateKeys: prevLedger.pendingConsumeDateKeys } : {}),
           ...(prevLedger?.leftAtMs ? { leftAtMs: prevLedger.leftAtMs } : {}),
           ...(prevLedger?.needsLeaveRefund !== undefined ? { needsLeaveRefund: prevLedger.needsLeaveRefund } : {}),
+          ...(prevLedger?.leaveRefundAttempts !== undefined ? { leaveRefundAttempts: prevLedger.leaveRefundAttempts } : {}),
           value: {
             tier: lodging.tier,
             roomTypeId: roomTypeOf(lodging).id,
@@ -2625,7 +2631,8 @@ export const planMethods: Record<string, any> = {
     const curIsStale = Boolean(cityFacts.length && cur.name && !cityFacts.some((f) => f.name === cur.name));
     let base = rerollLodging(cur, Math.random, this.isTight(), here.priceIdx, w,
       this.purseRich(), here.country !== 'CN', terrainOf(here));
-    if (base.kind === cur.kind && base.price === cur.price && !curIsStale) {
+    const sameTierFallback = base.kind === cur.kind && base.price === cur.price;
+    if (sameTierFallback && !curIsStale) {
       return {
         text: `${lodgingLabel(cur)} 已经是这一带最便宜的了（一晚 ${cur.price} 块），今晚先住这儿。`
           + '再往下就只有车站边那种地方，不值得。',
@@ -2641,6 +2648,16 @@ export const planMethods: Record<string, any> = {
     const abroad = here.country !== 'CN';
     const pois = base.name ? null : (facts.length ? facts : await this.hotels.hotels(here).catch(() => null));
     let next = withRoomType(withHotel(base, pois, Math.random, here.priceIdx, abroad));
+    /*
+     * Item 290 R1 P2-1：若旧店已处最低档且新池同档无可用真店（pickHotel === null），
+     * 不得抹掉店名并空转递增 changeVersion，直接返回已是最低档且零改动状态。
+     */
+    if (sameTierFallback && curIsStale && !next.name) {
+      return {
+        text: `${lodgingLabel(cur)} 已经是这一带最便宜的了（一晚 ${cur.price} 块），今晚先住这儿。`
+          + '再往下就只有车站边那种地方，不值得。',
+      };
+    }
 
     const curVal = withRoomType(cur as Lodging);
     const stayKey = `${here.id}|${this.st.stayStartedAt ?? 'x'}`;

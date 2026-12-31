@@ -15,7 +15,8 @@ import { join } from 'node:path';
 
 const { CITIES, cityById, cityByName, VISTA, spotLook, spotMetaOf } = await import('../src/geo/cities.ts');
 const { factsFor } = await import('../src/geo/hotel-facts.ts');
-const { CACHE_VERSION, HotelDirectory, pickHotel } = await import('../src/geo/hotels.ts');
+const { CACHE_VERSION, HotelDirectory, pickHotel, contradictsTier, parseAmapLocation } = await import('../src/geo/hotels.ts');
+const { pickPerTier } = await import('../tools/fetch-hotel-facts.mjs');
 const { pilgrimsOf } = await import('../src/geo/pilgrim.ts');
 const { playSpots } = await import('../src/geo/city-play.ts');
 const { canTravel, usableModesFor } = await import('../src/plan/journey.ts');
@@ -454,4 +455,346 @@ test('关西三城（大阪/京都/奈良）：268 城、日本 11 城、全表�
   const { default: cloudHtml } = await import('../cloud/sight-cf/src/pets-page.js');
   assert.equal(cloudHtml, html, 'cloud pets-page.js 与 site/pets.html 未 1:1 同步');
   assert.ok(cloudHtml.includes('"nara":"奈良"'));
+});
+
+/* ------------------------------------------------------------------ */
+/* 6. R1 盲审定点返修专项回归（3 P1 + 3 P2）                              */
+/* ------------------------------------------------------------------ */
+
+test('R1 [J-P1-1] healStaleLodging 新店无设施/周边时必须重算干净 feel，不残留「这一带偏」及旧设施词', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'jr-r1-p11-'));
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => { throw new Error('offline'); };
+  try {
+    initSimState(dir, { ownCash: 5000, allowanceCash: 5000 });
+    const NOW = new Date('2026-12-31T02:00:00.000Z');
+    const host = {
+      log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} },
+      pushEvent: async (e) => ({ ...e, blobs: [] }),
+      pushDeferred() {},
+      store: {},
+      drainPendingEvents: async () => [],
+    };
+    const w = new JourneyWorld({
+      cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '兰州', moneyEnabled: true, payFromLife: true, budget: 50000, amapKey: '', sightUrl: '', hubUrl: '' },
+      dataDir: dir,
+      botName: '大肥鱼',
+      now: () => NOW,
+    });
+    await w.start(host);
+
+    const stayStartedAt = '2026-12-29T10:00:00.000Z';
+    const stayKey = `kunming|${stayStartedAt}`;
+    const rt = roomTypeForTier('budget').id;
+    w.st = {
+      ...w.st,
+      phase: 'staying',
+      hereId: 'kunming',
+      tripId: 'trip-r1-p11',
+      tripStartedAt: '2026-12-28T02:00:00.000Z',
+      tripVisited: ['kunming'],
+      stayStartedAt,
+      stayDateKey: '2026-12-31',
+      spent: 180,
+      lodging: {
+        cityId: 'kunming',
+        stayKey,
+        tripId: 'trip-r1-p11',
+        changeVersion: 0,
+        stayNights: {
+          '2026-12-31': {
+            roomTypeId: rt, price: 180, confirmedPaidAmount: 180,
+            confirmedPendingIds: ['p-r1-1'], refundedAmount: 0, pendingDelta: null, consumed: false,
+          },
+        },
+        pendingLodgingChange: null,
+        value: {
+          tier: 'budget',
+          roomTypeId: rt,
+          priceQuality: 'unverified',
+          kind: '快捷连锁酒店',
+          price: 180,
+          name: '宜尚酒店(昆明高铁南站春融街地铁站店)',
+          address: '春融街实力心城商业街8-1栋',
+          feel: '房间大。楼下有泳池和健身房，还有桑拿水疗。这一带偏，晚上出门没什么可逛的。',
+          amen: ['pool', 'gym', 'spa'],
+          around: [{ n: 'Dounan Flower Market', km: 6.9 }],
+        },
+      },
+    };
+    w.persist();
+
+    await w.rebuildPlan(NOW, 'full', 0);
+
+    // 昆明 budget 档 3 家均无 amen/around，自愈后 feel 必须已净化为中性房间内描述
+    assert.notEqual(w.plan.lodging.name, '宜尚酒店(昆明高铁南站春融街地铁站店)');
+    assert.doesNotMatch(w.plan.lodging.feel, /这一带偏|没什么可逛/, `自愈后残留旧远郊文案：${w.plan.lodging.feel}`);
+    assert.doesNotMatch(w.plan.lodging.feel, /泳池|健身房|桑拿|水疗/, `自愈后残留旧店设施词：${w.plan.lodging.feel}`);
+    assert.equal(w.st.lodging.value.feel, w.plan.lodging.feel);
+    assert.equal(w.st.lodging.value.amen, undefined);
+    assert.equal(w.st.lodging.value.around, undefined);
+    w.stop?.();
+  } finally {
+    globalThis.fetch = origFetch;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('R1 [J-P1-2] rebuildPlan 透传 pendingConsumeDateKeys / leaveRefundAttempts，且在途态严格阻断自愈', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'jr-r1-p12-'));
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => { throw new Error('offline'); };
+  try {
+    initSimState(dir, { ownCash: 5000, allowanceCash: 5000 });
+    const NOW = new Date('2026-12-31T02:00:00.000Z');
+    const host = {
+      log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} },
+      pushEvent: async (e) => ({ ...e, blobs: [] }),
+      pushDeferred() {},
+      store: {},
+      drainPendingEvents: async () => [],
+    };
+    const w = new JourneyWorld({
+      cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '兰州', moneyEnabled: true, payFromLife: true, budget: 50000, amapKey: '', sightUrl: '', hubUrl: '' },
+      dataDir: dir,
+      botName: '大肥鱼',
+      now: () => NOW,
+    });
+    await w.start(host);
+
+    const stayStartedAt = '2026-12-29T10:00:00.000Z';
+    const stayKey = `kunming|${stayStartedAt}`;
+    const rt = roomTypeForTier('budget').id;
+    const oldName = '宜尚酒店(昆明高铁南站春融街地铁站店)';
+
+    // 场景 A：pendingConsumeDateKeys 非空 → 严禁自愈改动旧店，且写回时（如 override）完整透传字段
+    w.st = {
+      ...w.st,
+      phase: 'staying',
+      hereId: 'kunming',
+      stayStartedAt,
+      stayDateKey: '2026-12-31',
+      lodging: {
+        cityId: 'kunming',
+        stayKey,
+        changeVersion: 1,
+        stayNights: {},
+        pendingLodgingChange: null,
+        pendingConsumeDateKeys: ['2026-12-30'],
+        leaveRefundAttempts: 2,
+        value: { tier: 'budget', roomTypeId: rt, priceQuality: 'unverified', kind: '快捷连锁酒店', price: 180, name: oldName, feel: '房间干净' },
+      },
+    };
+    await w.rebuildPlan(NOW, 'full', 0);
+    assert.equal(w.st.lodging.value.name, oldName, 'pendingConsumeDateKeys 非空时必须阻断自愈');
+    assert.deepEqual([...(w.st.lodging.pendingConsumeDateKeys ?? [])], ['2026-12-30']);
+    assert.equal(w.st.lodging.leaveRefundAttempts, 2);
+
+    // 场景 B：needsLeaveRefund === true → 严禁自愈
+    w.st = {
+      ...w.st,
+      lodging: {
+        ...w.st.lodging,
+        pendingConsumeDateKeys: [],
+        needsLeaveRefund: true,
+        leaveRefundAttempts: 1,
+        value: { ...w.st.lodging.value, name: oldName },
+      },
+    };
+    await w.rebuildPlan(NOW, 'full', 0);
+    assert.equal(w.st.lodging.value.name, oldName, 'needsLeaveRefund === true 时必须阻断自愈');
+    assert.equal(w.st.lodging.needsLeaveRefund, true);
+    assert.equal(w.st.lodging.leaveRefundAttempts, 1);
+
+    // 场景 C：触发 rebuildPlan 写回（override 或自愈）时，pendingConsumeDateKeys 与 leaveRefundAttempts 完整保留不丢失
+    w.st = {
+      ...w.st,
+      lodging: {
+        ...w.st.lodging,
+        pendingConsumeDateKeys: ['2026-12-29'],
+        needsLeaveRefund: false,
+        leaveRefundAttempts: 2,
+      },
+    };
+    await w.rebuildPlan(NOW, 'full', 0, undefined, { ...w.st.lodging.value, name: '对月楼酒店' });
+    assert.deepEqual([...(w.st.lodging.pendingConsumeDateKeys ?? [])], ['2026-12-29'], 'rebuildPlan 写回丢了 pendingConsumeDateKeys');
+    assert.equal(w.st.lodging.leaveRefundAttempts, 2, 'rebuildPlan 写回丢了 leaveRefundAttempts');
+
+    // 场景 D：静态非在途自愈时，leaveRefundAttempts 同样完整透传
+    w.st = {
+      ...w.st,
+      lodging: {
+        ...w.st.lodging,
+        pendingConsumeDateKeys: undefined,
+        needsLeaveRefund: false,
+        leaveRefundAttempts: 3,
+        value: { ...w.st.lodging.value, name: oldName },
+      },
+    };
+    await w.rebuildPlan(NOW, 'full', 0);
+    assert.notEqual(w.st.lodging.value.name, oldName, '非在途态应正常自愈');
+    assert.equal(w.st.lodging.leaveRefundAttempts, 3, '自愈写回丢了 leaveRefundAttempts');
+    w.stop?.();
+  } finally {
+    globalThis.fetch = origFetch;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('R1 [J-P1-3 & J-P2-3] 大理已剔除 52515803 机翻名且 4 档齐全；克鲁姆洛夫 luxury 可用 >=2 家；fetch 脚本判空严谨', () => {
+  const rawDb = JSON.parse(readFileSync(new URL('../data/hotel-facts.json', import.meta.url), 'utf8')).cities;
+
+  // 大理：52515803 与「开房俱乐部」绝不出现，4 档全命中
+  assert.equal(rawDb.dali.hotels.some((h) => String(h.id) === '52515803'), false, '大理仍含 52515803');
+  assert.equal(rawDb.dali.pool.some((h) => String(h.id) === '52515803'), false, '大理 pool 仍含 52515803');
+  const daliFacts = factsFor('dali');
+  assert.equal(daliFacts.length, 12);
+  for (const h of daliFacts) {
+    assert.doesNotMatch(h.name, /开房俱乐部/, `大理仍含劣质机翻名：${h.name}`);
+  }
+  for (const tier of ['dingy', 'budget', 'view', 'luxury']) {
+    const p = pickHotel(daliFacts, tier, () => 0.1);
+    assert.ok(p, `大理 ${tier} 档不可用`);
+    assert.doesNotMatch(p.name, /开房俱乐部/);
+  }
+
+  // 克鲁姆洛夫：luxury 档不触发 contradictsTier 的可用酒店 >=2 家，4 档全命中
+  const krFacts = factsFor('krumlov');
+  assert.equal(krFacts.length, 12);
+  const krLuxUsable = krFacts.filter((h) => h.tier === 'luxury' && !contradictsTier(h.name, 'luxury') && (h.cost ?? 0) >= 300);
+  assert.ok(krLuxUsable.length >= 2, `克鲁姆洛夫 luxury 可用酒店不足 2 家：${JSON.stringify(krLuxUsable.map((x) => x.name))}`);
+  for (const h of krLuxUsable) {
+    assert.doesNotMatch(h.name, /公寓|卢瓦尔省/, `克鲁姆洛夫 luxury 含冲突或错译名：${h.name}`);
+  }
+  for (const tier of ['dingy', 'budget', 'view', 'luxury']) {
+    assert.ok(pickHotel(krFacts, tier, () => 0.1), `克鲁姆洛夫 ${tier} 档不可用`);
+  }
+
+  // fetch-hotel-facts.mjs pickPerTier 对 distance_km === null 不误判为 0 km（近距酒店优先于 null）
+  const picked = pickPerTier([
+    { hotel_id: 'a', hotel_name_cn: '无距酒店', min_price: 200, distance_km: null },
+    { hotel_id: 'b', hotel_name_cn: '核心近店', min_price: 200, distance_km: 0.4 },
+    { hotel_id: 'c', hotel_name_cn: '次近酒店', min_price: 200, distance_km: 0.8 },
+    { hotel_id: 'd', hotel_name_cn: '较近酒店', min_price: 200, distance_km: 1.2 },
+  ], 5.5);
+  assert.equal(picked[0]?.hotel_id, 'b', 'distance_km: null 被误判为 0 km 排到了近距店前面');
+  assert.equal(picked.some((x) => x.hotel_id === 'a'), false, '前 3 名应由已知近距酒店占满，而非 distance_km: null');
+});
+
+test('R1 [J-P2-1] changeLodging(cheaper) 在旧店最低档且新池无同档真店时不抹名、不递增 changeVersion', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'jr-r1-p21-'));
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => { throw new Error('offline'); };
+  try {
+    initSimState(dir, { ownCash: 5000, allowanceCash: 5000 });
+    const NOW = new Date('2026-12-31T02:00:00.000Z');
+    const host = {
+      log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} },
+      pushEvent: async (e) => ({ ...e, blobs: [] }),
+      pushDeferred() {},
+      store: {},
+      drainPendingEvents: async () => [],
+    };
+    const w = new JourneyWorld({
+      cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '兰州', moneyEnabled: true, payFromLife: true, budget: 50000, amapKey: '', sightUrl: '', hubUrl: '' },
+      dataDir: dir,
+      botName: '大肥鱼',
+      now: () => NOW,
+    });
+    await w.start(host);
+
+    // 孝感 dingy 档在现有库中 pickHotel === null（证实前提成立）
+    assert.equal(pickHotel(factsFor('xiaogan'), 'dingy', () => 0.1), null, '测试前提：xiaogan dingy 档应无可用店');
+
+    const stayStartedAt = '2026-12-29T10:00:00.000Z';
+    const stayKey = `xiaogan|${stayStartedAt}`;
+    const rt = roomTypeForTier('dingy').id;
+    const oldVal = {
+      tier: 'dingy',
+      roomTypeId: rt,
+      priceQuality: 'unverified',
+      kind: '街边小旅馆',
+      price: 60,
+      name: '孝感旧远郊招待所',
+      feel: '走廊安静',
+    };
+    w.st = {
+      ...w.st,
+      phase: 'staying',
+      hereId: 'xiaogan',
+      stayStartedAt,
+      stayDateKey: '2026-12-31',
+      lodging: {
+        cityId: 'xiaogan',
+        stayKey,
+        changeVersion: 4,
+        stayNights: {
+          '2026-12-31': {
+            roomTypeId: rt, price: 60, confirmedPaidAmount: 0,
+            confirmedPendingIds: [], refundedAmount: 0, pendingDelta: null, consumed: false,
+          },
+        },
+        pendingLodgingChange: null,
+        value: oldVal,
+      },
+    };
+    w.plan = {
+      cityId: 'xiaogan',
+      dateKey: '2026-12-31',
+      sunriseHour: 7.2,
+      sunsetHour: 17.5,
+      lodging: oldVal,
+      beats: [{ at: 22, kind: 'hotel', what: '回街边小旅馆' }],
+    };
+
+    const res = await w.changeLodging('cheaper', '想换更便宜的');
+    assert.match(res.text, /最便宜/);
+    assert.equal(w.st.lodging.changeVersion, 4, '空转递增了 changeVersion');
+    assert.equal(w.st.lodging.value.name, '孝感旧远郊招待所', '不得抹掉原店名');
+    assert.equal(w.plan.lodging.name, '孝感旧远郊招待所');
+    w.stop?.();
+  } finally {
+    globalThis.fetch = origFetch;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('R1 [J-P2-2] parseAmapLocation 拒绝空串坐标；place/text 兜底硬拦截无坐标远郊店', async () => {
+  // 空串与畸形坐标一律返回 null，禁止 Number("") === 0 误解析
+  assert.equal(parseAmapLocation(''), null);
+  assert.equal(parseAmapLocation(','), null);
+  assert.equal(parseAmapLocation('126.62,'), null);
+  assert.equal(parseAmapLocation(',45.77'), null);
+  assert.equal(parseAmapLocation(' , '), null);
+  assert.equal(parseAmapLocation([]), null);
+  assert.equal(parseAmapLocation(null), null);
+  assert.deepEqual(parseAmapLocation('121.6147,38.9140'), { lat: 38.914, lon: 121.6147 });
+
+  const origFetch = globalThis.fetch;
+  const dir = mkdtempSync(join(tmpdir(), 'jr-r1-p22-'));
+  try {
+    const dalian = cityById('dalian');
+    globalThis.fetch = async (url) => {
+      const s = String(url);
+      if (s.includes('/v3/place/around')) {
+        return new Response(JSON.stringify({ status: '1', pois: [] }), { status: 200 });
+      }
+      return new Response(JSON.stringify({
+        status: '1',
+        pois: [
+          { name: '瓦房店无坐标远郊店', address: '瓦房店', location: [], type: '住宿服务;宾馆酒店;宾馆酒店' },
+          { name: '普兰店空串坐标远郊店', address: '普兰店', location: ',', type: '住宿服务;宾馆酒店;宾馆酒店' },
+          { name: '庄河缺坐标远郊店', address: '庄河', type: '住宿服务;宾馆酒店;宾馆酒店' },
+          { name: '大连站青泥洼桥核心酒店', address: '中山区', location: `${dalian.lon},${dalian.lat}`, type: '住宿服务;宾馆酒店;四星级宾馆' },
+        ],
+      }), { status: 200 });
+    };
+
+    const hd = new HotelDirectory('fake-key', join(dir, 'poi-cache.json'));
+    const list = await hd.hotels(dalian);
+    assert.deepEqual(list?.map((x) => x.name), ['大连站青泥洼桥核心酒店'], 'place/text 未拦截无坐标远郊店');
+  } finally {
+    globalThis.fetch = origFetch;
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
