@@ -2120,6 +2120,12 @@ export const purseMethods: Record<string, any> = {
     const now = this.worldNow();
     const here = this.cityOrNull(this.st.hereId);
     if (!here) return '她现在的城市认不出来了，等下一轮重新安排。';
+    const homeConflictLine = (() => {
+      const hc = typeof this.homeConflictInfo === 'function' ? this.homeConflictInfo() : null;
+      return hc
+        ? `提示：当前旅行家「出发地」固定填了「${hc.cfgHome}」，已覆盖模拟鱼生常住城「${hc.lifeHome}」；清空出发地即可自动跟随鱼生回家。`
+        : '';
+    })();
 
     if (this.st.phase === 'traveling' && this.st.leg) {
       const leg = this.st.leg;
@@ -2172,6 +2178,7 @@ export const purseMethods: Record<string, any> = {
         this.diaryLine(now, to ?? here),
         this.yesterdayDigestLine(to ?? here, now),
         this.currentNowPhotoTag(),
+        homeConflictLine,
       ].filter(Boolean).join('\n') + `\n${NOW_TAIL}`;
     }
 
@@ -2222,6 +2229,7 @@ export const purseMethods: Record<string, any> = {
         this.diaryLine(now, here),
         this.yesterdayDigestLine(here, now),
         this.currentNowPhotoTag(),
+        homeConflictLine,
       ].filter(Boolean).join('\n') + `\n${NOW_TAIL}`;
     }
 
@@ -2517,6 +2525,7 @@ export const purseMethods: Record<string, any> = {
        */
       this.visitedLine(),
       this.currentNowPhotoTag(),
+      homeConflictLine,
     ].filter(Boolean).join('\n') + `\n${NOW_TAIL}`;
   },
 

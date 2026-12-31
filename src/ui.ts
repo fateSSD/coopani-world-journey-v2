@@ -327,6 +327,8 @@ export interface UiSnapshot {
   readonly tripHome: string;
   /** 家搬了、这一趟的起点没变。面板靠它多写一句解释。 */
   readonly homeChanged: boolean;
+  /** 手动填的出发地覆盖了模拟鱼生常住城时的冲突信息；无冲突为 null。 */
+  readonly homeConflict: { readonly cfgHome: string; readonly lifeHome: string } | null;
   readonly speed: number;
   /**
    * 她的钟比用户快多少毫秒。正数 = 她跑在前面。

@@ -1,5 +1,12 @@
 # 更新日志
 
+## 2.23.4 — 2026-12-31（热搬家实时同步、回家解死锁与出发地覆盖一键自愈）
+
+- **修：热搬家实时同步与 Hub 去重键补齐**（`src/world.ts`、`src/world-social.ts`）：在 `tick()` 阶段分支前调用 `syncHomeCityIfChanged()`，只要 `homeId` 或 `hereId` 确有变化即落盘并立即触发 `syncHubJourneyProfile(true)`；保持 `settleHome()` 落户瞬间 `hereId` 为本趟出发城、`tripHomeId = null` 的既有契约，由紧接着的 `tick()` 自动追齐新家并推 Hub；`syncHubJourneyProfile()` 去重 `key` 补入 `home.id`，避免搬家变更被 15 分钟去重窗口吞掉。
+- **修：解除 `goTo` / `returnHome` 死锁与「人已在新家却判旅行」困境**（`src/world.ts`、`src/world-webui.ts`、`dist/webui.js`、`dist/webui.css`）：`beginReturn()` 新增原地到家自愈——当 `phase === 'staying'` 且 `here.id === currentHome.id` 时，无论 `tripHomeId` 是否仍冻结旧家，均清理 `work`/`pledge`/`pendingReturnChoice`、`tripHomeId = null` 并以 0 公里 0 路费原地收程到家并推 Hub；`beginReturn()` 支持内部选项 `toCurrentHome`，`goTo()` 目的地为新常住城且与本趟旧出发地不同时不再死锁报错，改为按当前 `returnHomeMode` 走回新家；面板在 `homeChanged && mode !== 'home'` 时于回家按钮旁提供「直接回新家（新家名）」入口（`panelInvoke('now', 'returnToNewHome', [modeArg])`）。
+- **新增：`cfg.homeCity` 硬覆盖模拟鱼生常住城的显性警示与一键自愈**（`src/world.ts`、`src/ui.ts`、`src/world-purse.ts`、`src/world-webui.ts`、`dist/webui.js`、`dist/webui.css`）：当固定填写的出发地覆盖了「模拟鱼生」广播的不同常住城时，`resolveHome().problem`、`uiSnapshot().homeConflict`、`nowSummary()` 与面板顶部冲突提示条均明确提示，并提供一键按钮「改为跟随模拟鱼生（常住城）」（`panelInvoke('now', 'followLifeHome')`）清空固定出发地、持久化并立即同步家与 Hub，且不打断正常外地旅途。
+- **兼容/校验**：`ENV_PROMPT.md` 与 `describe.json` 保持 0 字节 diff；`dist/webui.js` 通过 `node --check` 与四档视口（`1280×800` / `900×720` / `640×900` / `380×844`）浅/深色无头 Chrome 实测（零横溢、无断字、XSS 与防双重转义双探针通过）；新增 `test/home-sync-and-deadlock.test.mjs`。
+
 ## 2.23.3 — 2026-12-29（本机双人同行）
 
 - 原双人约定继续有效。加入多人客厅不会自动参加旅程或分担车费。

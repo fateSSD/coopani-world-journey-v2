@@ -1435,7 +1435,21 @@ export class JourneyWorld implements World {
   }
 
   /**
-   * 把「家」的变更同步进位置（2026-12-14 单 1）。
+   * 检查「手动出发地覆盖模拟鱼生常住城」冲突：
+   * 只有当 `cfg.homeCity` 填了有效城市、且模拟鱼生广播了不同的有效城市时返回冲突信息。
+   */
+  private homeConflictInfo(): { cfgHome: string; lifeHome: string } | null {
+    const raw = this.cfg.homeCity.trim();
+    if (!raw) return null;
+    const c = cityByName(raw);
+    if (!c) return null;
+    const lifeTown = this.readLifeTownCity();
+    if (!lifeTown || lifeTown.id === c.id) return null;
+    return { cfgHome: c.name, lifeHome: lifeTown.name };
+  }
+
+  /**
+   * 把「家」的变更同步进位置（2026-12-14 单 1；2026-12-31 单 288 热搬家实时推 Hub）。
    *
    * 在家：家搬哪、人就在哪，下一趟也从新家出发（刚结束一趟、人还站在旧家的
    * `tripHome` 时同样适用）。
@@ -1443,7 +1457,11 @@ export class JourneyWorld implements World {
    * 老档没有 `tripHomeId` 时先补冻旧家，再更新 `homeId`。
    */
   private syncHomeCityIfChanged(): void {
-    const home = this.resolveHome().city;
+    const resolved = this.resolveHome();
+    const home = resolved.city;
+    this.homeProblem = resolved.problem;
+    const prevHomeId = this.st.homeId;
+    const prevHereId = this.st.hereId;
     if (this.st.phase === 'home') {
       if (this.st.homeId === home.id && this.st.hereId === home.id && this.st.tripHomeId === home.id) return;
       this.st = { ...this.st, homeId: home.id, hereId: home.id, tripHomeId: home.id };
@@ -1452,6 +1470,9 @@ export class JourneyWorld implements World {
       this.st = { ...this.st, homeId: home.id, tripHomeId: this.st.tripHomeId ?? this.st.homeId };
     }
     this.persist();
+    if (this.st.homeId !== prevHomeId || this.st.hereId !== prevHereId) {
+      void this.syncHubJourneyProfile(true);
+    }
   }
 
   /** 出发地。填了不认识的名字要**说出来**，别默默换成默认城市。 */
@@ -1459,7 +1480,16 @@ export class JourneyWorld implements World {
     const raw = this.cfg.homeCity.trim();
     if (raw) {
       const c = cityByName(raw);
-      if (c) return { city: c, problem: null };
+      if (c) {
+        const lifeTown = this.readLifeTownCity();
+        if (lifeTown && lifeTown.id !== c.id) {
+          return {
+            city: c,
+            problem: `当前旅行家「出发地」固定填了「${c.name}」，已覆盖模拟鱼生常住城「${lifeTown.name}」；清空出发地即可自动跟随鱼生回家。`,
+          };
+        }
+        return { city: c, problem: null };
+      }
       const fallback = cityByName('兰州') ?? CITIES[0];
       return { city: fallback, problem: `出发地「${raw}」不在内置城市表里，先按${fallback.name}算。` };
     }
@@ -1799,6 +1829,9 @@ export class JourneyWorld implements World {
         this.poolProbe = null;
         this.nearbyProbe = null;
       }
+      /* 热搬家实时同步（2026-12-31 单 288）：在阶段分支与 Hub/天气刷新前对齐常住城。 */
+      this.syncHomeCityIfChanged();
+
       if (hubNow) {
         void this.syncHubJourneyProfile();
       }
@@ -4132,18 +4165,55 @@ export class JourneyWorld implements World {
    */
   private async beginReturn(
     now: Date,
-    opts: { mode?: 'travel' | 'instant'; reason?: 'done' | 'called'; respectAsk?: boolean } = {},
+    opts: { mode?: 'travel' | 'instant'; reason?: 'done' | 'called'; respectAsk?: boolean; toCurrentHome?: boolean } = {},
   ): Promise<{ ok: boolean; text: string; isError?: boolean }> {
     const here = this.cityOrNull(this.st.hereId);
     if (!here) return { ok: false, text: '不知道她此刻在哪，叫不回来' };
     if (this.st.phase === 'home') return { ok: false, text: '她已经在家了' };
-    // 叫回也回「本趟出发时的家」：旅行中搬了家，不能把她叫去新家。
-    const home = this.activeReturnHome();
+    const currentHome = this.resolveHome().city;
+    let returnHome = this.activeReturnHome();
+    const reason: 'done' | 'called' = opts.reason ?? (opts.respectAsk ? 'done' : 'called');
+
+    /*
+     * 原地到家自愈（2026-12-31 单 288）：
+     * 人已经站在当前常住新家里（phase === 'staying' && here.id === currentHome.id），
+     * 不论 tripHomeId 仍冻结着旧家还是同城，都不该再把她送回旧家或弹询问框，
+     * 直接 0 公里、0 路费就地收程到家并同步 Hub。
+     */
+    if (this.st.phase === 'staying' && here.id === currentHome.id) {
+      if (this.st.work) this.st = { ...this.st, work: null };
+      if (this.st.pledge) {
+        const dropMsg = reason === 'called'
+          ? `你叫我回来，跟${this.whoOfPledge(this.st.pledge)}说好的那趟只能算了。`
+          : `已经在${currentHome.name}收程到家了，跟${this.whoOfPledge(this.st.pledge)}说好的那趟只能算了。`;
+        this.dropPledge(now, dropMsg);
+      }
+      if (this.st.car) {
+        await this.returnRvIfExternal(here, now, `已在${currentHome.name}原地收程，归还房车`);
+        this.st = { ...this.st, car: null };
+      }
+      this.st = { ...this.st, pendingReturnChoice: null, tripHomeId: null };
+      await this.settleHome(now, here, reason, 0, { targetHome: currentHome, zeroLeg: true });
+      return { ok: true, text: `她人已经在${currentHome.name}了，直接原地收程到家。` };
+    }
+
+    /*
+     * 显式要求回当前新家（2026-12-31 单 288）：
+     * 仅在 opts.toCurrentHome 为真且搬过家时改钉 tripHomeId 到 currentHome，
+     * 保持未搬家或自动回程的既有 activeReturnHome() 契约不变。
+     */
+    if (opts.toCurrentHome && currentHome.id !== returnHome.id) {
+      this.st = { ...this.st, tripHomeId: currentHome.id };
+      this.persist();
+      returnHome = currentHome;
+    }
+
+    // 默认叫回仍回「本趟出发时的家」，除非上面显式切往新家。
+    const home = returnHome;
     const km = Math.round(distanceKm(here, home));
     const cfgMode = this.cfg.returnHomeMode ?? 'ask';
     const effectiveMode: 'ask' | 'travel' | 'instant' = opts.mode
       ?? (opts.respectAsk ? cfgMode : (cfgMode === 'travel' ? 'travel' : 'instant'));
-    const reason: 'done' | 'called' = opts.reason ?? (opts.respectAsk ? 'done' : 'called');
 
     /*
      * 单 41：`returnHomeMode='ask'` 又没带 mode 时，原子清掉全部 5 个旧公告位并挂起问答。
@@ -4378,20 +4448,23 @@ export class JourneyWorld implements World {
     from: City,
     reason: HomeReason,
     km: number,
-    opts: { flyRegardless?: boolean; mode?: TravelMode; modeLabel?: string } = {},
+    opts: { flyRegardless?: boolean; mode?: TravelMode; modeLabel?: string; targetHome?: City; zeroLeg?: boolean } = {},
   ): Promise<void> {
-    // 抵家时落的还是本趟出发时的家 —— 途中搬家不该把终点改成新家。
-    const home = this.activeReturnHome();
+    // 抵家时落的还是本趟出发时的家 —— 途中搬家不该把终点改成新家（仅零腿原地自愈传 targetHome）。
+    const home = opts.targetHome ?? this.activeReturnHome();
+    const effectiveKm = opts.zeroLeg ? 0 : km;
     // 回家这一趟是一次性支出，钱的上限放宽到八成（`goHome` 已经先判过一遍）。
     // `flyRegardless` = 被叫回来：票钱不够也照买（这一版还没落欠账，见 `goHome`）。
-    const picked = opts.mode ?? (km < 30 ? null : pickMode(
-      from, home, km, Math.random, this.isTight(), this.noFly(),
-      opts.flyRegardless
-        ? undefined
-        : this.affordMode(km, 0.8, from.country !== home.country, { from, to: home }),
-      !this.effectiveHasLicense(),
-      this.effectiveLifeEnergy(),
-    ));
+    const picked = opts.zeroLeg
+      ? null
+      : (opts.mode ?? (effectiveKm < 30 ? null : pickMode(
+        from, home, effectiveKm, Math.random, this.isTight(), this.noFly(),
+        opts.flyRegardless
+          ? undefined
+          : this.affordMode(effectiveKm, 0.8, from.country !== home.country, { from, to: home }),
+        !this.effectiveHasLicense(),
+        this.effectiveLifeEnergy(),
+      )));
     /*
      * 叫回时调用方会给「高铁 / 飞机」这种更紧的说法（见 `fastHomeLeg`）。
      *
@@ -4439,9 +4512,11 @@ export class JourneyWorld implements World {
     this.st = {
       ...this.st,
       phase: 'home',
+      ...(opts.zeroLeg ? { homeId: home.id } : {}),
       hereId: home.id,
       // 这一趟收了，冻结的起点作废；下趟出发会重新钉上（新家）。
       tripHomeId: null,
+      pendingReturnChoice: null,
       leg: null,
       tripStartedAt: null,
       tripId: null,
@@ -4512,7 +4587,9 @@ export class JourneyWorld implements World {
      * 于是她晚上写日记时，把「钱撑不下去」和「他叫我回来」都记成了
      * 「我自己想回来了」—— 群里那条反馈说的就是这件事。
      */
-    const way = `${from.name} → ${home.name}${mode ? `，坐${mode.name}` : ''}，${Math.round(km)} 公里`;
+    const way = opts.zeroLeg
+      ? `已在${home.name}原地收程，0 公里`
+      : `${from.name} → ${home.name}${mode ? `，坐${mode.name}` : ''}，${Math.round(effectiveKm)} 公里`;
     let text: string;
     if (reason === 'limit') {
       text = `出门到上限了（${this.cfg.maxTripWeeks} 周），她回${home.name}了。${way}。`
@@ -6152,6 +6229,15 @@ export class JourneyWorld implements World {
 
     const home = this.resolveHome().city;
     if (dest.id === home.id) {
+      /*
+       * 旅途中搬了新家后主动要求去新家（2026-12-31 单 288）：
+       * 不再报「回家请改走 journey_return_home」导致死锁（因为默认回程还钉在旧家），
+       * 直接改走 beginReturn(..., toCurrentHome: true) 往新家回程。
+       */
+      if (this.st.phase !== 'home' && home.id !== this.activeReturnHome().id) {
+        const r = await this.beginReturn(now, { respectAsk: true, reason: 'called', toCurrentHome: true });
+        return { text: r.text, ...(r.isError ? { isError: true } : {}) };
+      }
       return {
         text: `${dest.name}是她家 —— 回家请改走 \`journey_return_home\`（可选 \`mode="travel"\` 真实在途走回程，或 \`mode="instant"\` 立刻飞回一步到家；到家这一趟就结束、结账、进休息期），`
           + '这个工具只负责「去别的地方」。',

@@ -1058,6 +1058,32 @@ export const webUiMethods: Record<string, any> = {
         if (!r.ok) throw new Error(r.text);
         return this.uiSnapshot();
       }
+      if (method === 'returnToNewHome') {
+        const rawMode = args?.[0];
+        const modeArg = rawMode === 'travel' || rawMode === 'instant' ? rawMode : undefined;
+        const r = await this.beginReturn(this.worldNow(), {
+          ...(modeArg ? { mode: modeArg } : {}),
+          reason: 'called',
+          toCurrentHome: true,
+        });
+        if (!r.ok) throw new Error(r.text);
+        return this.uiSnapshot();
+      }
+      if (method === 'followLifeHome') {
+        const lifeTown = this.readLifeTownCity();
+        (this.cfg as { homeCity: string }).homeCity = '';
+        this.opts.persist?.({ homeCity: '' });
+        this.syncHomeCityIfChanged();
+        void this.syncHubJourneyProfile(true);
+        const snap = this.uiSnapshot();
+        const atLifeHomeStaying = Boolean(lifeTown && this.st.phase === 'staying' && this.st.hereId === lifeTown.id);
+        const notice = atLifeHomeStaying
+          ? `已清空固定出发地并跟随模拟鱼生（${lifeTown!.name}）。当前已在${lifeTown!.name}，可直接点「叫她回来」原地收程到家。`
+          : lifeTown
+            ? `已清空固定出发地并跟随模拟鱼生（${lifeTown.name}）。`
+            : '已清空固定出发地。';
+        return { ...snap, followLifeHomeNotice: notice };
+      }
       if (method === 'depart') {
         // 他按了「让她出发」。这里**不检查开关** —— 按钮只在开关打开时才出现，
         // 但真要绕过前端发这个请求也不该被静默吞掉：直接告诉他为什么不行。
@@ -1417,8 +1443,10 @@ export const webUiMethods: Record<string, any> = {
   /** 面板那一份数据。**只搬，不算** —— 见 `ui.ts` 顶部。 */
   uiSnapshot(): UiSnapshot {
     const now = this.worldNow();
-    const here = this.cityOrNull(this.st.hereId) ?? this.resolveHome().city;
-    const home = this.resolveHome().city;
+    const resolvedHome = this.resolveHome();
+    this.homeProblem = resolvedHome.problem;
+    const home = resolvedHome.city;
+    const here = this.cityOrNull(this.st.hereId) ?? home;
     const moment = localMoment(now, here.tz);
     const mode: UiSnapshot['mode'] = this.st.phase;
 
@@ -1742,6 +1770,7 @@ export const webUiMethods: Record<string, any> = {
       // 这一趟出发时的家；还没出发就是现在的家。
       tripHome: this.cityName(this.st.tripHomeId ?? this.st.homeId),
       homeChanged: !!this.st.tripHomeId && this.st.tripHomeId !== this.st.homeId,
+      homeConflict: this.homeConflictInfo(),
       speed: this.speedNow(),
       clockDriftMs: this.clockDriftMs(),
       /* 在城里挪动的那一段。不在路上就是 null —— 见 `onWayNow`。 */

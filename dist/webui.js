@@ -73,6 +73,16 @@ const TEXT = {
     syncing: '同步中…',
     syncTitle: '把她的日子拉回到你此刻。倍速不变，过一阵还会再拉开。',
     returnHome: '叫她回来',
+    returnToNewHome: '直接回新家（{city}）',
+    returnToNewHomeTitle: '跳过旧出发地，直接按当前回家方式返回新家。',
+    returningToNewHome: '正在回新家…',
+    homeConflictTitle: '出发地覆盖提醒',
+    homeConflictBody: '当前旅行家「出发地」固定填了「{cfg}」，已覆盖模拟鱼生常住城「{life}」；清空出发地即可自动跟随鱼生搬家。',
+    followLifeHomeBtn: '改为跟随模拟鱼生（{city}）',
+    followLifeHomeDoing: '切换中…',
+    followLifeHomeDone: '已清空固定出发地并改为跟随模拟鱼生。',
+    followLifeHomeFail: '切换失败',
+    homeConflictDismiss: '知道了',
     returnModeLabel: '回家方式',
     returnModeAsk: '回家：先问我',
     returnModeTravel: '回家：真实在途',
@@ -386,6 +396,16 @@ const TEXT = {
     syncing: 'Syncing…',
     syncTitle: 'Pull her day back to right now. The speed stays the same, so it will drift again.',
     returnHome: 'Call her home',
+    returnToNewHome: 'Return to new home ({city})',
+    returnToNewHomeTitle: 'Skip the old trip origin and return directly to the current home city.',
+    returningToNewHome: 'Returning to new home…',
+    homeConflictTitle: 'Home city override',
+    homeConflictBody: 'Journey home city is pinned to "{cfg}", overriding Simulated Fish Life town "{life}". Clear it to follow automatically.',
+    followLifeHomeBtn: 'Follow Fish Life ({city})',
+    followLifeHomeDoing: 'Switching…',
+    followLifeHomeDone: 'Pinned home city cleared; now following Simulated Fish Life.',
+    followLifeHomeFail: 'Failed to switch',
+    homeConflictDismiss: 'Got it',
     returnModeLabel: 'Return mode',
     returnModeAsk: 'Return: ask me',
     returnModeTravel: 'Return: travel',
@@ -1510,6 +1530,10 @@ const panels = {
         head.append(left, right);
 
         const homeBox = el('section', 'jr-home');
+        const conflictBox = el('section', 'jr-conflict');
+        conflictBox.setAttribute('role', 'status');
+        conflictBox.hidden = true;
+        let followNotice = '';
         const alertBox = el('section', 'jr-alert');
         alertBox.setAttribute('role', 'alert');
         alertBox.hidden = true;
@@ -1673,7 +1697,7 @@ const panels = {
             .finally(() => { planAdd.disabled = false; });
         });
 
-        app.append(head, errBanner, alertBox, askBox, announceBox, homeBox, rideBox, commuteBox, guide, legBox, facts, planBox, schedBox, meetBox, nextBox, helpBox, foot, fbSlot);
+        app.append(head, errBanner, conflictBox, alertBox, askBox, announceBox, homeBox, rideBox, commuteBox, guide, legBox, facts, planBox, schedBox, meetBox, nextBox, helpBox, foot, fbSlot);
 
         const render = (s) => {
           errBanner.hidden = true;
@@ -1859,9 +1883,89 @@ const panels = {
               });
             }, { signal: ctx.signal });
             gap.append(backBtn);
+
+            if (s.homeChanged && s.home) {
+              const newHomeLabel = fill(T.returnToNewHome, { city: s.home });
+              const toNewHomeBtn = el('button', 'jr-recall jr-recall-newhome', newHomeLabel);
+              toNewHomeBtn.type = 'button';
+              toNewHomeBtn.title = T.returnToNewHomeTitle;
+              toNewHomeBtn.addEventListener('click', () => {
+                toNewHomeBtn.disabled = true;
+                toNewHomeBtn.textContent = T.returningToNewHome;
+                const modeArg = modeSel.value === 'travel' || modeSel.value === 'instant' ? modeSel.value : undefined;
+                ctx.invoke('returnToNewHome', modeArg ? [modeArg] : []).then(render).catch((e) => {
+                  toNewHomeBtn.disabled = false;
+                  toNewHomeBtn.textContent = newHomeLabel;
+                  errBanner.replaceChildren(
+                    el('p', 'jr-alert-title', T.err),
+                    el('p', 'jr-alert-body', (e && e.message) ? String(e.message) : why(T, e)),
+                  );
+                  errBanner.hidden = false;
+                });
+              }, { signal: ctx.signal });
+              gap.append(toNewHomeBtn);
+            }
           }
           status.textContent = T[STATUS_KEY[s.mode] || 'statusUnknown'];
           status.dataset.mode = s.mode;
+
+          /* ---- 出发地硬覆盖鱼生常住城警示条 ---- */
+          conflictBox.replaceChildren();
+          if (s.homeConflict && s.homeConflict.cfgHome && s.homeConflict.lifeHome) {
+            followNotice = '';
+            conflictBox.hidden = false;
+            conflictBox.dataset.kind = 'warn';
+            const row = el('div', 'jr-conflict-row');
+            const textWrap = el('div', 'jr-conflict-text');
+            textWrap.append(
+              el('p', 'jr-conflict-title', T.homeConflictTitle),
+              el('p', 'jr-conflict-body', fill(T.homeConflictBody, {
+                cfg: s.homeConflict.cfgHome,
+                life: s.homeConflict.lifeHome,
+              })),
+            );
+            const btnLabel = fill(T.followLifeHomeBtn, { city: s.homeConflict.lifeHome });
+            const followBtn = el('button', 'jr-conflict-btn', btnLabel);
+            followBtn.type = 'button';
+            followBtn.addEventListener('click', () => {
+              followBtn.disabled = true;
+              followBtn.textContent = T.followLifeHomeDoing;
+              ctx.invoke('followLifeHome').then((res) => {
+                followNotice = (res && typeof res.followLifeHomeNotice === 'string' && res.followLifeHomeNotice)
+                  ? res.followLifeHomeNotice
+                  : T.followLifeHomeDone;
+                render(res);
+              }).catch((e) => {
+                followBtn.disabled = false;
+                followBtn.textContent = btnLabel;
+                errBanner.replaceChildren(
+                  el('p', 'jr-alert-title', T.followLifeHomeFail),
+                  el('p', 'jr-alert-body', (e && e.message) ? String(e.message) : why(T, e)),
+                );
+                errBanner.hidden = false;
+              });
+            }, { signal: ctx.signal });
+            row.append(textWrap, followBtn);
+            conflictBox.append(row);
+          } else if (followNotice) {
+            conflictBox.hidden = false;
+            conflictBox.dataset.kind = 'done';
+            const row = el('div', 'jr-conflict-row');
+            const textWrap = el('div', 'jr-conflict-text');
+            textWrap.append(el('p', 'jr-conflict-body', followNotice));
+            const okBtn = el('button', 'jr-conflict-btn', T.homeConflictDismiss);
+            okBtn.type = 'button';
+            okBtn.addEventListener('click', () => {
+              followNotice = '';
+              conflictBox.hidden = true;
+              conflictBox.replaceChildren();
+            }, { signal: ctx.signal });
+            row.append(textWrap, okBtn);
+            conflictBox.append(row);
+          } else {
+            conflictBox.hidden = true;
+            delete conflictBox.dataset.kind;
+          }
 
           /* ---- 她在等他点头 ---- */
           askBox.replaceChildren();
