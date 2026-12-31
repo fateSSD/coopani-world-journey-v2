@@ -1,5 +1,14 @@
 # 更新日志
 
+## 2.24.0 — 2026-12-31（关西三城全补齐与第 268 城奈良、12 城住宿治本、18 城坐标校准与高德/单 37 自愈加固）
+
+- **新增/补齐：关西三城全补齐与第 268 城奈良**（`src/geo/cities.ts`、`src/geo/pilgrim.ts`、`src/geo/season.ts`、`data/city-play.json`、`data-research/foreign-enrich.json`、`site/pets.html`、`cloud/sight-cf/src/pets-page.js`、`package.json`）：总城市数由 267 增至 268，新增奈良（`nara`）完整城市、景点、食单、节庆与四档住宿数据；大阪架构修正为大都市，补齐大阪与京都景点外观（`SPOT_LOOK`）、元数据（`SPOT_META`）、食单与节庆，完整保留京都无民航无港口设定与大阪樱花句；同步更新 `site/pets.html` 与 `cloud/sight-cf/src/pets-page.js` 为 268 城双向 1:1。
+- **修：昆明与 12 座严重偏远/跨城错配城住宿治本**（`data/hotel-facts.json`、`tools/fetch-hotel-facts.mjs`）：昆明住宿迁回五华核心区，同步实采替换全部 12 座严重偏远或跨城错配城市（含大理、克鲁姆洛夫精品真店替换），共 13 城 156 家真实酒店、4 档齐全。
+- **修：18 座国内主城坐标校准**（`src/geo/cities.ts`）：将 18 座国内主城基准坐标校准回传统老城与核心游览区，消除周边景点与住宿选点偏移。
+- **修：高德国内兜底升级坐标半径检索与远郊拦截**（`src/geo/hotels.ts`、`tools/fetch-hotel-facts.mjs`）：高德国内住宿兜底由城市关键词升级为坐标半径 `place/around` 检索，新增 `>10 km` 远郊店拦截（兼顾市中心老站不误杀），`CACHE_VERSION` 升至 `4` 以自动刷新旧远郊缓存。
+- **修：单 37 老存档旧远郊店安全自愈**（`src/world-plan.ts`、`src/mail-trip.ts`）：加载旧档发现已失效远郊店时安全切回新实采核心店并无条件重算 `feel`，完整保留 `pendingConsumeDateKeys`、`leaveRefundAttempts` 与在途守卫，做到零双扣、零丢账、零误退差。
+- **兼容/校验**：`ENV_PROMPT.md` 与 `2.23.4` 保持 0 字节 diff；`site/pets.html` 与 `cloud/sight-cf/src/pets-page.js` 268 城双向 1:1 校验通过；`node --check dist/webui.js` 通过；新增 `test/kansai-and-hotel-loc.test.mjs`，13 份重点回归测试全绿（313/313 通过、0 失败、0 跳过），另 4 份城市/别名回归测试全绿（22/22 通过）。
+
 ## 2.23.4 — 2026-12-31（热搬家实时同步、回家解死锁与出发地覆盖一键自愈）
 
 - **修：热搬家实时同步与 Hub 去重键补齐**（`src/world.ts`、`src/world-social.ts`）：在 `tick()` 阶段分支前调用 `syncHomeCityIfChanged()`，只要 `homeId` 或 `hereId` 确有变化即落盘并立即触发 `syncHubJourneyProfile(true)`；保持 `settleHome()` 落户瞬间 `hereId` 为本趟出发城、`tripHomeId = null` 的既有契约，由紧接着的 `tick()` 自动追齐新家并推 Hub；`syncHubJourneyProfile()` 去重 `key` 补入 `home.id`，避免搬家变更被 15 分钟去重窗口吞掉。
