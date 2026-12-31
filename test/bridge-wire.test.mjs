@@ -138,12 +138,12 @@ test('日记：段落进文件，重写同一天不重复', () => {
   w.settleRides();
 
   w.writeDiary('今天在龙门石窟站了很久。');
-  const first = readFileSync(join(dir, 'diary', '2026-11.md'), 'utf8');
+  const first = readFileSync(join(dir, 'journey-diary', '2026-11.md'), 'utf8');
   assert.equal(first.includes('叫了 1 次车'), true);
   assert.equal(first.includes('龙门石窟'), true);
 
   w.writeDiary('今天在龙门石窟站了很久，石头上还留着刀痕。');
-  const again = readFileSync(join(dir, 'diary', '2026-11.md'), 'utf8');
+  const again = readFileSync(join(dir, 'journey-diary', '2026-11.md'), 'utf8');
   assert.equal(again.split('叫了 1 次车').length - 1, 1, '重写一次不能变成两段');
   assert.equal(again.includes('石头上还留着刀痕'), true, '正文该更新');
 });
@@ -154,7 +154,7 @@ test('日记：开关关掉就不写那一段', () => {
   w.settleRides();
 
   w.writeDiary('今天哪儿也没去。');
-  const text = readFileSync(join(dir, 'diary', '2026-11.md'), 'utf8');
+  const text = readFileSync(join(dir, 'journey-diary', '2026-11.md'), 'utf8');
   assert.equal(text.includes('叫了 1 次车'), false);
 });
 

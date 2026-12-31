@@ -20,6 +20,7 @@ import {
   existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import { migrateLegacyFile } from './data-migration.ts';
 
 /**
  * 这张照片的提示词执行回执（IPC/1 P6）。
@@ -135,7 +136,8 @@ export class PhotoBook {
   private gen = 0;
 
   constructor(private readonly dir: string) {
-    this.file = join(dir, 'photos.json');
+    this.file = join(dir, 'journey-photos.json');
+    migrateLegacyFile(this.file, join(dir, 'photos.json'));
     this.load();
   }
 

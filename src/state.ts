@@ -20,6 +20,7 @@ import {
   existsSync, mkdirSync, readFileSync, renameSync, writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import { migrateLegacyFile } from './data-migration.ts';
 import type { Journey } from './plan/journey.ts';
 import { cityById, cityByName } from './geo/cities.ts';
 import type { ModeId } from './geo/modes.ts';
@@ -264,7 +265,7 @@ export interface OwnerPlanSegment {
   /** 想去的地方 / 想做的事（自由文字，比如「坐一次地中海邮轮」）。 */
   readonly spot: string;
   readonly note: string;
-  /** 谁提的：`owner` = 主人写的，`both` = 一起商量的。 */
+  /** 谁提的：`owner` = 用户写的，`both` = 一起商量的。 */
   readonly source: 'owner' | 'both';
   readonly createdAt: string;
 }
@@ -863,7 +864,7 @@ export interface TripState {
    */
   planPatches: PlanPatch[];
   /**
-   * 主人和她一起商量的行程（2026-12-05，读者建议）。
+   * 用户和她一起商量的行程（2026-12-05，读者建议）。
    *
    * 只写「想去哪、待几天、想做什么」，**不是传送指令**：面板不给「立刻就送她去」，
    * 她读到之后自己决定什么时候排进行程。判据见 `world-webui.ts` 面板注释 ——
@@ -1538,7 +1539,8 @@ export class StateStore {
   private readonly file: string;
 
   constructor(private readonly dir: string) {
-    this.file = join(dir, 'state.json');
+    this.file = join(dir, 'journey-state.json');
+    migrateLegacyFile(this.file, join(dir, 'state.json'));
   }
 
   /**

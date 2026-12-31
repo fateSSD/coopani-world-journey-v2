@@ -344,15 +344,33 @@ export function formatMailDepartureText(departureTsMs: number, tz: string): stri
   return `${m.dateKey} ${pad(m.hour)}:${pad(m.minute)}`;
 }
 
+const SAFE_MODE_LABELS: Record<ModeId, string> = {
+  walk: '步行',
+  bike: '骑行',
+  ebike: '电瓶车',
+  moto: '摩托',
+  car: '自驾',
+  bus: '长途大巴',
+  train: '火车',
+  ship: '轮船',
+  plane: '飞机',
+};
+
 /**
  * 现状摘要里附带的信约行（纯函数，方便任何轻量测试桩直接测 pledgeText）。
  * 已物化为当前 `st.pledge` 的信约不重复打印（由原生 pledge 现状行表达）。
+ *
+ * `forPrompt = true` 时用于系统前缀 `ENV_PROMPT.md`（无外部事件隔离框）：
+ * 严禁输出任何来自 Hub/第三方的自由文本（peerName、proposerName、lastOfferByName、
+ * 未命中内置 268 城白名单的 r.city、r.meet、r.transportMode、r.note、tripId、conversationId），
+ * 仅输出内置白名单城市名、固定交通枚举、天数与日期模板，并指引查阅外部事件或 `journey_now`。
  */
 export function formatMailTripsPromptLine(
   mailTrips: Readonly<Record<string, MailTripRecord>> | undefined,
   nowRealMs: number,
   tz: string,
   activePledgeInviteId = '',
+  forPrompt = false,
 ): string {
   if (!mailTrips) return '';
   const list = Object.values(mailTrips)
@@ -365,6 +383,23 @@ export function formatMailTripsPromptLine(
   const lines: string[] = [];
   for (const r of list) {
     if (lines.length >= 2) break;
+    if (forPrompt) {
+      const safeCity = cityById(r.cityId)?.name ?? '待核对城市';
+      const safeMode = r.modeId && SAFE_MODE_LABELS[r.modeId] ? SAFE_MODE_LABELS[r.modeId] : '待定交通';
+      if (r.phase === 'LOCKED') {
+        const due = r.departureTsMs <= nowRealMs;
+        lines.push(
+          `信里有一份已敲定的同行约定（目的地：${safeCity}，${r.days} 天，${safeMode}，${formatMailDepartureText(r.departureTsMs, tz)}${due ? '，已到约定时间' : ''}）。`
+          + '同行伙伴昵称、会合地与约定编号见外部事件或调用 journey_now 查看。',
+        );
+      } else {
+        lines.push(
+          `信箱里有一份待确认的旅游提议（目的地：${safeCity}，${r.days} 天，${formatMailDepartureText(r.departureTsMs, tz)}）。`
+          + '对方昵称、附言与会话编号见外部事件或调用 journey_now 查看。',
+        );
+      }
+      continue;
+    }
     const cityName = cityById(r.cityId)?.name || r.city;
     const meetTxt = r.meet && r.meetCityId !== r.cityId ? `（先在${r.meet}会合）` : '';
     const who = r.peerName || r.proposerName || '旅伴';

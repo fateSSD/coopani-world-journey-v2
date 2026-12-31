@@ -27,6 +27,7 @@ import { planDay, fmtHour, pickFood, CAR_TIERS, type DayPlan, type BeatKind } fr
 import { banterWith, bondWith, partWith, stayWith, travelWith } from './mate-talk.ts';
 import type { Pilgrim } from './geo/pilgrim.ts';
 import { actionsPrompt } from './pet-vocab.ts';
+import { migrateLegacyFile } from './data-migration.ts';
 import { VersionCheck } from './version-check.ts';
 import { AMAP_KEY_NAME, IMAGE_KEY_NAME, adoptKey, readKey, type KeyPorts } from './secrets.ts';
 import {
@@ -465,7 +466,9 @@ export const socialMethods: Record<string, any> = {
    * 会退化成旧行为 —— 比不认领强，至少本机这个值存下来之后就不再变。
    */
   meetUid(): string {
-    const local = join(this.opts.dataDir, 'meet-uid.txt');
+    const local = join(this.opts.dataDir, 'journey-meet-uid.txt');
+    // 老用户平滑迁移：复制旧 meet-uid.txt 到 journey-meet-uid.txt，保留旧文件供未升级的协同扩展只读兼容
+    migrateLegacyFile(local, join(this.opts.dataDir, 'meet-uid.txt'), { copyOnly: true });
     try {
       const mine = readFileSync(local, 'utf8').trim();
       if (/^[a-f0-9]{20,64}$/i.test(mine)) return mine;

@@ -251,7 +251,7 @@ test('全新空目录启动：哪怕 start() 写出了 state.json，也算首装
   const d = mkdtempSync(join(tmpdir(), 'un-world-fresh-'));
   const host = deferredHost();
   const world = await startWorld(d, host);
-  assert.equal(existsSync(join(d, 'state.json')), true, '前提：start() 已经写出 state.json');
+  assert.equal(existsSync(join(d, 'journey-state.json')), true, '前提：start() 已经写出 journey-state.json');
   assert.equal(updates(host).length, 0, '全新安装不该播报');
   assert.equal(state(d).lastAnnouncedVersion, PKG_VERSION);
   await world.stop();

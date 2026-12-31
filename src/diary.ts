@@ -32,6 +32,7 @@ import {
   existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import { migrateLegacyDir } from './data-migration.ts';
 import { cityById } from './geo/cities.ts';
 
 export interface DiaryEntry {
@@ -168,7 +169,8 @@ export class DiaryStore {
   private cache = new Map<string, DiaryEntry>();
 
   constructor(dataDir: string) {
-    this.local = join(dataDir, 'diary');
+    this.local = join(dataDir, 'journey-diary');
+    migrateLegacyDir(this.local, join(dataDir, 'diary'));
     this.dir = this.local;
     this.health = { dir: this.local, ok: true, problem: null, notice: null };
   }

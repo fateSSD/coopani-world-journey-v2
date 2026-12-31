@@ -22,7 +22,6 @@
  * 字段缺了，一律返回 null，旅行照走，只是少一层联想。
  */
 import { readFileSync, statSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { CITIES, type City } from './geo/cities.ts';
 
@@ -36,35 +35,16 @@ export interface NowPlaying {
 const STALE_MS = 5 * 60_000;
 
 /**
- * 快照可能存在的地方，按可能性排序。
- *
- * `dataDir` 是这一个 World 的目录（`<core>/data/home/<bot>/data`），
- * 而 music 写的是 core 的 `<core>/data/tmp/` —— 也就是从这儿往上两层再进 tmp。
- * 这个相对关系属于宿主目录结构，不是我们说了算，所以**每个候选都会试**，
- * 拿不到就往下试，一个也没有就返回 null。宁可能试错几个路径，不要静默失效。
+ * 仅允许在当前部署共享 `<dataDir>` 内部读取音乐播放只读投影，
+ * 严禁向上跨出 `<dataDir>` 遍历宿主目录或探测系统临时目录。
  */
 export function snapshotPaths(dataDir?: string): string[] {
-  const out: string[] = [];
-  if (dataDir) {
-    /*
-     * **不要数层级。** 我第一版写死「往上两层」（`../../tmp`），算出的是
-     * `<core>/data/home/tmp` —— 差一层，白改。而「World 目录比 core data 深几层」
-     * 是宿主的目录约定，不是我们说了算，随时可能变。
-     *
-     * 所以从 World 目录开始一层层往上爬，每层都试一次 `<那层>/tmp/coopani-nowplaying.json`，
-     * 最多五层。命中哪个用哪个，都不中就当没装音乐扩展。
-     */
-    let dir = resolve(dataDir);
-    for (let i = 0; i < 5; i++) {
-      const parent = resolve(dir, '..');
-      if (parent === dir) break;   // 到盘根了，别再往上
-      dir = parent;
-      out.push(join(dir, 'tmp', 'coopani-nowplaying.json'));
-    }
-  }
-  // music ≤ 0.5.5：系统临时目录。Windows 上就是 %TEMP%。
-  out.push(join(tmpdir(), 'coopani-nowplaying.json'));
-  return out;
+  if (!dataDir || !dataDir.trim()) return [];
+  const root = resolve(dataDir);
+  return [
+    join(root, 'coopani-nowplaying.json'),
+    join(root, 'music-nowplaying.json'),
+  ];
 }
 
 /** 候选里最新的那个还没过期的。都过期或都不在 → null。 */

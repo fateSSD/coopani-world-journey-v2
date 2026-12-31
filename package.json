@@ -2,7 +2,7 @@
   "name": "coopani-world-journey",
   "version": "2.24.0",
   "type": "module",
-  "description": "大肥鱼环游世界（需 Coopani 0.2.22+）· 268城实时旅行，出行住宿经济调优、城镇出行折扣联动、总服一键填入与模块化多模型提示词编辑器，与模拟鱼生双向联动。（需 Coopani 0.2.22+｜QQ 群 284525159）",
+  "description": "大肥鱼环游世界（需 Coopani 0.2.22+）· 268 座真实城市实时旅行 World，内置本地时区、日出日落与实景天气、特色出行与旅拍提示词中心，零硬依赖离线可玩。（QQ 群 284525159）",
   "author": {
     "name": "Mr.Q"
   },
@@ -40,23 +40,31 @@
     "api": 6,
     "displayName": "大肥鱼环游世界",
     "icon": "assets/icon.png",
+    "screenshots": [
+      "assets/screenshots/01-world-tour.webp",
+      "assets/screenshots/02-268-cities.webp",
+      "assets/screenshots/03-postcards-prompts.webp",
+      "assets/screenshots/04-online-encounter.webp",
+      "assets/screenshots/05-ecosystem-sync.webp"
+    ],
     "describe": "describe.json",
     "webUiClient": "dist/webui.js",
     "webUiStyle": "dist/webui.css",
     "tags": [
-      "apps",
+      "internet",
       "companion",
       "memory",
-      "creative"
+      "creative",
+      "high-cost"
     ],
     "locales": {
       "zh": {
         "displayName": "大肥鱼环游世界",
-        "description": "让桌宠从你所在城市出发，背上包出门旅行（需 Coopani 0.2.22+｜QQ 群 284525159）。\n\n- **本机双人同行**：加入多人客厅不会自动参加旅行。旧旅票无法确认唯一旅伴时，暂停执行，请原双方重新约定。\n- **出行住宿经济再平衡与城镇折扣联动**：下调长途与市内交通费率、每日餐饮与国内外住宿基准，结合「模拟鱼生」城邦出行折扣倍率（`travel_fare_mult`）动态计价，让旅途更亲民；未配总服时首页完整展示地址并支持复制与一键填入。\n- **Coopanion Hub v1.3 双轨联机**：支持 `hubUrl` 热配置（推荐 `https://hub.cooppetsjourney.top`），与「模拟鱼生」共用 `<dataDir>/coopanion-hub-auth.json` 身份并自动认领老服 `meet-uid`，提供全时段同城查重、显式认领、云端足迹、路标与同行私信解锁。\n- **景区特色体验、游轮玩法与双开联动**：支持高空热气球、双层缆车、登山小火车与城市夜游；同时启用「模拟鱼生」时自动同步驾照门禁与真实时钟生病静养期，凌晨到站按真实到站时刻当晚直接入住酒店。\n- **模块化多模型生图提示词系统（原作者：frost77r）与账本联动**：内置「提示词」管理页签（含多模型方案、历史回滚、模块化提示词组装、AI 草稿差异审阅、实时场景预览与测试生图）、旅费双开关持久化记忆、白昼光线防误黄昏护栏，并对接「一起听歌」种草城市与「鱼鱼出行」打车记账。"
+        "description": "让你的桌宠从你所在城市出发，背起行囊真正走出屏幕去环游世界。距离、时区、日出日落与实景天气按真实地球坐标推演，到站后按当地时间吃饭、逛景、挑酒店、写日记，零硬依赖离线也能完整运行。（需 Coopani 0.2.22+｜问题反馈：GitHub Issues 或 QQ 群 284525159）\n\n- **268 座真实城市与自然节律**：覆盖中国全境、东亚（含关西大阪/京都/奈良等）、东南亚及欧美澳名城；内置当地时区、NOAA 精准日出日落、八档气候体感与实采酒店库，未填密钥也能通过 Open-Meteo 获取全球实景天气。\n- **自主规划与特色出行体验**：支持步行、自驾、房车、高铁、轮船/主题游轮与民航等九种交通方式，体验高空热气球、双层缆车、登山小火车与城市夜游；默认由桌宠自主决定是否动身，也可切换「出发前先问我」或自动节奏。\n- **旅拍明信片与模块化提示词中心（原作者：frost77r）**：支持 OpenAI 兼容、豆包、千问、Gemini 与本地 ComfyUI 多后端出图；内置「提示词」管理页签，提供多模型方案切换、历史快照回滚、20 组模块化提示词组装、草稿差异审阅与测试生图。\n- **可选双轨联机与同城偶遇**：默认纯本地单机运行；按需填入 Hub 总服（推荐 `https://hub.cooppetsjourney.top`）或自建碰面服后，可开启全时段同城偶遇、云端足迹、城市路标、结伴邀约与同行明信片。\n- **零硬依赖与透明说明**：不依赖任何其他 World 扩展，单独安装即可 100% 完整体验；同时安装「模拟鱼生」「鱼鱼出行」「双宠同居」「一起听歌」时，仅通过 `<dataDir>` 约定的只读投影或单向票据文件做可选软联动（缺失时零报错）。默认零配置联网端点仅包含只读公共服务：`api.open-meteo.com`（天气）、`nominatim.openstreetmap.org`（境外酒店兜底）、`hub.cooppetsjourney.top/v1/releases` 与 `registry.npmjs.org`（只读版本检查，可在设置中关闭更新播报）。"
       },
       "en": {
         "displayName": "Big Fish World Tour",
-        "description": "Real-time travel companion across 268 real cities (Needs Coopani 0.2.22+ · QQ group 284525159).\n\n- **Local Duo trips**: Joining a lounge does not enroll anyone in a trip. If a ticket has conflicting companion details, the original pair can make a new agreement.\n- **Rebalanced Travel Economy & Town Fare Buffs**: Lowers intercity/in-city fares, daily meal costs, and lodging prices across 268 cities, while applying Simulated Fish Life's `travel_fare_mult` town buff and adding one-click copy & Hub URL auto-fill.\n- **Coopanion Hub v1.3 Dual-Track Online**: Optional `hubUrl` hot config (recommended `https://hub.cooppetsjourney.top`) shares identity (`coopanion-hub-auth.json`) with Simulated Fish Life, claims legacy `meet-uid`, adds all-slot companion discovery, explicit invite acknowledgment, cloud footprints/cards/profiles, and unlocks direct fish-to-fish postcards after traveling together.\n- **Modular & Multi-Model Image Prompt Editor (Original Author: frost77r)**: Adds a dedicated prompt manager tab with per-model profile switching, snapshots & rollback, modular prompt assembly (20 default modules + AI draft review), live preview, and test generation.\n- **Autonomous trips & cross-extension sync**: Syncs license gates, real-clock sick rest status, locations, trip gigs, budgets (with persisted self-pay preferences), and visual references with Simulated Fish Life; works with Listen With Me and Fish Ride."
+        "description": "Send your desktop companion out on a real-time journey around the globe. Travel durations, local timezones, NOAA sunrise/sunset, climate sensations, and real weather follow real Earth coordinates—arriving in new cities to dine, explore, check into hotels, and write journals, fully playable offline with zero hard dependencies. (Requires Coopani 0.2.22+ · Feedback: GitHub Issues)\n\n- **268 Real Cities & Living Rhythm**: Covers China, East Asia (including Osaka, Kyoto, and Nara), Southeast Asia, Europe, the Americas, and Oceania with local timezones, NOAA sunrise/sunset, curated hotel facts, and keyless global weather via Open-Meteo.\n- **Autonomous Routing & Signature Rides**: Choose across nine travel modes—from trains, flights, road trips, and campervans to themed ocean cruises—plus hot-air balloons, cable cars, mountain railways, and night tours, with configurable autonomous or ask-first departure.\n- **Travel Postcards & Modular Prompt Center (Original Author: frost77r)**: Supports OpenAI-compatible, Doubao, Qwen, Gemini, and local ComfyUI backends, with a dedicated Prompt Manager for per-model profiles, snapshot rollback, 20-module prompt assembly, diff review, and test generation.\n- **Optional Online Encounters**: Runs 100% offline/local by default. Optionally configure Coopanion Hub (`https://hub.cooppetsjourney.top`) or a self-hosted meet server to unlock city encounters, cloud footprints, signposts, companion invites, and post-trip postcards.\n- **Standalone & Transparent by Design**: Zero hard dependencies on any other World extension; when installed alongside Simulated Fish Life, Fish Ride, Local Duo, or Listen With Me, it optionally exchanges read-only projections or single-direction ticket files inside `<dataDir>` with graceful fallback. Default zero-config read-only endpoints: `api.open-meteo.com` (weather), `nominatim.openstreetmap.org` (overseas hotel fallback), and `hub.cooppetsjourney.top/v1/releases` / `registry.npmjs.org` (version check; notices toggleable in settings)."
       }
     }
   },
@@ -64,9 +72,10 @@
     "src",
     "data",
     "dist",
-    "assets",
-    "site",
-    "docs",
+    "assets/icon.png",
+    "assets/screenshots",
+    "docs/BRIDGE.md",
+    "docs/RV_RENTAL_BRIDGE.md",
     "ENV_PROMPT.md",
     "README.md",
     "CHANGELOG.md",

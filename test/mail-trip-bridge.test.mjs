@@ -238,7 +238,7 @@ test('inbox 消费：两台独立 Journey 各自拉取收敛、处理后才 ack�
     assert.equal(b.w.persist(), true, 'B 状态落盘成功');
     const bReload = makeJourney(hub, 'b-reload', 'pet_b', '阿乙');
     try {
-      writeFileSync(join(bReload.dataDir, 'state.json'), readFileSync(join(b.dataDir, 'state.json'), 'utf8'), 'utf8');
+      writeFileSync(join(bReload.dataDir, 'journey-state.json'), readFileSync(join(b.dataDir, 'journey-state.json'), 'utf8'), 'utf8');
       const loaded = bReload.w.store.load('lanzhou');
       assert.equal(loaded.problem, null, loaded.problem || '');
       bReload.w.st = loaded.state;

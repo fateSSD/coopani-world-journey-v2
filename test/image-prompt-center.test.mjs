@@ -32,8 +32,10 @@ const PNG_B64 = Buffer.from([
 
 function seedCenter(dir) {
   mkdirSync(join(dir, 'journey-prompt-editor', 'v2', 'published'), { recursive: true });
-  copyFileSync(join(EXAMPLE, 'active.json'), join(dir, 'journey-prompt-editor', 'v2', 'active.json'));
-  copyFileSync(join(EXAMPLE, 'published', `${REL}.json`), join(dir, 'journey-prompt-editor', 'v2', 'published', `${REL}.json`));
+  // 统一 LF 写出，避免 Windows git autocrlf 检出导致固定 fixture 的 SHA-256 校验失败
+  const copyLf = (src, dst) => writeFileSync(dst, readFileSync(src, 'utf8').replace(/\r\n/g, '\n'), 'utf8');
+  copyLf(join(EXAMPLE, 'active.json'), join(dir, 'journey-prompt-editor', 'v2', 'active.json'));
+  copyLf(join(EXAMPLE, 'published', `${REL}.json`), join(dir, 'journey-prompt-editor', 'v2', 'published', `${REL}.json`));
 }
 
 function makeHost() {
@@ -545,7 +547,7 @@ test('15. album.regen 在 center+current 下拒绝无 sceneSnapshot 的早期照
     seedCenter(dir);
     const w = await makeWorld(dir, { imagePromptSource: 'center' });
     const legacyHandle = 'log:legacy-no-snap.png';
-    writeFileSync(join(dir, 'photos.json'), JSON.stringify([{
+    writeFileSync(join(dir, 'journey-photos.json'), JSON.stringify([{
       handle: legacyHandle,
       title: '老照片',
       cityName: '兰州',

@@ -972,7 +972,7 @@ export const PROMPT_EDITOR_TOOL_DECLS = [
   {
     name: 'journey_prompt_preview',
     description:
-      '修改并预览对比『大肥鱼环游世界』生图提示词（仅限 imageStyle、imageCast、imageStyleCast）。省略字段表示保持原值，传空字符串 "" 表示清空。默认将本次修改暂存为草稿（stage=true），便于主人确认后直接调用 journey_prompt_save 保存；不传字段时可查看当前待保存草稿的对比；传 discardDraft=true 可清空草稿。',
+      '修改并预览对比『大肥鱼环游世界』生图提示词（仅限 imageStyle、imageCast、imageStyleCast）。省略字段表示保持原值，传空字符串 "" 表示清空。默认将本次修改暂存为草稿（stage=true），便于用户确认后直接调用 journey_prompt_save 保存；不传字段时可查看当前待保存草稿的对比；传 discardDraft=true 可清空草稿。',
     parameters: {
       type: 'object',
       properties: {
@@ -1257,7 +1257,7 @@ export const PROMPT_EDITOR_TOOL_DECLS = [
   },
   {
     name: 'journey_prompt_modules_read',
-    description: '读取『大肥鱼环游世界』当前模块化生图提示词配置、允许的参数规范及待主人审阅的 AI 模块草稿（含 revision 乐观锁指纹）。修改模块前须先调用。',
+    description: '读取『大肥鱼环游世界』当前模块化生图提示词配置、允许的参数规范及待用户审阅的 AI 模块草稿（含 revision 乐观锁指纹）。修改模块前须先调用。',
     parameters: {
       type: 'object',
       properties: {},
@@ -1271,7 +1271,7 @@ export const PROMPT_EDITOR_TOOL_DECLS = [
   },
   {
     name: 'journey_prompt_modules_stage',
-    description: '按 journey_prompt_modules_read 返回的 revision 乐观锁暂存模块化生图提示词改动（增删改、重排模块）到待审阅草稿，由主人在面板查看差异后决定是否保存生效。已有模块支持部分字段修改；新增模块需提供全部可编辑字段。',
+    description: '按 journey_prompt_modules_read 返回的 revision 乐观锁暂存模块化生图提示词改动（增删改、重排模块）到待审阅草稿，由用户在面板查看差异后决定是否保存生效。已有模块支持部分字段修改；新增模块需提供全部可编辑字段。',
     parameters: {
       type: 'object',
       required: ['revision'],
@@ -1315,7 +1315,7 @@ export const PROMPT_EDITOR_TOOL_DECLS = [
     },
     tags: ['write'] as const,
     summary: {
-      zh: '暂存模块化提示词草稿改动，交给主人审阅。',
+      zh: '暂存模块化提示词草稿改动，交给用户审阅。',
       en: 'Stage modular prompt draft changes for owner review.',
     },
   },

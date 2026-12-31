@@ -58,7 +58,7 @@ test('云盘里有一份没人认领的 uid：沿用，本机身份不变', asyn
   const uid = await boot(data, cloud);
   assert.equal(uid, OLD_UID, '老身份没被接过来 —— 池子里会凭空多一只陌生的鱼');
   // 落到本机：之后这台机器不再依赖云盘那个文件
-  assert.equal(readFileSync(join(data, 'meet-uid.txt'), 'utf8').trim(), OLD_UID);
+  assert.equal(readFileSync(join(data, 'journey-meet-uid.txt'), 'utf8').trim(), OLD_UID);
   // 认领标记写上，另一台才知道「这个已被占」
   assert.ok(readFileSync(join(cloud, 'meet-uid.owner'), 'utf8').trim().length > 0, '没写认领标记');
 });
@@ -89,5 +89,5 @@ test('没设云盘目录：照旧在本机生成一个', async () => {
   const data = mkdtempSync(join(tmpdir(), 'jr-data-'));
   const uid = await boot(data, '');
   assert.match(uid, /^[a-f0-9]{24}$/i, `uid 形状不对：${uid}`);
-  assert.equal(readFileSync(join(data, 'meet-uid.txt'), 'utf8').trim(), uid);
+  assert.equal(readFileSync(join(data, 'journey-meet-uid.txt'), 'utf8').trim(), uid);
 });

@@ -486,11 +486,11 @@ test('时钟结算必须落盘：ensureClock 改完状态要 persist', () => {
     now: () => new Date('2026-11-08T04:00:00Z'),
   });
   w.ensureClock();
-  const disk1 = JSON.parse(readFileSync(join(dir, 'state.json'), 'utf8'));
+  const disk1 = JSON.parse(readFileSync(join(dir, 'journey-state.json'), 'utf8'));
   assert.equal(disk1.clock?.speed, 1, '建基准时没有写盘');
   cfg.speed = 24;
   w.ensureClock();
-  const disk2 = JSON.parse(readFileSync(join(dir, 'state.json'), 'utf8'));
+  const disk2 = JSON.parse(readFileSync(join(dir, 'journey-state.json'), 'utf8'));
   assert.equal(disk2.clock?.speed, 24, '换挡结算后没有把新 speed 写进 state.json');
 });
 
@@ -1458,24 +1458,21 @@ test('班次：写进句子里是中文语序', () => {
 const nowSnap = (title, artist = '王力宏', status = 'Playing') =>
   JSON.stringify({ ts: Date.now(), sessions: [{ app: 'QQMusic.exe', status, title, artist }] });
 
-test('听歌联动：music 0.5.6 之后快照搬到 core 的 tmp/ 下，要能找到', async () => {
-  // 2026-10-31 实测踩到：music 把 -Out 改到 <core>/data/tmp/，我们还在读 %TEMP%，
-  // 读到的是七小时前那份残留 —— 用户在放《爱错》，她收到的是空，而且全链路没有一处报错。
+test('听歌联动：仅在 dataDir 内读取播放快照，严禁向上越界遍历父目录', async () => {
   const { mkdtempSync, mkdirSync, writeFileSync } = await import('node:fs');
   const root = mkdtempSync(join(tmpdir(), 'np-'));
   const worldDir = join(root, 'data', 'home', 'companion', 'data');
-  const musicTmp = join(root, 'data', 'tmp');
   mkdirSync(worldDir, { recursive: true });
-  mkdirSync(musicTmp, { recursive: true });
-  writeFileSync(join(musicTmp, 'coopani-nowplaying.json'), nowSnap('爱错'), 'utf8');
+  writeFileSync(join(worldDir, 'coopani-nowplaying.json'), nowSnap('爱错'), 'utf8');
 
   const paths = snapshotPaths(worldDir);
   assert.ok(
-    paths.some((p) => p.includes(join('data', 'tmp', 'coopani-nowplaying.json'))),
-    '候选路径里没有 core 的 tmp/',
+    paths.some((p) => p.endsWith(join('data', 'coopani-nowplaying.json'))),
+    '候选路径应包含 dataDir 内的 coopani-nowplaying.json',
   );
+  assert.equal(paths.some((p) => p.includes(join('data', 'tmp', 'coopani-nowplaying.json'))), false, '严禁跨出 dataDir 遍历父目录 tmp/');
   const got = readNowPlaying(worldDir);
-  assert.ok(got, '放在 core tmp/ 里的快照没读到');
+  assert.ok(got, '放在 dataDir 里的快照没读到');
   assert.equal(got.title, '爱错');
 });
 
@@ -2121,10 +2118,9 @@ test('巡礼：一个地点可以挂多部，但每条都得说清是哪个场�
   assert.equal(scenes.size, act.pilgrim.works.length, '两部作品用了同一句描述');
 });
 
-test('反馈邮箱：默认指向作者，清空则不显示', async () => {
+test('反馈地址：默认指向 GitHub Issues，清空则不显示', async () => {
   const { JOURNEY_DEFAULTS } = await import('../src/config.ts');
-  // 默认是作者本人 —— 装了就能报，不用先去设置里翻。清空则不显示那一栏。
-  assert.equal(JOURNEY_DEFAULTS().feedbackEmail, '623263325@qq.com');
+  assert.equal(JOURNEY_DEFAULTS().feedbackEmail, 'https://github.com/fateSSD/coopani-world-journey-v2/issues');
 });
 
 
@@ -2491,10 +2487,10 @@ test('日记：一个月只开一个文件，两天都在里面，新的在顶�
   store.write(entryOf('2026-11-01', '东京', '第一天，下小雨。'));
   store.write(entryOf('2026-11-02', '大阪', '第二天，新干线。'));
 
-  const files = readdirSync(join(dir, 'diary')).filter((n) => n.endsWith('.md'));
+  const files = readdirSync(join(dir, 'journey-diary')).filter((n) => n.endsWith('.md'));
   assert.deepEqual(files, ['2026-11.md'], '两天必须落在同一个文件里');
 
-  const text = readFileSync(join(dir, 'diary', '2026-11.md'), 'utf8');
+  const text = readFileSync(join(dir, 'journey-diary', '2026-11.md'), 'utf8');
   assert.match(text, /^# 2026 年 11 月 · 旅行日记/, '月文件要有个能一眼看懂的标题');
   assert.ok(text.indexOf('date: 2026-11-02') < text.indexOf('date: 2026-11-01'), '新的在上面');
 
@@ -2513,15 +2509,15 @@ test('日记：同一天改写会覆盖，但旧内容先留一份进 _bak', asy
   store.write(entryOf('2026-11-05', '京都', '改口之后的版本。'));
 
   assert.equal(store.read('2026-11-05').body, '改口之后的版本。');
-  const baks = readdirSync(join(dir, 'diary', '_bak')).filter((n) => n.startsWith('2026-11-05-'));
+  const baks = readdirSync(join(dir, 'journey-diary', '_bak')).filter((n) => n.startsWith('2026-11-05-'));
   assert.equal(baks.length, 1, '旧版本要留一份，世界时间回退时它可能是另一座城市的记录');
-  assert.match(readFileSync(join(dir, 'diary', '_bak', baks[0]), 'utf8'), /原来的版本/);
+  assert.match(readFileSync(join(dir, 'journey-diary', '_bak', baks[0]), 'utf8'), /原来的版本/);
 });
 
 test('日记：旧的一天一篇能读，迁移后并进月文件、旧文件进 _bak/legacy', async () => {
   const { mkdtempSync, readdirSync, writeFileSync, existsSync } = await import('node:fs');
   const dir = mkdtempSync(join(tmpdir(), 'diary-legacy-'));
-  const legacy = join(dir, 'diary');
+  const legacy = join(dir, 'journey-diary');
   const { mkdirSync } = await import('node:fs');
   mkdirSync(legacy, { recursive: true });
   writeFileSync(join(legacy, '2026-10-31.md'), [
@@ -2554,7 +2550,7 @@ test('日记：同步盘的冲突副本里那几天也要能读到', async () =>
   store.write(entryOf('2026-11-01', '东京', '这台机器写的。'));
 
   // 另一台机器写出的冲突副本：OneDrive 会给它加后缀
-  const copy = join(dir, 'diary', '2026-11-笔记本.md');
+  const copy = join(dir, 'journey-diary', '2026-11-笔记本.md');
   writeFileSync(copy, [
     '# 2026 年 11 月 · 旅行日记',
     '',
@@ -2747,7 +2743,7 @@ test('日记：这个月的文件读不出来时，宁可这次不写，也不�
    */
   const { mkdtempSync, mkdirSync, readdirSync } = await import('node:fs');
   const dir = mkdtempSync(join(tmpdir(), 'diary-eisdir-'));
-  mkdirSync(join(dir, 'diary', '2026-11.md'), { recursive: true });
+  mkdirSync(join(dir, 'journey-diary', '2026-11.md'), { recursive: true });
 
   const store = new DiaryStore(dir);
   store.configure('');
@@ -2755,24 +2751,24 @@ test('日记：这个月的文件读不出来时，宁可这次不写，也不�
 
   assert.ok(r.problem, '读不出来还报成功 —— 那就是静默丢数据');
   // 原来那个"文件"必须原样还在，不能被写穿
-  assert.ok(readdirSync(join(dir, 'diary')).includes('2026-11.md'));
+  assert.ok(readdirSync(join(dir, 'journey-diary')).includes('2026-11.md'));
 });
 
 test('日记：月文件有内容却一条都解析不出来，覆盖前先整份留底', async () => {
   const { mkdtempSync, mkdirSync, writeFileSync, readdirSync, readFileSync } = await import('node:fs');
   const dir = mkdtempSync(join(tmpdir(), 'diary-garbled-'));
-  mkdirSync(join(dir, 'diary'), { recursive: true });
+  mkdirSync(join(dir, 'journey-diary'), { recursive: true });
   const junk = '这是我手写的一段话，没有 --- 元信息，解析不出来的那种。\n';
-  writeFileSync(join(dir, 'diary', '2026-11.md'), junk, 'utf8');
+  writeFileSync(join(dir, 'journey-diary', '2026-11.md'), junk, 'utf8');
 
   const store = new DiaryStore(dir);
   store.configure('');
   const r = store.write(entryOf('2026-11-05', '京都', '今天照常写。'));
   assert.equal(r.problem, null);
 
-  const baks = readdirSync(join(dir, 'diary', '_bak')).filter((n) => n.startsWith('2026-11-unreadable-'));
+  const baks = readdirSync(join(dir, 'journey-diary', '_bak')).filter((n) => n.startsWith('2026-11-unreadable-'));
   assert.equal(baks.length, 1, '覆盖之前没留底 —— 那段手写的话就没了');
-  assert.match(readFileSync(join(dir, 'diary', '_bak', baks[0]), 'utf8'), /手写的一段话/);
+  assert.match(readFileSync(join(dir, 'journey-diary', '_bak', baks[0]), 'utf8'), /手写的一段话/);
 
   // 新的一天要正常写进去
   assert.equal(store.read('2026-11-05').body, '今天照常写。');
@@ -2786,7 +2782,7 @@ test('旅行记忆：目标文件坏掉时先改名留底，别直接覆盖', as
   const { mkdtempSync, writeFileSync, readdirSync } = await import('node:fs');
   const data = mkdtempSync(join(tmpdir(), 'jrm-bad-'));
   const sync = mkdtempSync(join(tmpdir(), 'jrm-bad-sync-'));
-  writeFileSync(join(sync, 'travel-memory.json'), '{ 这不是 JSON', 'utf8');
+  writeFileSync(join(sync, 'journey-travel-memory.json'), '{ 这不是 JSON', 'utf8');
 
   const store = new TravelMemoryStore(data);
   store.configure(sync);
@@ -2804,7 +2800,7 @@ test('日记：一次迁一堆旧文件（换机器拷回来的那种），不�
    */
   const { mkdtempSync, mkdirSync, writeFileSync, readdirSync } = await import('node:fs');
   const dir = mkdtempSync(join(tmpdir(), 'diary-bulk-'));
-  const leg = join(dir, 'diary');
+  const leg = join(dir, 'journey-diary');
   mkdirSync(leg, { recursive: true });
 
   const day = (d) => `${d}\n`;

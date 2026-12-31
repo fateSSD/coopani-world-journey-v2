@@ -976,7 +976,8 @@ function feedbackSection(T, s, ctx) {
    */
   if (!mail) return null;
 
-  /** 一封信：收件人 + 主题 + 正文，粘到邮件里三段都在。 */
+  const isUrl = /^https?:\/\//i.test(mail);
+  /** 一封反馈模板：标题 + 正文，粘到 Issue 或邮件里都直接可用。 */
   const compose = (kind) => {
     const isPlace = kind === 'place';
     const subject = `[大肥鱼环游世界 v${s.version}] ${isPlace ? T.fbPlace : T.fbBug}`;
@@ -987,7 +988,7 @@ function feedbackSection(T, s, ctx) {
       '——',
       `版本 ${s.version}｜她当时在 ${s.place.name}｜${s.dateKey}`,
     ].join('\n');
-    return `收件人：${mail}\n主题：${subject}\n\n${body}`;
+    return isUrl ? `反馈地址：${mail}\n标题：${subject}\n\n${body}` : `收件人：${mail}\n主题：${subject}\n\n${body}`;
   };
 
   const box = el('section', 'jr-fb');
@@ -1021,11 +1022,11 @@ function feedbackSection(T, s, ctx) {
   }, { signal: ctx.signal });
   addr.append(copy);
   /*
-   * 网页邮箱走 https，宿主会交给系统浏览器打开 —— 这是唯一能真的点出去的一类链接。
-   * 只放 QQ 邮箱：收件地址本来就是 QQ 的，跳别家还得再登录一次。
+   * 外链仅走 https，宿主交给系统浏览器打开；默认指向项目 GitHub Issues，
+   * 若用户填了自定义 https 地址则直接打开该地址。
    */
-  const open = el('a', 'jr-linkbtn', T.fbOpen);
-  open.href = 'https://mail.qq.com/';
+  const open = el('a', 'jr-linkbtn', isUrl ? (String(ctx.language || 'zh').startsWith('zh') ? '打开反馈页' : 'Open Issues') : T.fbOpen);
+  open.href = isUrl ? mail : 'https://github.com/fateSSD/coopani-world-journey-v2/issues';
   open.target = '_blank';
   open.rel = 'noreferrer';
   addr.append(open);

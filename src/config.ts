@@ -662,10 +662,9 @@ export const JOURNEY_DEFAULTS = (): JourneyConfigSection => ({
   imageDirector: 'template',
   imageEnabled: true,
   /*
-   * 作者本人收反馈的地址。写成字面量而不是读 package.json 的 author 字段：
-   * `author` 里是名字不是邮箱，而这里要的就是一个能发信的地方。
+   * 默认反馈入口（GitHub Issues）；可自定义为其他 https 链接或邮箱，清空则面板隐藏反馈栏。
    */
-  feedbackEmail: '623263325@qq.com',
+  feedbackEmail: 'https://github.com/fateSSD/coopani-world-journey-v2/issues',
   promptAutoSwitch: true,
   promptMaxSnapshots: 30,
   allowModelEditPrompts: false,
@@ -1122,12 +1121,12 @@ export function journeyConfigGroups(): ConfigGroup[] {
       schema: {
         type: 'object',
         title: '反馈',
-        description: '面板最下面那一栏发给谁。默认是作者，想换个收件的就改这里；清空则不显示。',
+        description: '面板底部反馈栏的目标地址（默认指向项目 GitHub Issues，也可改为自定义链接或邮箱；清空则不显示）。',
         properties: {
           'worlds.journey.feedbackEmail': {
             type: 'string',
-            title: '反馈邮箱',
-            description: '面板底部那一栏「说两句」发给谁 —— 报 bug、提想加的地方，点开是一封已经写好的信，带着版本和她当时在哪儿。清空就不显示这一栏。',
+            title: '反馈地址',
+            description: '支持 GitHub Issues 链接或邮箱地址；留空时隐藏面板底部的反馈入口。',
           },
         },
       },

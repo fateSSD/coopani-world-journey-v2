@@ -14,6 +14,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { migrateLegacyFile } from './data-migration.ts';
 
 /** 时间轴上的一条。`kind` 给前端挑颜色，不给它猜语义。 */
 export interface UiTimelineItem {
@@ -447,7 +448,8 @@ export class UiStore {
   private data: UiFile = { guideSeenAt: null, guideVersion: 0 };
 
   constructor(dir: string) {
-    this.file = join(dir, 'ui.json');
+    this.file = join(dir, 'journey-ui.json');
+    migrateLegacyFile(this.file, join(dir, 'ui.json'));
     this.load();
   }
 

@@ -243,7 +243,7 @@ export const webUiMethods: Record<string, any> = {
           { name: 'journey.home', description: '出发地。身体基准以它为参照；**不代表她的来历**（她不在那儿长大，提示词里明写了不许编）。' },
           { name: 'journey.homeFeel', description: '出发地那边的体感（干湿、风、海拔、温差），由城市数据算出来。' },
           { name: 'journey.diary', description: '日记目录。' },
-          { name: 'journey.actions', description: '当前这套立绘认识的动作名（从 figure.json 现读）。' },
+          { name: 'journey.actions', description: '当前形象动作书写规范（不包含词表本身）。' },
           { name: 'journey.promptProfileCount', description: '已保存的多模型生图提示词方案数。' },
           { name: 'journey.promptSnapshotCount', description: '生图提示词历史备份快照数。' },
           { name: 'journey.promptAutoSwitch', description: '切换生图模型时是否自动套用对应提示词方案。' },
@@ -255,16 +255,18 @@ export const webUiMethods: Record<string, any> = {
           key: 'journey.state',
           label: '当前行程与状态',
           kind: 'disk',
-          location: join(this.opts.dataDir, 'state.json'),
+          location: join(this.opts.dataDir, 'journey-state.json'),
           danger: true,
           note: '清除后下次启动会从出发地重新规划旅程，不会影响已写的日记文件。',
           stat: () => {
-            const fp = join(this.opts.dataDir, 'state.json');
+            const fp = join(this.opts.dataDir, 'journey-state.json');
             return existsSync(fp) ? `${Math.max(1, Math.ceil(statSync(fp).size / 1024))} KB（${this.st.phase}）` : '未生成';
           },
           clear: () => {
-            const fp = join(this.opts.dataDir, 'state.json');
+            const fp = join(this.opts.dataDir, 'journey-state.json');
             if (existsSync(fp)) unlinkSync(fp);
+            const legacyFp = join(this.opts.dataDir, 'state.json');
+            if (existsSync(legacyFp)) unlinkSync(legacyFp);
             const pubFp = join(this.opts.dataDir, PUBLIC_FILE);
             if (existsSync(pubFp)) unlinkSync(pubFp);
             const home = this.resolveHome().city;
@@ -289,7 +291,7 @@ export const webUiMethods: Record<string, any> = {
           key: 'journey.photos',
           label: '旅途相册索引',
           kind: 'disk',
-          location: join(this.opts.dataDir, 'photos.json'),
+          location: join(this.opts.dataDir, 'journey-photos.json'),
           danger: true,
           note: '清空扩展内相册记录索引（宿主媒体库中的原图文件不受影响）。',
           stat: () => `${this.photos.count()} 张`,
@@ -331,7 +333,7 @@ export const webUiMethods: Record<string, any> = {
               pets: {},
               taste: emptyTaste(),
             };
-            if (existsSync(join(this.opts.dataDir, 'state.json'))) {
+            if (existsSync(join(this.opts.dataDir, 'journey-state.json')) || existsSync(join(this.opts.dataDir, 'state.json'))) {
               this.store.save(this.st);
             }
             this.writePublic();

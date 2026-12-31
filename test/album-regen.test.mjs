@@ -83,7 +83,7 @@ test('J21/J22：写盘失败时内存与磁盘一起回滚，补拍不留下删�
   book.add(rec('log:other.png', { dateKey: '2026-11-09' }));
   book.add(rec('log:old.png'));
   const before = book.list().map((p) => p.handle);
-  const file = join(dir, 'photos.json');
+  const file = join(dir, 'journey-photos.json');
   const raw = readFileSync(file, 'utf8');
   book.save = () => { throw new Error('mock disk full'); };
 

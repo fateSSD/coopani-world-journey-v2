@@ -162,7 +162,6 @@ test('payFromLife 默认关闭，且通过 journey-prefs.json 沿用用户已修
   const w1 = new JourneyWorld({
     ...opts(dir, { payFromLife: true }),
     persist: (p) => patches.push(p),
-    hasExplicitConfigKey: () => true,
   });
   await w1.start(host);
   assert.equal(existsSync(join(dir, 'journey-prefs.json')), true);
@@ -177,7 +176,6 @@ test('payFromLife 默认关闭，且通过 journey-prefs.json 沿用用户已修
     botName: '大肥鱼',
     now: () => new Date('2026-11-15T09:00:00Z'),
     persist: (p) => patches.push(p),
-    hasExplicitConfigKey: () => false,
   });
   await w2.start(host);
   assert.equal(cfg2.payFromLife, true, '缺失配置键时应沿用历史选择 true');

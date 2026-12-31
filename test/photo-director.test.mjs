@@ -186,7 +186,7 @@ test('方案 A（journey_photo prompt）：直接按自写完整画面词生图�
     // 绝不混入旧模板拼接词（如 胶片颗粒 / 轻微过曝 / 远处散着几个很小的行人）
     assert.doesNotMatch(sentPrompt, /胶片颗粒|轻微过曝|很小的行人/);
     assert.equal(events.filter((e) => e.type === 'journey.photo').length, 1);
-    const book = JSON.parse(readFileSync(join(dir, 'photos.json'), 'utf8'));
+    const book = JSON.parse(readFileSync(join(dir, 'journey-photos.json'), 'utf8'));
     assert.equal(book.items[0].prompt, sentPrompt);
   } finally {
     await api.close();

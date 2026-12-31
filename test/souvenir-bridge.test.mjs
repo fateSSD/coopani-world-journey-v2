@@ -66,7 +66,7 @@ async function boot({
     world,
     events,
     pub: () => readJson(join(dir, PUBLIC_FILE)),
-    disk: () => readJson(join(dir, 'state.json')),
+    disk: () => readJson(join(dir, 'journey-state.json')),
     stop: async () => {
       globalThis.fetch = origFetch;
       await world.stop?.();

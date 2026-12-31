@@ -31,6 +31,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { migrateLegacyFile } from './data-migration.ts';
 
 /**
  * 对某个伙伴的印象 —— 一起走过几次、上次什么时候、她怎么看这个人。
@@ -133,7 +134,8 @@ export interface MemoryFields {
   readonly taste?: TasteMap;
 }
 
-const FILE = 'travel-memory.json';
+const FILE = 'journey-travel-memory.json';
+const LEGACY_FILE = 'travel-memory.json';
 
 const uniq = (list: readonly unknown[]): string[] => {
   const out: string[] = [];
@@ -378,6 +380,7 @@ export class TravelMemoryStore {
 
   constructor(dataDir: string) {
     this.local = join(dataDir, FILE);
+    migrateLegacyFile(this.local, join(dataDir, LEGACY_FILE));
   }
 
   /**
@@ -396,12 +399,13 @@ export class TravelMemoryStore {
    * 彻底清理本机与同步盘目录中的旅行记忆文件（含冲突副本，不吞删除异常）。
    */
   clear(): void {
-    const targets = new Set<string>([this.local]);
+    const targets = new Set<string>([this.local, join(this.local, '..', LEGACY_FILE)]);
     if (this.dir) {
       targets.add(join(this.dir, FILE));
+      targets.add(join(this.dir, LEGACY_FILE));
       if (existsSync(this.dir)) {
         for (const n of readdirSync(this.dir)) {
-          if (!/^travel-memory[^\\/]*\.json$/.test(n) || n.includes('.bad.')) continue;
+          if (!/^(?:journey-)?travel-memory[^\\/]*\.json$/.test(n) || n.includes('.bad.')) continue;
           targets.add(join(this.dir, n));
         }
       }
@@ -458,7 +462,7 @@ export class TravelMemoryStore {
     try { names = readdirSync(dir); } catch { return null; }
     const cands: { path: string; mtime: number }[] = [];
     for (const n of names) {
-      if (!/^travel-memory[^\\/]*\.json$/.test(n)) continue;
+      if (!/^(?:journey-)?travel-memory[^\\/]*\.json$/.test(n)) continue;
       if (n.includes('.bad.')) continue;   // 留底的坏文件不参与
       const p = join(dir, n);
       try {

@@ -28,11 +28,13 @@
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { migrateLegacyFile } from './data-migration.ts';
 
 /** 最多留几条。卡 30 天过期，这一段够覆盖。 */
 const MAX = 20;
 
-const FILE = 'party-log.json';
+const FILE = 'journey-party-log.json';
+const LEGACY_FILE = 'party-log.json';
 
 export interface PartyEntry {
   /** 邀约编号，16 位 hex。取卡的钥匙。 */
@@ -48,7 +50,9 @@ export interface PartyEntry {
 }
 
 export class PartyLog {
-  constructor(private readonly dir: string) {}
+  constructor(private readonly dir: string) {
+    migrateLegacyFile(join(this.dir, FILE), join(this.dir, LEGACY_FILE));
+  }
 
   private path(): string {
     return join(this.dir, FILE);

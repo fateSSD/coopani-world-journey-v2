@@ -38,6 +38,7 @@ import { readNowPlaying, songLine, cityMentioned, type NowPlaying } from './musi
 import { rollTrouble } from './easter.ts';
 import { makeSchedule, scheduleText } from './plan/timetable.ts';
 import { join, dirname, resolve } from 'node:path';
+import { migrateLegacyFile } from './data-migration.ts';
 import { planDay, fmtHour, pickFood, CAR_TIERS, type DayPlan, type BeatKind } from './plan/dayplan.ts';
 import { banterWith, bondWith, partWith, stayWith, travelWith } from './mate-talk.ts';
 import type { Pilgrim } from './geo/pilgrim.ts';
@@ -162,8 +163,6 @@ export interface JourneyWorldOptions {
   keys?: KeyPorts;
   /** 把迁移结果写回配置（清掉已经搬进 .env 的那一份）。不传就只在内存里生效。 */
   persist?: (patch: { amapKey?: string; imageKey?: string; payFromLife?: boolean }) => void;
-  /** 判断某配置键是否显式写在部署 config.json 中（用于区分用户显式修改与默认缺省）。 */
-  hasExplicitConfigKey?: (key: string) => boolean;
   /** 房车租赁文件桥超时/轮询覆写。**只给测试用** —— 生产环境走默认 4s/7.5s+0.5s 真实时钟窗口。 */
   rvBridgeTiming?: RvBridgeTimingOpts;
 }
@@ -517,24 +516,30 @@ export class JourneyWorld implements World {
      * 读取本身已经是「.env 优先、配置兜底」，所以第一次跑的老用户照常能用。
      */
     const amapKey = readKey(opts.keys ?? {}, AMAP_KEY_NAME, opts.cfg.amapKey);
+    const poiCachePath = join(opts.dataDir, 'journey-poi-cache.json');
+    migrateLegacyFile(poiCachePath, join(opts.dataDir, 'poi-cache.json'));
     this.hotels = new HotelDirectory(
       amapKey,
-      join(opts.dataDir, 'poi-cache.json'),
+      poiCachePath,
       (level, msg) => (level === 'warn' ? this.log?.warn(msg) : this.log?.info(msg)),
     );
     /*
      * 店名和酒店各存一份缓存：一个是往哪儿睡，一个是往哪儿吃，
      * 缓存键也不同（酒店按城，吃饭按「城 + 想吃什么」）—— 混在一张表里查不干净。
      */
+    const eateryCachePath = join(opts.dataDir, 'journey-eatery-cache.json');
+    migrateLegacyFile(eateryCachePath, join(opts.dataDir, 'eatery-cache.json'));
     this.eateries = new EateryDirectory(
       amapKey,
-      join(opts.dataDir, 'eatery-cache.json'),
+      eateryCachePath,
       (level, msg) => (level === 'warn' ? this.log?.warn(msg) : this.log?.info(msg)),
     );
     this.uiStore = new UiStore(opts.dataDir);
+    const weatherCachePath = join(opts.dataDir, 'journey-weather-cache.json');
+    migrateLegacyFile(weatherCachePath, join(opts.dataDir, 'weather-cache.json'));
     this.weather = new AmapWeather(
       amapKey,
-      join(opts.dataDir, 'weather-cache.json'),
+      weatherCachePath,
       (level, msg) => (level === 'warn' ? this.log?.warn(msg) : this.log?.info(msg)),
     );
     this.promptEditorStore = new PromptEditorStore(opts.dataDir, () => Number(this.cfg.promptMaxSnapshots ?? 30));
@@ -1051,7 +1056,8 @@ export class JourneyWorld implements World {
      * 更新播报要分得清「全新安装」和「老用户升级」。下面 `store.load` 和启动末尾的 `persist()`
      * 都会写出 `state.json`，所以这份「启动前有没有存档」必须现在记下来。
      */
-    const hadStateFile = existsSync(join(this.opts.dataDir, 'state.json'));
+    const hadStateFile = existsSync(join(this.opts.dataDir, 'journey-state.json'))
+      || existsSync(join(this.opts.dataDir, 'state.json'));
     const loaded = this.store.load(home.city.id);
     this.st = loaded.state;
     if (loaded.problem) host.log.warn(loaded.problem);
@@ -5288,27 +5294,24 @@ export class JourneyWorld implements World {
   }
 
   private syncPayFromLifePref(): void {
-    if (!this.opts.hasExplicitConfigKey) return;
-    const explicit = this.opts.hasExplicitConfigKey('payFromLife');
-    if (explicit) {
-      const val = Boolean(this.cfg.payFromLife);
-      this.savePayFromLifePref(val);
+    const curVal = Boolean(this.cfg.payFromLife);
+    // 非默认值（true）视为用户显式开启，直接记入 journey-prefs.json
+    if (curVal) {
+      this.savePayFromLifePref(true);
       return;
     }
     try {
       if (existsSync(this.prefsFile())) {
         const saved = JSON.parse(readFileSync(this.prefsFile(), 'utf8')) as { payFromLife?: unknown };
-        if (typeof saved?.payFromLife === 'boolean') {
-          this.cfg.payFromLife = saved.payFromLife;
-          this.opts.persist?.({ payFromLife: saved.payFromLife });
-          this.log?.info(`沿用你之前选好的「旅行花她的钱」设置（${saved.payFromLife ? '开启' : '关闭'}）。`);
+        if (saved?.payFromLife === true) {
+          this.cfg.payFromLife = true;
+          this.opts.persist?.({ payFromLife: true });
+          this.log?.info('沿用你之前选好的「旅行花她的钱」设置（开启）。');
           return;
         }
       }
     } catch { /* ignore broken prefs file */ }
-    const fallback = Boolean(this.cfg.payFromLife);
-    this.savePayFromLifePref(fallback);
-    this.opts.persist?.({ payFromLife: fallback });
+    this.savePayFromLifePref(false);
   }
 
   private warnIfPayFromLifeBlocked(): void {
@@ -6376,8 +6379,8 @@ export class JourneyWorld implements World {
         text: `跨城包车由「鱼鱼出行」接单，这里先不开启普通行程也不会重复扣路费（${from.name} → ${dest.name}，${srcHint} ${road.km} 公里）：\n`
           + `请改用鱼鱼出行依次调用（携带 \`service="charter"\`、\`to="${dest.name}"\`、\`toCityId="${dest.id}"\`、\`distanceKm=${road.km}\`）：\n`
           + `1. \`ride_quote\` 查跨城报价；\n`
-          + `2. \`ride_request\` 向主人申请；\n`
-          + `3. 主人同意后调用 \`ride_confirm\`（带 \`confirmCharter: true\`）。\n`
+          + `2. \`ride_request\` 向用户申请；\n`
+          + `3. 用户同意后调用 \`ride_confirm\`（带 \`confirmCharter: true\`）。\n`
           + `包车启动后环游世界会自动进入在途并在结束时结算与切城，请勿再重复调用 \`journey_go_to\`。`,
       };
     }

@@ -2116,7 +2116,29 @@ export const purseMethods: Record<string, any> = {
   },
 
 
-  nowSummary(): string {
+  nowSummary(opts?: { readonly forPrompt?: boolean }): string {
+    const forPrompt = Boolean(opts?.forPrompt);
+    const isBuiltinSpot = (city: City | null | undefined, spot?: string): boolean => {
+      const s = String(spot ?? '').trim();
+      if (!s || !city) return false;
+      if (city.spots.includes(s)) return true;
+      const casual = (city as { casualSpots?: readonly string[] }).casualSpots;
+      return Boolean(casual && casual.includes(s));
+    };
+    const safeBeatLabel = (b: Beat, city: City): string => {
+      switch (b.kind) {
+        case 'wake': return '起床';
+        case 'sunrise': return '看日出';
+        case 'breakfast': return '早饭';
+        case 'lunch': return '午饭';
+        case 'dinner': return '晚饭';
+        case 'hotel': return '回住处';
+        case 'night': return '晚间安排';
+        case 'commute': return '市内移动';
+        case 'activity': return isBuiltinSpot(city, b.spot) ? `逛${b.spot}` : '外出逛逛';
+        default: return '当地行程节点';
+      }
+    };
     const now = this.worldNow();
     const here = this.cityOrNull(this.st.hereId);
     if (!here) return '她现在的城市认不出来了，等下一轮重新安排。';
@@ -2164,7 +2186,7 @@ export const purseMethods: Record<string, any> = {
         ? '碰面服务器这会儿没连上，暂时不知道这一带还有谁。'
         : '',
       typeof this.withUserLine === 'function' ? this.withUserLine() : '',
-      this.pledgeText(now),
+      this.pledgeText(now, forPrompt),
       this.purseTravelLine(),
         /*
          * **赶路那天也要报日记欠账。**
@@ -2176,7 +2198,7 @@ export const purseMethods: Record<string, any> = {
          * 时区按**目的地**算：晚上落脚的、写日记的那一天，是到了那儿之后的一天。
          */
         this.diaryLine(now, to ?? here),
-        this.yesterdayDigestLine(to ?? here, now),
+        this.yesterdayDigestLine(to ?? here, now, forPrompt),
         this.currentNowPhotoTag(),
         homeConflictLine,
       ].filter(Boolean).join('\n') + `\n${NOW_TAIL}`;
@@ -2227,7 +2249,7 @@ export const purseMethods: Record<string, any> = {
          * 这一趟的一部分。
          */
         this.diaryLine(now, here),
-        this.yesterdayDigestLine(here, now),
+        this.yesterdayDigestLine(here, now, forPrompt),
         this.currentNowPhotoTag(),
         homeConflictLine,
       ].filter(Boolean).join('\n') + `\n${NOW_TAIL}`;
@@ -2352,9 +2374,13 @@ export const purseMethods: Record<string, any> = {
        * `lodgingLabel` 就是面板用的那个函数，两边从此同一句话。
        */
       plan
-        ? isReturnTransit
-          ? `中转落脚：${lodgingLabel(plan.lodging)}，${plan.lodging.price} 块左右。${plan.lodging.feel}${lifeBusy ? '等手头的事忙完再走。' : ''}`
-          : `今晚住：${lodgingLabel(plan.lodging)}，${plan.lodging.price} 块左右。${plan.lodging.feel}${lifeBusy ? '等手头的事忙完再回去。' : ''}`
+        ? forPrompt
+          ? isReturnTransit
+            ? `中转落脚：当地${plan.lodging.kind}，${plan.lodging.price} 块左右（具体店名调用 journey_now 查看）。${lifeBusy ? '等手头的事忙完再走。' : ''}`
+            : `今晚住：当地${plan.lodging.kind}，${plan.lodging.price} 块左右（具体店名调用 journey_now 查看）。${lifeBusy ? '等手头的事忙完再回去。' : ''}`
+          : isReturnTransit
+            ? `中转落脚：${lodgingLabel(plan.lodging)}，${plan.lodging.price} 块左右。${plan.lodging.feel}${lifeBusy ? '等手头的事忙完再走。' : ''}`
+            : `今晚住：${lodgingLabel(plan.lodging)}，${plan.lodging.price} 块左右。${plan.lodging.feel}${lifeBusy ? '等手头的事忙完再回去。' : ''}`
         : '',
       /*
        * **今天日记写了没**（2026-11-07）。
@@ -2370,7 +2396,7 @@ export const purseMethods: Record<string, any> = {
        * 中午看到「今天还没写」就动笔，那篇会写成半天的流水。
        */
       this.diaryLine(now, here, lifeBusy),
-      this.yesterdayDigestLine(here, now),
+      this.yesterdayDigestLine(here, now, forPrompt),
       this.cfg.waitMode
         ? `等你模式开着：${here.name}已过 ${this.stayDaysSoFar(now)} 晚，陪着逛过 ${this.effectiveStayDays(now)} 个有效日（单日累计满 ${Math.max(15, Math.min(240, Math.round(Number(this.cfg.waitDayMinMinutes) || 60)))} 分钟记 1 天）。`
         : '',
@@ -2411,13 +2437,19 @@ export const purseMethods: Record<string, any> = {
        * **只给事实，不写「拍照时该按这个」** —— 那是工具描述的事，混进来就成了命令。
        */
       nowAt
-        ? `此刻在${nowAt.spot ?? '外面逛'}${spotKindLine(nowAt.spot)}，算着待到 ${fmtHour(nowAt.until ?? 0)}。`
+        ? (forPrompt
+          ? `此刻在${isBuiltinSpot(here, nowAt.spot) ? nowAt.spot : '外面逛'}${isBuiltinSpot(here, nowAt.spot) ? spotKindLine(nowAt.spot) : ''}，算着待到 ${fmtHour(nowAt.until ?? 0)}。`
+          : `此刻在${nowAt.spot ?? '外面逛'}${spotKindLine(nowAt.spot)}，算着待到 ${fmtHour(nowAt.until ?? 0)}。`)
         : '',
       /*
        * **正在路上**。这一条要给出「还要几分钟」—— 只说「在路上」，
        * 她还是答不出用户最想知道的那个数。
        */
-      onWay ? `此刻在路上：${onWay.what}（${onWay.from} → ${onWay.to}，进度 ${onWay.progress}%，还要 ${onWay.leftMin} 分钟，预计 ${onWay.arriveAt} 到）。` : '',
+      onWay
+        ? (forPrompt
+          ? `此刻在路上（进度 ${onWay.progress}%，还要 ${onWay.leftMin} 分钟，预计 ${onWay.arriveAt} 到；具体路线调用 journey_now 查看）。`
+          : `此刻在路上：${onWay.what}（${onWay.from} → ${onWay.to}，进度 ${onWay.progress}%，还要 ${onWay.leftMin} 分钟，预计 ${onWay.arriveAt} 到）。`)
+        : '',
       /*
        * **这趟有车**（2026-11-06 补）。
        *
@@ -2465,12 +2497,12 @@ export const purseMethods: Record<string, any> = {
         }
         return '';
       })(),
-      this.todaySoFar(plan, moment.decimal, deferredByLife),
+      this.todaySoFar(plan, moment.decimal, deferredByLife, forPrompt, here),
       skippedEvening
-        ? `原定 ${fmtHour(skippedEvening.at)} ${cleanWhat(skippedEvening.what)}，手头的事还没忙完，这一段跟着往后顺延，等忙完再回去。`
+        ? `原定 ${fmtHour(skippedEvening.at)} ${forPrompt ? safeBeatLabel(skippedEvening, here) : cleanWhat(skippedEvening.what)}，手头的事还没忙完，这一段跟着往后顺延，等忙完再回去。`
         : '',
       next
-        ? `下一个点：${fmtHour(next.at)} ${cleanWhat(next.what)}。`
+        ? `下一个点：${fmtHour(next.at)} ${forPrompt ? safeBeatLabel(next, here) : cleanWhat(next.what)}。`
         : lifeBusy
           ? '手头的事还没忙完，回酒店和睡觉跟着往后顺延，等忙完再说。'
           : '今天的点都过完了，该睡了。',
@@ -2516,7 +2548,7 @@ export const purseMethods: Record<string, any> = {
             : `已定好今天动身：今天 08:00 后从${here.name}出发去${nextName}${nextMode ? `（${nextMode}）` : ''}；要改去别处可再定，不想走可用 journey_stay 留下。`;
         })()
         : '',
-      this.pledgeText(now),
+      this.pledgeText(now, forPrompt),
       this.songHint(now),
       this.st.wishes.length ? `想去还没去的：${this.st.wishes.map((id) => this.cityName(id)).join('、')}。` : '',
       /*
@@ -2556,7 +2588,7 @@ export const purseMethods: Record<string, any> = {
    * 所以现在：**去掉时间，去掉分号，只说去过哪儿、路上干了什么**。
    * 顺序天然在（她按先后说），但读起来是一句话，不是一张表。
    */
-  todaySoFar(plan: DayPlan | null, nowDecimal: number, deferredBeats?: ReadonlySet<Beat>): string {
+  todaySoFar(plan: DayPlan | null, nowDecimal: number, deferredBeats?: ReadonlySet<Beat>, forPrompt = false, cityForPrompt?: City): string {
     if (!plan) return '';
     const done = plan.beats.filter(
       (b) => b.at <= nowDecimal
@@ -2568,19 +2600,26 @@ export const purseMethods: Record<string, any> = {
 
     /* 地点：只取景点名，不要「上午，宏村」那种带时段前缀的写法。 */
     const spots: string[] = [];
+    const casual = (cityForPrompt as { casualSpots?: readonly string[] } | undefined)?.casualSpots;
     for (const b of done) {
+      if (forPrompt && b.kind !== 'activity') continue;
       const spot = String(b.spot ?? '').trim();
-      if (spot && !spots.includes(spot)) spots.push(spot);
+      if (!spot || spots.includes(spot)) continue;
+      if (forPrompt && cityForPrompt && !cityForPrompt.spots.includes(spot) && !(casual && casual.includes(spot))) continue;
+      spots.push(spot);
     }
     /*
      * 路上干的事：取每条的第一小句（「坐索道上去的，缆车在钢索上…」→「坐索道上去的」）。
      * 整句塞进去会变成一长串，读着就成流水账了。
+     * `forPrompt` 模式跳过 `beat`/`hotel` 文本片段，避免第三方酒店名/餐厅名/昵称进入系统前缀。
      */
-    const events = done
-      .filter((b) => b.kind === 'beat' || b.kind === 'hotel')
-      .map((b) => String(b.what).split(/[，,。]/)[0]!.trim())
-      .filter(Boolean)
-      .slice(-3);
+    const events = forPrompt
+      ? []
+      : done
+        .filter((b) => b.kind === 'beat' || b.kind === 'hotel')
+        .map((b) => String(b.what).split(/[，,。]/)[0]!.trim())
+        .filter(Boolean)
+        .slice(-3);
 
     /*
      * 多于四处时**保留开头那几处**，不截尾巴 ——
@@ -2623,7 +2662,7 @@ export const purseMethods: Record<string, any> = {
    * 仅当开启日记且存在尚未补写的前日日程摘要时注入一行客观素材；
    * 写完该日日记后 `!this.diary.read(d.dateKey)` 自动转假，立即退出上下文。
    */
-  yesterdayDigestLine(here: City, now: Date): string {
+  yesterdayDigestLine(here: City, now: Date, forPrompt = false): string {
     if (this.cfg.diaryEnabled === false) return '';
     if (this.st.phase === 'home' && this.lifeActive()) return '';
     const list = this.st.dayDigests;
@@ -2640,6 +2679,21 @@ export const purseMethods: Record<string, any> = {
       if (daysAgo < 1 || daysAgo > 3) continue;
       if (this.diary.read(d.dateKey)) continue;
       const parts: string[] = [];
+      if (forPrompt) {
+        const dCity = cityById(d.cityId);
+        const casual = (dCity as { casualSpots?: readonly string[] } | undefined)?.casualSpots;
+        const safeSpots = dCity
+          ? d.spots.filter((s) => dCity.spots.includes(s) || Boolean(casual && casual.includes(s)))
+          : [];
+        if (safeSpots.length) parts.push(`逛过 ${safeSpots.join('、')}`);
+        else if (d.spots.length) parts.push('逛过当地几处地方');
+        if (d.meals.length) parts.push('吃过当地餐食');
+        if (d.mate) parts.push('有同行伙伴在场');
+        if (!parts.length) continue;
+        const dayLabel = daysAgo === 1 ? '前一天' : `${daysAgo} 天前`;
+        const safeCityName = dCity?.name ?? '当地';
+        return `${dayLabel}（${d.dateKey}）在${safeCityName}${parts.join('，')}（那天的日记还没补写，详细店名与同伴昵称调用 journey_now 查看，补记直接传 \`dateKey="${d.dateKey}"\`）。`;
+      }
       if (d.spots.length) parts.push(`逛过 ${d.spots.join('、')}`);
       if (d.meals.length) {
         const cleanMeals = d.meals
@@ -2694,23 +2748,56 @@ export const purseMethods: Record<string, any> = {
    * **两处都要给**。只在目的地给的话，她坐两天车的那段时间里手上什么都没有，
    * 被问一句「你去哪儿、为什么」只能从很早以前的上下文里捞，捞不到就编。
    */
-  pledgeText(now: Date): string {
-    const base = this.basePledgeText(now);
+  pledgeText(now: Date, forPrompt = false): string {
+    const base = this.basePledgeText(now, forPrompt);
     const tz = this.cityOrNull(this.st.hereId)?.tz ?? this.resolveHome().city.tz;
     const mailLine = formatMailTripsPromptLine(
       this.st.mailTrips,
       this.realNow().getTime(),
       tz,
       this.st.pledge?.inviteId ?? '',
+      forPrompt,
     );
     return [base, mailLine].filter(Boolean).join('\n');
   },
 
-  basePledgeText(now: Date): string {
+  basePledgeText(now: Date, forPrompt = false): string {
     const p = this.activePledge(now);
     if (!p) return '';
-    const name = this.cityName(p.cityId);
-    const meetName = p.meetCityId ? this.cityName(p.meetCityId) : name;
+    const name = cityById(p.cityId)?.name ?? (forPrompt ? '目的地城市' : this.cityName(p.cityId));
+    const meetName = p.meetCityId ? (cityById(p.meetCityId)?.name ?? (forPrompt ? '会合城市' : this.cityName(p.meetCityId))) : name;
+    if (forPrompt) {
+      const statusText = p.partyCheck?.status === 'arrived'
+        ? '同伴已到达'
+        : p.partyCheck?.status === 'en_route'
+          ? '同伴正在路上'
+          : p.partyCheck?.status === 'stale'
+            ? '同伴已超过 24 小时未更新状态'
+            : p.partyCheck?.status === 'waiting'
+              ? '同伴尚未出发或未到达'
+              : '';
+      const hint = '（同行伙伴昵称与约定详情见外部事件或调用 journey_now 查看）';
+      if (isDuoPledge(p)) {
+        const reached = p.arrivedAt && this.st.hereId === p.cityId ? '你已到达。' : '';
+        return `有 1 份进行中的同行约定：去${name}待 ${p.days} 天。${reached}旅伴是否到场尚未确认。${hint}`;
+      }
+      if (p.meetCityId && !p.arrivedAt) {
+        if (p.meetArrivedAt) {
+          const waited = pledgeWaitDays(now, p);
+          const waitStr = waited > 0 ? `，已等 ${waited} 天` : '';
+          return `有 1 份进行中的同行约定：已到会合城${meetName}${waitStr}${statusText ? `（${statusText}）` : ''}，准备前往${name}待 ${p.days} 天。${hint}`;
+        }
+        return `有 1 份进行中的同行约定：正前往会合城${meetName}，再一起去${name}待 ${p.days} 天${statusText ? `（${statusText}）` : ''}。${hint}`;
+      }
+      if (!p.arrivedAt) {
+        return `有 1 份进行中的同行约定：去${name}待 ${p.days} 天（尚未到达${statusText ? `，${statusText}` : ''}）。${hint}`;
+      }
+      const ms = now.getTime() - Date.parse(p.arrivedAt);
+      const left = Math.ceil((p.days * 86_400_000 - ms) / 86_400_000);
+      if (this.st.hereId !== p.cityId) return `有 1 份进行中的同行约定：去${name}，尚未到达。${hint}`;
+      if (left <= 0) return `有 1 份进行中的同行约定：在${name}的 ${p.days} 天已待满。${hint}`;
+      return `有 1 份进行中的同行约定：正在${name}同行，${p.days} 天约还剩 ${left} 天。${hint}`;
+    }
     if (isDuoPledge(p)) {
       const reached = p.arrivedAt && this.st.hereId === p.cityId ? '你已到达。' : '';
       return `和${this.whoOfPledge(p)}约好去${name}待 ${p.days} 天。${reached}旅伴是否到场尚未确认。`;
@@ -2914,8 +3001,8 @@ export const purseMethods: Record<string, any> = {
       : '在目的地';
     return {
       'journey.version': PKG_VERSION,
-      'journey.status': `${phase}｜${here?.name ?? this.st.hereId}`,
-      'journey.now': this.nowSummary(),
+      'journey.status': `${phase}｜${here?.name ?? '未知城市'}`,
+      'journey.now': this.nowSummary({ forPrompt: true }),
       /*
        * **画面描述用哪种语言**（2026-11-18，zzy1053 报的）。
        *
