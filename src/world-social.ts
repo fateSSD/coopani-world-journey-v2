@@ -10,7 +10,7 @@ import { hostname } from 'node:os';
 import type {
   Logger, ToolDef, World, WorldHost, WorldWebUiDecl, TriggerMode, BlobInput, EventEnvelope, WorldLamp,
 } from 'cortico/core/types.ts';
-import { JOURNEY_ID, journeyConfigGroups, type JourneyConfigSection } from './config.ts';
+import { JOURNEY_ID, journeyConfigGroups, resolveDepartMode, type JourneyConfigSection } from './config.ts';
 import { cityByName, cityById, cityOfSpot, CITIES, terrainOf, type City } from './geo/cities.ts';
 import { spotKindLine } from './geo/spot-profile.ts';
 import { distanceKm } from './geo/distance.ts';
@@ -62,7 +62,7 @@ import { factsFor } from './geo/hotel-facts.ts';
 import { nightIn } from './geo/cities.ts';
 import { playLine } from './geo/city-play.ts';
 import { hotelNightOptions, spotRideOptions } from './plan/leisure.ts';
-import { StateStore, initialState, type TripState, type HomeReason, type Pledge, type PartyCheckStatus, type Ask, type CarTier, type PlanPatch } from './state.ts';
+import { StateStore, initialState, newAskId, type TripState, type HomeReason, type Pledge, type PartyCheckStatus, type Ask, type CarTier, type PlanPatch } from './state.ts';
 import {
   PENDING_DIR, PENDING_WARN_FILES, PUBLIC_FILE, LIVE_FILE,
   readPending, settle, publicSnapshot, rideParagraph, parseLive,
@@ -115,27 +115,120 @@ export async function resolveMeetOpt(self: any): Promise<MeetOptions | null> {
   return typeof self?.meetOptionsAsync === 'function' ? await self.meetOptionsAsync() : (self?.meetOptions?.() ?? null);
 }
 
+/** 纯下一站判定（无 `this` 依赖），供轻量桩与跨模块复核共用。 */
+export function pledgeStopOf(p: { cityId: string; meetCityId?: string; meetArrivedAt?: string | null }): string {
+  return p.meetCityId && !p.meetArrivedAt ? p.meetCityId : p.cityId;
+}
+
+/** 精确优先解析邀请方式为 ModeId（修复「长途汽车」误中 car）。 */
+export function resolveInviteModeId(word: string | undefined | null): ModeId | undefined {
+  const s = String(word ?? '').trim();
+  if (!s) return undefined;
+  return modeIdOf(s) ?? modeById(s as ModeId)?.id ?? undefined;
+}
+
+/** 完整段构造（跳过同 ID 段，不按 `km > 0` 跳过异 ID 同坐标别名城）。 */
+export function buildTripLegs(
+  from: City,
+  meetCity: City | null,
+  dest: City,
+  returnHome: City,
+): Array<{ from: City; to: City; km: number; crossBorder: boolean }> {
+  const legs: Array<{ from: City; to: City; km: number; crossBorder: boolean }> = [];
+  const add = (a: City, b: City) => {
+    if (a.id === b.id) return;
+    legs.push({ from: a, to: b, km: Math.round(distanceKm(a, b)), crossBorder: a.country !== b.country });
+  };
+  if (meetCity && meetCity.id !== from.id && meetCity.id !== dest.id) {
+    add(from, meetCity);
+    add(meetCity, dest);
+  } else {
+    add(from, dest);
+  }
+  add(dest, returnHome);
+  return legs;
+}
+
+/** 统一发约前置门禁纯函数（`inviteSomeone` 与 `inviteBoard().canPost` 唯一共源）。 */
+export function invitePostBlockerCore(ctx: Record<string, any>, now: Date): string {
+  const st = ctx?.st;
+  if (!st) return '状态未就绪，先稍等再发邀约。';
+  if (st.phase === 'traveling') return '她在路上，落地之后才发得出邀约';
+  if (st.returning) {
+    const why = st.returnReason === 'called' ? '（他叫回来的）' : '';
+    return `她正在往回走${why}，这会儿发邀约也去不成 —— 先到家再说。`;
+  }
+  if (st.work) {
+    const left = Math.max(1, Math.ceil((Date.parse(st.work.until) - now.getTime()) / 86_400_000));
+    return `她在打短工（${st.work.gig}），还有 ${left} 天 —— 这期间走不开，等工做完再发邀约。`;
+  }
+  if (st.phase === 'home' && typeof ctx.sickUntil === 'function') {
+    const sick = ctx.sickUntil();
+    const realNowMs = typeof ctx.realNow === 'function' ? ctx.realNow().getTime() : now.getTime();
+    if (sick && sick.untilMs > realNowMs) {
+      return `她这会儿在家生病静养（${sick.reason || '身体不适'}），最多只能在家照料菜园动植物，出不了家门 —— 等病好透了再发同行邀约。`;
+    }
+  }
+  if (st.phase === 'home' && typeof ctx.stillResting === 'function' && ctx.stillResting(now)) {
+    const restLabel = typeof ctx.restDayLabel === 'function' ? ctx.restDayLabel() : null;
+    return `她还在家歇着（${restLabel ?? '再过几天'}才动），这会儿发了也赶不上 —— 邀约 24 小时就过期。等歇完了再说。`;
+  }
+  if (typeof ctx.activePledge === 'function') {
+    const holding = ctx.activePledge(now);
+    if (holding) {
+      const who = typeof ctx.whoOfPledge === 'function' ? ctx.whoOfPledge(holding) : (holding.withPet || '对方');
+      const destName = typeof ctx.cityName === 'function' ? ctx.cityName(holding.cityId) : holding.cityId;
+      return `她已经答应过${who}了（去${destName}）。一趟里只守一个约定，先把那趟走完。`;
+    }
+  }
+  if (st.phase !== 'staying' && st.phase !== 'home') {
+    return '她这会儿不在能发邀约的状态，先等停稳再说。';
+  }
+  return '';
+}
+
+function claimBlockedNow(ctx: Record<string, any>, now: Date): boolean {
+  const st = ctx?.st;
+  if (!st) return true;
+  if (st.returning || st.phase === 'traveling' || st.work || st.pendingDepart) return true;
+  if (st.phase === 'home') {
+    if (typeof ctx.stillResting === 'function' && ctx.stillResting(now)) return true;
+    if (typeof ctx.sickUntil === 'function') {
+      const realNowMs = typeof ctx.realNow === 'function' ? ctx.realNow().getTime() : now.getTime();
+      const sick = ctx.sickUntil();
+      if (sick && sick.untilMs > realNowMs) return true;
+    }
+  }
+  return false;
+}
+
 /**
- * 单 41 退修：同行路线逐段检查（有路 + 禁飞 + 驾照 + 买得起），take/claim/发车同口径。
+ * 单 41 退修：同行路线逐段检查（有路 + 合并禁飞 + 驾照 + 买得起），take/claim/invite/发车同口径。
  * 独立函数便于只拷了部分方法的轻量桩也走同一套检查。
  */
 export function checkPledgeLegsCore(
   ctx: Record<string, any>,
   legs: Array<{ from: City; to: City; km: number; crossBorder?: boolean }>,
 ): { ok: boolean; error?: string } {
+  const noFlyWallet = typeof ctx.noFly === 'function' && Boolean(ctx.noFly());
+  const noFlyWilling = typeof ctx.travelWillingNoFly === 'function' && Boolean(ctx.travelWillingNoFly());
+  const forbidFly = noFlyWallet || noFlyWilling;
   for (const leg of legs) {
+    if (leg.from.id === leg.to.id) continue;
     if (!canTravel(leg.from, leg.to)) {
       return { ok: false, error: `${leg.to.name}从${leg.from.name}这儿去不了（隔着海，或者那边没有机场）` };
     }
     const cross = leg.crossBorder ?? (leg.from.country !== leg.to.country);
     const mode = pickMode(
-      leg.from, leg.to, leg.km, Math.random, ctx.isTight(), ctx.noFly(),
-      ctx.affordMode(leg.km, 0.5, cross, { from: leg.from, to: leg.to }),
+      leg.from, leg.to, leg.km, Math.random,
+      typeof ctx.isTight === 'function' ? ctx.isTight() : false,
+      forbidFly,
+      typeof ctx.affordMode === 'function' ? ctx.affordMode(leg.km, 0.5, cross, { from: leg.from, to: leg.to }) : undefined,
       typeof ctx.effectiveHasLicense === 'function' ? !ctx.effectiveHasLicense() : false,
       typeof ctx.effectiveLifeEnergy === 'function' ? ctx.effectiveLifeEnergy() : undefined,
     );
     if (!mode) {
-      const why = ctx.noFly() ? '禁飞/当前旅费档位不坐飞机，买不起飞机票' : '没合适的走法或买不起票';
+      const why = forbidFly ? '禁飞/当前旅费档位不坐飞机，买不起飞机票或无替代走法' : '没合适的走法或买不起票';
       return { ok: false, error: `${leg.from.name}→${leg.to.name}这一段眼下走不通（${why}）` };
     }
   }
@@ -143,6 +236,10 @@ export function checkPledgeLegsCore(
 }
 
 export const socialMethods: Record<string, any> = {
+  invitePostBlockerCore,
+  invitePostBlocker(now: Date): string {
+    return invitePostBlockerCore(this, now);
+  },
   checkPledgeLegs(
     legs: Array<{ from: City; to: City; km: number; crossBorder?: boolean }>,
   ): { ok: boolean; error?: string } {
@@ -887,7 +984,7 @@ export const socialMethods: Record<string, any> = {
         }
       }
 
-      if ((r.mineTaken > 0 || inboxHasAccept) && !this.st.returning && this.st.phase !== 'traveling') {
+      if ((r.mineTaken > 0 || inboxHasAccept) && !claimBlockedNow(this, now)) {
         await this.claimTakenInvite(meet, now);
       }
 
@@ -1066,117 +1163,154 @@ export const socialMethods: Record<string, any> = {
 
 
   async claimTakenInvite(meet: MeetOptions, now: Date): Promise<void> {
-    /*
-     * **回程途中不再认领新的约定**（2026-11-06 长跑抓到的）。
-     *
-     * 原来只处理了「他叫她回来时把已有约定作废」，没想到回来路上这几十个小时里，
-     * 别人又接了她说的话 —— 于是 `pledge` 和 `returning` 同时为真，
-     * 面板上一边写「回家」一边写「去赴约」，两条路打架。
-     * 现实里她已经在回家的车上了，不会应一声又掉头。
-     */
-    if (this.st.returning) return;
-    /*
-     * **正在路上不认领**（2026-11-06 的 144 天长跑抓到的）。
-     *
-     * 那趟跑完，面板上同时是「在飞布宜诺斯艾利斯」和「跟人说好去稻城亚丁」——
-     * 而 `depart` 里那条「手上有约就往约的城走」只在**出发那一刻**读 pledge，
-     * 飞机已经在天上，改不了航向。于是这份约定从建立起就注定兑现不了，
-     * 三天后由 `prunePledge` 作废，期间面板一直挂着一条假的承诺。
-     *
-     * 落地那一刻 `rebuildPlan` 会再调一次这里，而且那会儿 `phase` 已经是
-     * `staying`，认领完下一次决策就能安排改道 —— 所以「等落地」不丢东西。
-     */
-    if (this.st.phase === 'traveling') return;
+    if (claimBlockedNow(this, now)) return;
+    // 老服 sight-cf 取 mine=1 即置 seen=1，可在拉取前拦可预知硬门槛；Hub 必须保留补 ack 机会。
+    if (meet.mode !== 'hub' && typeof this.lifeTravelGateCheck === 'function' && !this.lifeTravelGateCheck('accept').ok) {
+      if (this.st.phase === 'home') this.skipHomeAutoThisTick = true;
+      return;
+    }
     const r = await myTakenInvites(meet);
     if (!r.ok || !r.list.length) return;
-    /*
-     * 认领过的跳过。
-     *
-     * 服务端不知道本地认领过 —— 它回的是「我发的邀约被谁接了」，只要那条还在，
-     * 每次问都会再回一遍。而这里原来的判据只有「手上没有 pledge」，
-     * 于是 pledge 一被清（待满走了、过期作废）就会从头认领同一条：重复推事件，
-     * 而且把 pledge 一直占着。2026-11-06 的 144 天跑抓到了这个循环。
-     */
+    // await 返回后全量复核状态，避免等待期间进入在途/返程/打工/排程/病休。
+    if (claimBlockedNow(this, now)) return;
+
     const seen = new Set(this.st.claimedInvites ?? []);
+    const holding = typeof this.activePledge === 'function' ? this.activePledge(now) : null;
+    const dateKeyFor = (): string => {
+      const locCity = this.st.phase === 'home'
+        ? this.resolveHome().city
+        : ((typeof this.cityOrNull === 'function' ? this.cityOrNull(this.st.hereId) : null) ?? this.resolveHome().city);
+      return locCity ? localMoment(now, locCity.tz).dateKey : now.toISOString().slice(0, 10);
+    };
+
+    const mergeIntoHolding = (
+      items: typeof r.list,
+      basePledge: Pledge,
+      addClaimedId?: string,
+    ): { ok: boolean; updated: boolean; partyEntry?: { id: string; pets: string[]; days: number; at: string; city: string } } => {
+      const prevNames = basePledge.withPets ? [...basePledge.withPets] : [basePledge.withPet];
+      const prevIds = basePledge.withPetIds ? [...basePledge.withPetIds] : [];
+      const existingEntry = typeof this.partyLog?.list === 'function'
+        ? this.partyLog.list().find((pt: { id: string }) => pt.id === basePledge.inviteId)
+        : undefined;
+      const partyNames = existingEntry ? [...existingEntry.pets] : [...prevNames];
+      const origAt = existingEntry?.at ?? basePledge.acceptedAt ?? now.toISOString();
+      const origCity = existingEntry?.city ?? this.cityName(basePledge.cityId);
+      const origDays = existingEntry?.days ?? basePledge.days;
+      const dateKey = dateKeyFor();
+
+      let nextPets: PetsMap = this.st.pets ?? {};
+      let pledgeChanged = false;
+      let partyChanged = false;
+      let petsChanged = false;
+      for (const item of items) {
+        const who = String(item.pet ?? '').trim();
+        const pid = String(item.petId ?? '').trim();
+        const hasPidAlready = Boolean(pid && prevIds.includes(pid));
+        const hasNameAlready = Boolean(who && who !== '一只鱼' && (prevNames.includes(who) || (!pid && partyNames.includes(who))));
+        const isNewMember = pid ? !hasPidAlready : (Boolean(who && who !== '一只鱼') && !hasNameAlready);
+        if (pid && !hasPidAlready && prevIds.length < 8) {
+          prevIds.push(pid);
+          pledgeChanged = true;
+        }
+        if (who && who !== '一只鱼' && !prevNames.includes(who)) {
+          prevNames.push(who);
+          pledgeChanged = true;
+        }
+        if (isNewMember && who && who !== '一只鱼') {
+          nextPets = metPet(nextPets, who, dateKey, 6);
+          petsChanged = true;
+        }
+        if (existingEntry && who && who !== '一只鱼' && !partyNames.includes(who)) {
+          partyNames.push(who);
+          partyChanged = true;
+        }
+      }
+      const needClaimedAdd = Boolean(addClaimedId && !seen.has(addClaimedId));
+      const updated = pledgeChanged || petsChanged || needClaimedAdd;
+      if (updated) {
+        const prevSt = this.st;
+        const curPledge: Pledge = {
+          ...basePledge,
+          withPets: prevNames.slice(0, 3),
+          ...(prevIds.length ? { withPetIds: prevIds.slice(0, 8) } : {}),
+        };
+        const nextClaimed = needClaimedAdd && addClaimedId
+          ? [...seen, addClaimedId].slice(-20)
+          : this.st.claimedInvites;
+        this.st = {
+          ...this.st,
+          pledge: curPledge,
+          ...(petsChanged ? { pets: nextPets } : {}),
+          ...(needClaimedAdd ? { claimedInvites: nextClaimed } : {}),
+        };
+        if (this.persist() === false) {
+          this.st = prevSt;
+          if (this.st.phase === 'home') this.skipHomeAutoThisTick = true;
+          return { ok: false, updated: false };
+        }
+      }
+      return {
+        ok: true,
+        updated,
+        ...(partyChanged && existingEntry
+          ? { partyEntry: { id: basePledge.inviteId, pets: partyNames, days: origDays, at: origAt, city: origCity } }
+          : {}),
+      };
+    };
+
     const staleSeen = r.list.filter((x) => seen.has(x.id));
     if (staleSeen.length) {
       const stalePairs = staleSeen.filter((x) => x.petId).map((x) => ({ inviteId: x.id, memberPetId: x.petId! }));
       const staleIds = [...new Set(staleSeen.filter((x) => !x.petId).map((x) => x.id))];
-      // 补发确认，避免曾本地记入 seen 但未成功 ack 的旧约一直占着 20 条上限；若有新成员加入同约一并补录
-      let pledgeUpdated = false;
-      let curPledge = this.st.pledge;
-      for (const item of staleSeen) {
-        const who = String(item.pet ?? '').trim();
-        const pid = String(item.petId ?? '').trim();
-        if (curPledge && curPledge.inviteId === item.id) {
-          const prevNames = curPledge.withPets ? [...curPledge.withPets] : [curPledge.withPet];
-          const prevIds = curPledge.withPetIds ? [...curPledge.withPetIds] : [];
-          let changed = false;
-          if (who && who !== '一只鱼' && !prevNames.includes(who)) {
-            prevNames.push(who);
-            changed = true;
-          }
-          if (pid && !prevIds.includes(pid)) {
-            prevIds.push(pid);
-            changed = true;
-          }
-          if (changed) {
-            curPledge = {
-              ...curPledge,
-              withPets: prevNames.slice(0, 3),
-              ...(prevIds.length ? { withPetIds: prevIds } : {}),
-            };
-            pledgeUpdated = true;
-          }
-        }
-        if (!who || who === '一只鱼') continue;
-        const entry = this.partyLog.list().find((pt) => pt.id === item.id);
-        if (entry && !entry.pets.includes(who)) {
-          this.rememberPet(who, 6);
-          this.partyLog.add({
-            id: item.id,
-            pets: [...entry.pets, who],
-            days: entry.days,
-            at: now.toISOString(),
-            city: entry.city,
-          });
+      let stalePartyEntry: { id: string; pets: string[]; days: number; at: string; city: string } | undefined;
+      if (holding) {
+        const sameHolding = staleSeen.filter((x) => x.id === holding.inviteId);
+        if (sameHolding.length) {
+          const merged = mergeIntoHolding(sameHolding, holding);
+          if (!merged.ok) return;
+          stalePartyEntry = merged.partyEntry;
         }
       }
-      if (pledgeUpdated && curPledge) {
-        this.st = { ...this.st, pledge: curPledge };
-        this.persist();
+      if (stalePartyEntry) {
+        this.partyLog?.add(stalePartyEntry);
       }
       void ackTakenInvites(meet, staleIds, stalePairs);
     }
+
     const fresh = r.list.filter((x) => !seen.has(x.id));
     if (!fresh.length) return;
-    /*
-     * 单 41：多约冲突 —— **绝不覆盖当前有效 pledge，绝不对冲突邀约自动 /leave**
-     * （Hub 发起方 /leave 会取消整团，会团灭无辜队友）。只通知，交人/鱼显式处置。
-     */
-    const holding = this.activePledge(now);
-    if (holding && holding.inviteId !== fresh[0].id) {
+    const one = fresh[0];
+    const same = r.list.filter((x) => x.id === one.id);
+    const ackPairs = same.filter((x) => x.petId).map((x) => ({ inviteId: one.id, memberPetId: x.petId! }));
+
+    // 同约判断前置：即便 claimedInvites 未命中，只要与当前有效约同 ID 就走增量合并，保留原时间/成员/冷却。
+    if (holding && holding.inviteId === one.id) {
+      const merged = mergeIntoHolding(same, holding, one.id);
+      if (!merged.ok) return;
+      if (merged.partyEntry) this.partyLog?.add(merged.partyEntry);
+      void ackTakenInvites(meet, ackPairs.length ? [] : [one.id], ackPairs);
+      return;
+    }
+
+    // 单 41：多约冲突 —— 绝不覆盖当前有效 pledge，绝不自动 /leave，不 ack 冲突新约。
+    if (holding && holding.inviteId !== one.id) {
       await this.push(
         'journey.pledge',
-        `pledge-conflict-${fresh[0].id}`,
-        `又有一条邀约（去${this.cityName(fresh[0].to)}）被人接了，但手上还守着去${this.cityName(holding.cityId)}的约。`
+        `pledge-conflict-${one.id}`,
+        `又有一条邀约（去${this.cityName(one.to)}）被人接了，但手上还守着去${this.cityName(holding.cityId)}的约。`
         + '没有覆盖原约，也没有退团 —— 想换要约请先自己明确放弃当前这趟。',
         'flush',
       );
       return;
     }
-    /* 单 43：自有资金未到出游门槛，暂不认领新接单（门槛够了下一拍再认领）。 */
-    if (typeof this.lifeTravelGateCheck === 'function' && !this.lifeTravelGateCheck('accept').ok) return;
-    const one = fresh[0];
-    const same = r.list.filter((x) => x.id === one.id);
-    const ackPairs = same.filter((x) => x.petId).map((x) => ({ inviteId: one.id, memberPetId: x.petId! }));
-    /*
-     * 接单人的**全量**名单，和给句子用的名单分开（2026-11-11）。
-     *
-     * `MAX_PARTY - 1` = 5 只鱼能接一条邀约，`.slice(0, 3)` 是**说**的时候用的
-     * —— 一口气报五个名字，那句话就没法读了。拿它去记账，第 4、第 5 个人
-     * 永远进不了记忆：跟她们走过十天，她只记得前三个人。
-     */
+
+    // Hub 模式下在这里拦截资金门槛（不跳过前面已提交旧 ID 的补 ack）。
+    if (typeof this.lifeTravelGateCheck === 'function' && !this.lifeTravelGateCheck('accept').ok) {
+      if (this.st.phase === 'home') this.skipHomeAutoThisTick = true;
+      return;
+    }
+
     const allNames = [...new Set(
       same.map((x) => String(x?.pet ?? '').trim()).filter((x) => !!x && x !== '一只鱼'),
     )];
@@ -1186,35 +1320,53 @@ export const socialMethods: Record<string, any> = {
     const names = allNames.slice(0, 3);
     const dest = cityById(one.to);
     if (!dest) return;
-    /* 见面城（2026-11-07）。发起者这一侧也要走同一条两段路，不然「一起走」只算半边。 */
     const meetCity = one.meetCity ? cityById(one.meetCity) : null;
-    const here = this.cityOrNull(this.st.hereId);
-    /*
-     * 她可能已经在这趟的目的地了（发完邀约自己先到了那里，对方才接）。
-     * 那种情况下「先去别处碰头再回来」是荒唐的 —— 忽略见面这一级，她在那儿等着就行。
-     * 判据和 `takeInvite` 同一条，理由见那边。
-     */
+    const atHome = this.st.phase === 'home';
+    const currentHome = this.resolveHome().city;
+    const here = atHome ? currentHome : (typeof this.cityOrNull === 'function' ? this.cityOrNull(this.st.hereId) : null);
+
+    // 搬家到终点或碰头城保护：home 态绝不写假到达/零程票，不擅自 /leave，阻断本拍随机兜底。
+    if (atHome && (dest.id === currentHome.id || (meetCity && meetCity.id === currentHome.id))) {
+      this.skipHomeAutoThisTick = true;
+      await this.push(
+        'journey.pledge',
+        `invite-taken-home-conflict-${one.id}`,
+        `有人接了去${dest.name}${meetCity ? `（在${meetCity.name}碰头）` : ''}的约，但${dest.id === currentHome.id ? dest.name : meetCity!.name}现在已经是当前常住地 —— 不会标记已到场、也不会买零程票出发或擅自退团，请手动处理这趟约定。`,
+        'flush',
+      );
+      return;
+    }
+
     const useMeet = meetCity && here && here.id !== dest.id ? meetCity : null;
-    /*
-     * 单 41：认领也要做和接约一样的完整往返预算 + 禁飞预检，
-     * 否则「被别人接了就认」会在钱不够时把整队带进死局。
-     */
+    const returnHome = atHome
+      ? currentHome
+      : ((this.st.tripHomeId ? cityById(this.st.tripHomeId) : null) ?? currentHome);
+    const parsedModeId = one.mode ? resolveInviteModeId(one.mode) : undefined;
     if (here) {
-      const homeCity = this.resolveHome().city;
-      const legs = useMeet
-        ? [
-            { from: here, to: useMeet, km: Math.round(distanceKm(here, useMeet)), crossBorder: here.country !== useMeet.country },
-            { from: useMeet, to: dest, km: Math.round(distanceKm(useMeet, dest)), crossBorder: useMeet.country !== dest.country },
-            { from: dest, to: homeCity, km: Math.round(distanceKm(dest, homeCity)), crossBorder: dest.country !== homeCity.country },
-          ]
-        : [
-            { from: here, to: dest, km: Math.round(distanceKm(here, dest)), crossBorder: here.country !== dest.country },
-            { from: dest, to: homeCity, km: Math.round(distanceKm(dest, homeCity)), crossBorder: dest.country !== homeCity.country },
-          ];
+      const legs = buildTripLegs(here, useMeet, dest, returnHome);
+      if (typeof this.travelWillingLeft === 'function' && this.travelWillingLeft() !== null && typeof this.travelWillingCheck === 'function') {
+        const wc = this.travelWillingCheck({
+          legs,
+          days: one.days,
+          to: dest,
+          kind: 'accept',
+          ...(parsedModeId ? { modeId: parsedModeId } : {}),
+        });
+        if (!wc.ok) {
+          if (atHome) this.skipHomeAutoThisTick = true;
+          await this.push(
+            'journey.pledge',
+            `invite-taken-unwilling-${one.id}`,
+            `有人接了去${dest.name}的约，但当前旅费档位/走法不达标（${wc.reason}），这次先不认领，也不退掉对方的团。`,
+            'flush',
+          );
+          return;
+        }
+      }
       const trip = this.pledgeAffordable(legs, one.days + 1, dest);
-      // 单 41 退修：与 takeInvite 共用逐段检查（中段禁飞同样拦）。
       const legCheck = checkPledgeLegsCore(this, legs);
       if (!trip.ok || !legCheck.ok) {
+        if (atHome) this.skipHomeAutoThisTick = true;
         await this.push(
           'journey.pledge',
           `invite-taken-unaffordable-${one.id}`,
@@ -1224,67 +1376,80 @@ export const socialMethods: Record<string, any> = {
         return;
       }
     }
+
+    // 随约定一次落盘：新对象暂算成员、幂等标记与 pets 增量；失败立即回滚并停步。
+    const prevSt = this.st;
+    const dateKey = dateKeyFor();
+    let nextPets: PetsMap = this.st.pets ?? {};
+    for (const who of allNames) nextPets = metPet(nextPets, who, dateKey, 6);
+    const newPledge: Pledge = {
+      cityId: dest.id,
+      days: one.days,
+      withPet: names[0] ?? one.pet,
+      withPets: names,
+      ...(allPetIds.length ? { withPetIds: allPetIds.slice(0, 8) } : {}),
+      inviteId: one.id,
+      acceptedAt: now.toISOString(),
+      acceptedAtRealMs: this.realNow().getTime(),
+      arrivedAt: !atHome && here && here.id === dest.id ? now.toISOString() : null,
+      ...(useMeet
+        ? {
+            meetCityId: useMeet.id,
+            meetArrivedAt: !atHome && here && here.id === useMeet.id ? now.toISOString() : null,
+          }
+        : {}),
+    };
     this.st = {
       ...this.st,
-      pledge: {
-        cityId: dest.id,
-        days: one.days,
-        withPet: names[0] ?? one.pet,
-        withPets: names,
-        ...(allPetIds.length ? { withPetIds: allPetIds } : {}),
-        inviteId: one.id,
-        acceptedAt: now.toISOString(),
-        acceptedAtRealMs: this.realNow().getTime(),
-        arrivedAt: here && here.id === dest.id ? now.toISOString() : null,
-        ...(useMeet
-          ? {
-              meetCityId: useMeet.id,
-              meetArrivedAt: here && here.id === useMeet.id ? now.toISOString() : null,
-            }
-          : {}),
-      },
-      /* 认领过就记下来，下次别再认一遍（键是整份 state，不能只改 pledge）。 */
+      pledge: newPledge,
+      pets: nextPets,
       claimedInvites: [...seen, one.id].slice(-20),
     };
-    /*
-     * 一个人都没接上就别记 —— `names[0]` 兜底到 `one.pet` 是给显示用的，
-     * 记账要的是「真的有谁接了」。空名单在这里是正常的（服务端刚删了那条）。
-     *
-     * `+6` 而不是默认的 `+1`：规则写在 `rememberPet` 上 ——「接一次约 +6，
-     * 真的一起到了 +6，同城撞见 +1」。她接别人的 +6（world.ts `takeInvite`），
-     * 别人接她的却只有 +1，同一个动作两个价，那一条是漏传了参数（2026-11-11 修）。
-     */
-    for (const who of allNames) this.rememberPet(who, 6);
-    /*
-     * 记下这一段同行（2026-11-11）。服务端那张卡是按邀约编号取的，
-     * 而 pledge 待满就会清掉，编号跟着一起没 —— 不在这儿抄一份，散伙之后
-     * 就再也问不到「她留了什么」。
-     */
-    this.partyLog.add({
+    if (this.persist() === false) {
+      this.st = prevSt;
+      if (atHome) this.skipHomeAutoThisTick = true;
+      return;
+    }
+
+    // 仅 persist 成功后才写独立同行簿、发确认、报生命效果并推事件。
+    this.partyLog?.add({
       id: one.id,
       pets: allNames,
       days: one.days,
       at: now.toISOString(),
       city: dest.name,
     });
-    this.persist();
     void this.syncHubJourneyProfile?.(true);
     void ackTakenInvites(meet, ackPairs.length ? [] : [one.id], ackPairs);
     this.queueLifeEffect?.('有人接了同行邀约', { vitalsDelta: { social: 12, fun: 6 } });
-    /*
-     * 有人接了话 —— **先看凑齐没有**（2026-12-11 Mr.Q）。
-     *
-     * 原话：「以前决定过的一次旅游最多六个鱼，可是现在变成只要一个鱼接单就直接出发了」。
-     * 病根是这一句无条件 `reopenTodayDecision`：第一只鱼接下，当天就收拾东西动身，
-     * 剩下四个位置形同虚设 —— 别人还没来得及看见那条邀约，她已经走了。
-     *
-     * 现在：**接满 `PARTY_MAX - 1` 个人才当天走；没满就明早照常出发**。
-     * 不是「不去了」，是「等一晚，看还有没有人来」。
-     */
+
+    if (atHome) {
+      const departMode = resolveDepartMode(this.cfg ?? {});
+      const stopName = this.cityName(pledgeStopOf(newPledge));
+      const modeTail = departMode === 'pet_decide'
+        ? `\n现在人在家（${currentHome.name}），准备动身直接调 journey_go_to(city="${stopName}")，临时去不了用 journey_give_up 撤约。`
+        : departMode === 'ask_user'
+          ? `\n现在人在家（${currentHome.name}），核查状态与作息窗口放行后会弹出出发确认卡，确认后再往${stopName}动身。`
+          : `\n现在人在家（${currentHome.name}），核查状态与作息窗口放行后会直接往${stopName}动身。`;
+      await this.push(
+        'journey.invite',
+        `invite-taken-${one.id}`,
+        `${names.join('、')}接了话：`
+        + (useMeet ? `先在${useMeet.name}碰头，再一起去${dest.name}，在那儿待 ${one.days} 天。` : `一起去${dest.name}，在那儿待 ${one.days} 天。`)
+        + (one.note ? `对方留的话是「${one.note}」。` : '')
+        + modeTail
+        + `\n（那边也是这么走的：${useMeet ? `先在${useMeet.name}碰头，` : ''}到了各待 ${one.days} 天，谁先到谁等。）`,
+        'flush',
+      );
+      return;
+    }
+
     const filled = allNames.length >= PARTY_MAX - 1;
     const seatsLeft = Math.max(0, PARTY_MAX - 1 - allNames.length);
     /* 单 41：发起方只要已有接单人就不再强等凑满 6 人（不再拖到次日 08:00）。 */
-    const reopen = allNames.length >= 1 ? this.reopenTodayDecision(now) : 'wait';
+    const reopen = allNames.length >= 1 && typeof this.reopenTodayDecision === 'function'
+      ? this.reopenTodayDecision(now)
+      : 'wait';
     await this.push(
       'journey.invite',
       `invite-taken-${one.id}`,
@@ -1299,7 +1464,6 @@ export const socialMethods: Record<string, any> = {
           ? `\n本来就在${dest.name}，这几天就按这个过。`
           : `\n也得真的往${dest.name}走 —— 路上该多久是多久，不是明天就到。`))
       + (reopen === 'reopened'
-        // 重开了决策 ≠ 一定走得了（买不起票、路不通都可能拦下）。所以只说「这就安排」，不替她说「已经上路」。
         ? `\n（人凑齐了，今天剩下的行程会放下 —— 她这就收拾东西去赶车/赶飞机。）`
         : reopen === 'at-hour'
           ? `\n（今天的决策点还没到 —— 到点会重新判一次，多半直接动身。）`
@@ -1353,21 +1517,15 @@ export const socialMethods: Record<string, any> = {
         isError: true,
       };
     }
-    /*
-     * 只在她**待在一个地方**的时候发。
-     *
-     * 在家发等于「我在家，谁跟我去拉萨」—— 而她还在休息期，可能三天后才动身，
-     * 那条邀约 24 小时就过期了。在路上发同理：她自己都不知道下一站会在哪儿停。
-     */
-    if (this.st.phase !== 'staying') {
-      return {
-        text: this.st.phase === 'home'
-          ? '她还在家歇着，这会儿发了也赶不上 —— 邀约 24 小时就过期。等出门了再说。'
-          : '她在路上，还没落地。到了地方再说。',
-        isError: true,
-      };
+    if (this.st.phase === 'home' && typeof this.syncHomeCityIfChanged === 'function') {
+      this.syncHomeCityIfChanged();
     }
-    const here = this.cityOrNull(this.st.hereId);
+    const now = typeof this.worldNow === 'function' ? this.worldNow() : new Date();
+    const block = invitePostBlockerCore(this, now);
+    if (block) return { text: block, isError: true };
+    const atHome = this.st.phase === 'home';
+    const currentHome = this.resolveHome().city;
+    const here = atHome ? currentHome : this.cityOrNull(this.st.hereId);
     let c = cityByName(toName.trim());
     if (!here) return { text: '连自己在哪都不知道，先不发。', isError: true };
     /*
@@ -1391,26 +1549,39 @@ export const socialMethods: Record<string, any> = {
       };
     }
     if (c.id === here.id) return { text: `她现在就在${here.name}，不用邀人一起去${c.name}。`, isError: true };
+    if (c.id === currentHome.id) {
+      return {
+        text: `${c.name}是她家 —— 回家不走同行邀约这条路（请走 journey_return_home）。`,
+        isError: true,
+      };
+    }
 
-    /*
-     * 见面城。**不填就是她脚下这座城 —— 而且现在真的会发出去**（2026-11-12）。
-     *
-     * 原来这里默认 `null`：邀请里没有 `meet_city` → 接的人 `pledge.meetCityId` 为空 →
-     * `pledgeStop` 直接返回目的地 → 两个人**各走各的**到 B 才碰头。
-     * 「先在 A 会合、一起上车」这一级从此永远不会发生：能力在，路径不经过它。
-     * Mr.Q 问「一起出发去另一个地方，怎么从来没见过」，根子就在这一行。
-     *
-     * 填了别处才有意义：她还没到，但已经知道要在那座城会合。
-     * 那种情况要先确认**她自己去得成**，否则她答应了一场自己赶不上的见面。
-     */
-    let meetCity: City | null = here;
+    let meetCity: City | null = atHome ? null : here;
     const wanted = String(meetName ?? '').trim();
     if (wanted) {
       const m = cityByName(wanted);
       if (!m) {
         return { text: `内置城市表里没有「${wanted}」这座城，见面的地方换一个。`, isError: true };
       }
-      if (m.id !== here.id) {
+      if (atHome) {
+        if (m.id === currentHome.id) {
+          return {
+            text: '在家出发不能把自家城设成碰头城 —— 留空即可直接在目的地碰头，或填一座途经的外地城',
+            isError: true,
+          };
+        }
+        if (m.id === c.id) {
+          meetCity = null;
+        } else {
+          if (!canTravel(here, m)) {
+            return {
+              text: `${m.name}从${here.name}这儿去不了（隔着海，或者那边没有机场）—— 约在那儿见面她赶不到。`,
+              isError: true,
+            };
+          }
+          meetCity = m;
+        }
+      } else if (m.id !== here.id) {
         if (!canTravel(here, m)) {
           return {
             text: `${m.name}从${here.name}这儿去不了（隔着海，或者那边没有机场）—— 约在那儿见面她赶不到。`,
@@ -1430,40 +1601,37 @@ export const socialMethods: Record<string, any> = {
       };
     }
 
+    // 显式方式按已剔除同 ID 后的首个实际出行段核对；无效则丢弃继续发约，有效保留顶层 modeId。
+    const rawMode = String(mode ?? '').trim();
+    const firstTarget = meetCity ?? c;
+    const firstKm = Math.round(distanceKm(here, firstTarget));
+    const firstModes = usableModesFor(here, firstTarget, firstKm);
+    const rawModeId = rawMode ? resolveInviteModeId(rawMode) : undefined;
+    const matchedFirst = rawMode
+      ? firstModes.find((m) => m.name === rawMode || (rawModeId && m.id === rawModeId))
+      : undefined;
+    const effectiveMode = matchedFirst ? (matchedFirst.name === rawMode ? rawMode : matchedFirst.name) : '';
+    const effectiveModeId = matchedFirst ? matchedFirst.id : undefined;
+
     const d = Math.min(14, Math.max(1, Math.round(Number(days) || 2)));
-    /*
-     * **自己撑不住的约不要发**（2026-11-21，和 `takeInvite` 同一条判据）。
-     *
-     * 发出去之后别人接了，这趟就变成「她已经答应过的事」—— 到那天发现钱不够，
-     * 只能再去取消，那边的人白等一场。**入口拦一次，比事后取消两次便宜。**
-     */
-    const legs = meetCity
-      ? [
-          { from: here, to: meetCity, km: Math.round(distanceKm(here, meetCity)), crossBorder: here.country !== meetCity.country },
-          { from: meetCity, to: c, km: Math.round(distanceKm(meetCity, c)), crossBorder: meetCity.country !== c.country },
-        ]
-      : [{ from: here, to: c, km: Math.round(distanceKm(here, c)), crossBorder: here.country !== c.country }];
-    const trip = this.pledgeAffordable(legs, d, c);
-    if (!trip.ok) {
-      return {
-        text: `这趟她自己算下来撑不住：票 ${trip.fare} + ${trip.days} 天住吃`
-          + `（一张床最低 ${trip.bed}、一天饭钱 ${trip.meals}）≈ ${trip.need}，`
-          + `手上能动用的只有 ${trip.left}。`
-          + '先别约人 —— 发出去别人接了，到那天她只能取消，那边白等一场。'
-          + '换个近点的地方、少待几天，或者先把花销关掉。',
-        isError: true,
-      };
-    }
+    const returnHome = atHome
+      ? currentHome
+      : ((this.st.tripHomeId ? cityById(this.st.tripHomeId) : null) ?? currentHome);
+    const legs = buildTripLegs(here, meetCity, c, returnHome);
+
     /* 单 43：自有资金出游硬门槛（与旅费分档解耦）。 */
     {
       const lifeGate = typeof this.lifeTravelGateCheck === 'function' ? this.lifeTravelGateCheck('invite') : { ok: true, reason: '' };
       if (!lifeGate.ok) return { text: `这趟约发不出去：${lifeGate.reason}`, isError: true };
     }
-    /* 单 25：旅费意愿分档 —— stay/near 不发跨城约，short/long 超天数/距离/票种/上限也拒发。 */
-    if (typeof this.travelWillingLeft === 'function' && this.travelWillingLeft() !== null) {
+    /* 单 25：旅费意愿分档 —— 传原天数 d（不传 d + 1），防止 short 档 3 天约误超限。 */
+    if (typeof this.travelWillingLeft === 'function' && this.travelWillingLeft() !== null && typeof this.travelWillingCheck === 'function') {
       const wc = this.travelWillingCheck({
-        legs, days: d, to: c, kind: 'invite',
-        modeId: mode ? (modeIdOf(mode) ?? modeById(mode as ModeId)?.id ?? undefined) : undefined,
+        legs,
+        days: d,
+        to: c,
+        kind: 'invite',
+        ...(effectiveModeId ? { modeId: effectiveModeId } : {}),
       });
       if (!wc.ok) {
         const gap = Math.max(0, wc.need - (wc.left ?? 0));
@@ -1475,6 +1643,26 @@ export const socialMethods: Record<string, any> = {
         };
       }
     }
+    /* 逐段可达 + 合并禁飞（noFly || travelWillingNoFly）+ 驾照 + 买票预检。 */
+    const legCheck = checkPledgeLegsCore(this, legs);
+    if (!legCheck.ok) {
+      return {
+        text: `这趟约发不出去：${legCheck.error}。先别约人 —— 发出去别人接了也走不成。`,
+        isError: true,
+      };
+    }
+    /* 整趟往返 + 1 晚缓冲（14 天封顶沿用 world-purse.ts）。 */
+    const trip = this.pledgeAffordable(legs, d + 1, c);
+    if (!trip.ok) {
+      return {
+        text: `这趟她自己算下来撑不住：票 ${trip.fare} + ${trip.days} 天住吃`
+          + `（一张床最低 ${trip.bed}、一天饭钱 ${trip.meals}）≈ ${trip.need}，`
+          + `手上能动用的只有 ${trip.left}。`
+          + '先别约人 —— 发出去别人接了，到那天她只能取消，那边白等一场。'
+          + '换个近点的地方、少待几天，或者先把花销关掉。',
+        isError: true,
+      };
+    }
     const r = await sendInvite(meet, {
       from: here.id,
       to: c.id,
@@ -1483,13 +1671,9 @@ export const socialMethods: Record<string, any> = {
       ...(meetCity ? { meetCity: meetCity.id } : {}),
       // 自己的流速要带上 —— 对方接之前得知道两边对不对得上日子。
       pace: this.speedNow(),
-      ...(mode ? { mode } : {}),
+      ...(effectiveMode ? { mode: effectiveMode } : {}),
     });
     if (!r.ok) {
-      /*
-       * 失败要说得像人话，而且**分清是谁的问题**：
-       * 「服务器没这个功能」和「今天发太多了」对她和对他都是两件事。
-       */
       return {
         text: `没发出去：${r.reason}。别当成已经发出去了 —— 没人会来。`,
         isError: true,
@@ -1497,15 +1681,9 @@ export const socialMethods: Record<string, any> = {
     }
     this.log?.info(`发了条邀约：${here.name} → ${c.name}，${d} 天。`);
     this.queueLifeEffect?.('发了找伴邀约', { vitalsDelta: { social: 5 } });
-    /*
-     * 回执里那句「不保证有人接」必须写。
-     *
-     * 不发结果通知是设计（`INVITE_TTL_MS` 那条），但如果她以为「发了 = 有人来」，
-     * 明天就会问「小满怎么还没来」。这不是她记错，是没人告诉过她这件事没有回音。
-     */
     return {
       text: (spotAlias ? `「${spotAlias}」在${c.name}，所以约的是${c.name} —— 到了各自再安排去那儿。\n` : '')
-        + `发出去了：${meetCity ? `先在${meetCity.name}见面，再` : ''}${here.name} → ${c.name}，`
+        + `发出去了：${meetCity ? `先在${meetCity.name}见面，再` : (atHome ? '直接在目的地碰头：' : '')}${here.name} → ${c.name}，`
         + `在那儿一起待 ${d} 天${note ? `，留了一句「${note}」` : ''}。`
         + '谁能看见是**全服**的鱼 —— 不只同一座城，路过哪儿都能看见；没有人接是常事，那条 24 小时后自己过期，不会有回音。'
         + '别把它当成约好了，该怎么走还怎么走。',
@@ -1640,36 +1818,28 @@ export const socialMethods: Record<string, any> = {
     legs: Array<{ label: string; km: number; modes: string[] }>;
     ok: boolean;
     reason: string;
-    /** 他填的是某个景点名（「涠洲岛」）时，这里放原始输入、`dest` 放它所属的城。空 = 没这回事。 */
     spotOf: string;
+    atHome: boolean;
   } {
-    const here = this.cityOrNull(this.st.hereId) ?? this.resolveHome().city;
+    const atHome = this.st.phase === 'home';
+    const currentHome = this.resolveHome().city;
+    const here = atHome ? currentHome : (this.cityOrNull(this.st.hereId) ?? currentHome);
     const toName = String(toNameRaw ?? '').trim();
     const meetName = String(meetNameRaw ?? '').trim();
-    /*
-     * 景点名当目的地（2026-11-25）：填「涠洲岛」按北海算 ——
-     * 面板和 `journey_go_to` 必须是同一个口径，否则他在面板上填得进去、
-     * 发布时又被拒，比一开始就说不行更糟。
-     */
     const direct = toName ? cityByName(toName) : null;
     const spotOwner = !direct && toName ? cityOfSpot(toName) : null;
     const dest = direct ?? spotOwner;
     const spotOf = spotOwner ? toName : '';
-    /*
-     * 空 = 就在她脚下这座城碰头（老口径）。填了别的城才算多一级；
-     * 填的正好是目的地就等于没有这一级 —— 和 `sendInvite` 里那条判定一致。
-     */
-    const meetWant = meetName ? cityByName(meetName) : here;
-    const meetCity = meetWant && dest && meetWant.id === dest.id ? here : meetWant;
+    const meetWant = meetName ? cityByName(meetName) : (atHome ? null : here);
+    const meetIsHomeAtHome = atHome && Boolean(meetName) && Boolean(meetWant) && meetWant!.id === currentHome.id;
+    const meetCity = meetIsHomeAtHome
+      ? null
+      : (meetWant && dest && meetWant.id === dest.id ? (atHome ? null : here) : meetWant);
     const meetReady = this.meetUsable() && (this.isHubMode() ? !this.hubAuthError : Boolean(this.meetOptions()));
 
     const legs: Array<{ label: string; km: number; modes: string[] }> = [];
     if (dest) {
       const first = meetCity ?? here;
-      /*
-       * 碰头城就是她脚下这座 → 没有「去碰头」那一段，只列真正要走的那一程。
-       * 零公里也塞一条进去的话，面板上会出现「成都 → 成都 0 公里 步行」这种废话。
-       */
       if (first.id !== here.id) {
         const km1 = Math.round(distanceKm(here, first));
         legs.push({
@@ -1689,7 +1859,7 @@ export const socialMethods: Record<string, any> = {
     }
 
     const sameHere = Boolean(dest) && dest!.id === here.id;
-    const isHome = Boolean(dest) && dest!.id === this.resolveHome().city.id;
+    const isHome = Boolean(dest) && dest!.id === currentHome.id;
     const nameProblem = !toName
       ? ''
       : (dest ? '' : `内置城市表里没有「${toName}」—— 换个大一点的城市名`);
@@ -1699,7 +1869,9 @@ export const socialMethods: Record<string, any> = {
         : (this.meetUrlError
           ? `碰面服务器那一栏读不成网址：${this.meetUrlError}`
           : '还没配碰面服务器或 Hub 总服 —— 邀约存在服务器上，本机发不出去'))
-      : (meetName && !meetWant ? `城市表里没有「${meetName}」` : '');
+      : (meetName && !meetWant
+        ? `城市表里没有「${meetName}」`
+        : (meetIsHomeAtHome ? '在家出发不能把自家城设成碰头城 —— 留空即可直接在目的地碰头，或填一座途经的外地城' : ''));
     const whereProblem = sameHere
       ? `她现在就在${here.name}，不用约人去那儿`
       : (isHome ? `${dest!.name}是她家 —— 回家不走邀约这条路` : '');
@@ -1718,18 +1890,10 @@ export const socialMethods: Record<string, any> = {
       legs,
       ok: Boolean(dest) && !reason,
       reason,
+      atHome,
     };
   },
 
-  /**
-   * 面板发一条邀约。
-   *
-   * 参数顺序：目的地、碰头城、天数、一句话、怎么去。
-   *
-   * 「怎么去」现在走协议真字段（2026-11-25，`invites.mode`），
-   * 不再拼进正文 —— 拼进去的话对方读到的正文里混着结构性数据，
-   * 而且面板上也没法把它单独显示出来。
-   */
   async inviteFromPanel(args: unknown[]): Promise<{ ok: boolean; text: string }> {
     const toName = String(args?.[0] ?? '').trim();
     const meetName = String(args?.[1] ?? '').trim();
@@ -1737,28 +1901,18 @@ export const socialMethods: Record<string, any> = {
     const noteRaw = String(args?.[3] ?? '').trim();
     const modeRaw = String(args?.[4] ?? '').trim();
     if (!toName) return { ok: false, text: '先填一个目的地。' };
-    /*
-     * 选中的方式必须是这一段路**现在**真的能走的。
-     *
-     * 面板上的按钮是后端算的，但页面可能停在旧结果上（他刚改了目的地、
-     * 列表还没刷回来），于是「成都→拉萨 飞机」会配上一条只通火车的路。
-     * 这种情况**丢掉方式、不拒发整条** —— 方式是附注，不是契约。
-     */
+    // 按已剔除同 ID 后的首个实际段核对附注；不按公里正数跳过异 ID 同坐标城，失效方式丢弃并发约。
     const plan = this.invitePlan(toName, meetName);
-    const walkable = new Set(plan.legs.flatMap((l) => l.modes));
-    const mode = walkable.has(modeRaw) ? modeRaw : '';
+    const firstLegModes = plan.legs[0]?.modes ?? [];
+    const modeRawId = modeRaw ? resolveInviteModeId(modeRaw) : undefined;
+    const matchedFirst = modeRaw
+      ? firstLegModes.find((m) => m === modeRaw || (modeRawId && resolveInviteModeId(m) === modeRawId))
+      : undefined;
+    const mode = matchedFirst ?? '';
     const r = await this.inviteSomeone(toName, days, noteRaw, meetName, mode);
     return { ok: !r.isError, text: r.text };
   },
 
-  /**
-   * 公告栏：现在挂着的邀约 + 她发出去被接过几次。
-   *
-   * **不调 `myTakenInvites`。** 那条是「认领一次就没了」的一次性接口
-   * （服务端收到就置 `owner_seen=1`，还会在本地建一份约定）——
-   * 面板每刷一次就认领一次的话，等于替她答应了别人的约。
-   * 只读数走 `fetchStatus`，里面的 `mineTaken` 是计数，没有副作用。
-   */
   async inviteBoard(): Promise<{
     ready: boolean;
     reason: string;
@@ -1767,18 +1921,11 @@ export const socialMethods: Record<string, any> = {
     mineTaken: number;
     list: Array<{ id: string; pet: string; from: string; fromName: string; to: string; toName: string; days: number; note: string; meetName: string; taken: boolean; mode: string; near: boolean; ageText: string }>;
     canPost: string;
+    atHome: boolean;
   }> {
-    const here = this.cityOrNull(this.st.hereId) ?? this.resolveHome().city;
-    /*
-     * 「现在能不能发」是一条独立的判断，和「能不能看」分开：
-     * 人在路上就看不了这一带的约，但她也确实发不出去 —— 面板要把这句写出来，
-     * 而不是让按钮灰着不解释。
-     */
-    const canPost = this.st.phase === 'traveling'
-      ? '她在路上，落地之后才发得出邀约'
-      : this.st.phase === 'home'
-        ? (this.stillResting(this.worldNow()) ? '她还在家歇着，这会儿发的约赶不上' : '')
-        : '';
+    const atHome = this.st.phase === 'home';
+    const here = atHome ? this.resolveHome().city : (this.cityOrNull(this.st.hereId) ?? this.resolveHome().city);
+    const canPost = invitePostBlockerCore(this, typeof this.worldNow === 'function' ? this.worldNow() : new Date());
     const meet = await resolveMeetOpt(this);
     const base = {
       here: { id: here.id, name: here.name },
@@ -1786,6 +1933,7 @@ export const socialMethods: Record<string, any> = {
       mineTaken: 0,
       list: [] as Array<{ id: string; pet: string; from: string; fromName: string; to: string; toName: string; days: number; note: string; meetName: string; taken: boolean; mode: string; near: boolean; ageText: string }>,
       canPost,
+      atHome,
     };
     if (!meet) {
       return {
@@ -1810,7 +1958,6 @@ export const socialMethods: Record<string, any> = {
       list: st.invites.map((x) => ({
         id: x.id,
         pet: this.nameOf(x.pet),
-        /* 出发城（2026-11-25）：全服可见之后，接的人得知道要先往哪儿去。 */
         from: x.fromCity,
         fromName: x.fromCity ? (cityById(x.fromCity)?.name ?? x.fromCity) : '',
         to: x.to,
@@ -1818,20 +1965,13 @@ export const socialMethods: Record<string, any> = {
         meetName: x.meetCity ? (cityById(x.meetCity)?.name ?? x.meetCity) : '',
         days: x.days,
         note: x.note,
-        /* 对方打算怎么去。空 = 没挑 / 老数据，界面上就不显示这一行。 */
         mode: x.mode,
-        /* 「已经接过、或者去的就是她脚下这座」—— 面板上标一下，免得他奇怪为什么她没接。 */
         taken: claimed.has(x.id) || x.to === here.id,
-        /* 同城标记只用来加一句「就在这儿」，不代表「只看得见这个」——名单是全服的。 */
         near: x.near,
-        /*
-         * 「多久之前发的」。**用 `realNow()` 算，不能用 `worldNow()`** ——
-         * 服务端存的是真实时间（`new Date().toISOString()`），
-         * 而世界时钟是乘过流速的：24 倍速下「2 小时前」会被算成「2 天前」。
-         */
         ageText: agoText(x.postedAt, this.realNow()),
       })),
       canPost,
+      atHome,
     };
   },
 
@@ -1843,9 +1983,9 @@ export const socialMethods: Record<string, any> = {
    * 得在一个城里、手上不能已经有别的约定、那地方得真的去得了。
    */
   async takeInvite(id: string, approved = false): Promise<{ text: string; isError?: boolean }> {
-    if (this.st.phase === 'home') {
+    if (this.st.phase === 'home' && typeof this.sickUntil === 'function') {
       const sick = this.sickUntil();
-      if (sick.untilMs > this.realNow().getTime()) {
+      if (sick && sick.untilMs > this.realNow().getTime()) {
         return {
           text: `她这会儿在家生病静养（${sick.reason}），最多只能在家照料菜园动植物，出不了家门 —— 等病好透了再接同行邀约。`,
           isError: true,
@@ -1859,28 +1999,18 @@ export const socialMethods: Record<string, any> = {
         isError: true,
       };
     }
-    /*
-     * **在家也能接。**
-     *
-     * 原来的说法是「她还在家歇着，接了也赶不上 —— 邀约 24 小时就过期」。
-     * 那句在「她还要歇好几天」时是对的，但被当成了**所有在家情形**的答案：
-     * 休息期已经结束、只是还没到出门的点（7 点前）的那几个小时里，她也接不了。
-     * 而一条邀约的窗口只有 24 小时，早上的那几个钟头恰恰是最容易错过的。
-     *
-     * 现在的口径：在家能接，接完立刻从家出发（`depart` 会认手上这份约定）；
-     * **只有真的还在休息期**才拦，并说清歇到哪天。
-     */
     if (this.st.phase === 'traveling') {
       return { text: '她在路上，还没落地。到了地方再接。', isError: true };
     }
     const atHome = this.st.phase === 'home';
-    const here = this.cityOrNull(this.st.hereId);
+    const here = atHome ? this.resolveHome().city : this.cityOrNull(this.st.hereId);
     if (!here) return { text: '连自己在哪都不知道，接不了。', isError: true };
 
     const now = this.worldNow();
-    if (atHome && this.stillResting(now)) {
+    if (atHome && typeof this.stillResting === 'function' && this.stillResting(now)) {
+      const restLabel = typeof this.restDayLabel === 'function' ? this.restDayLabel() : null;
       return {
-        text: `她还在家歇着（${this.restDayLabel() ?? '再过几天'}才动），`
+        text: `她还在家歇着（${restLabel ?? '再过几天'}才动），`
           + '这会儿接了也赶不上 —— 邀约 24 小时就过期。等歇完了再说。',
         isError: true,
       };
@@ -1984,6 +2114,7 @@ export const socialMethods: Record<string, any> = {
      * 要回家有 `journey_return_home` 那条路，走那条。
      */
     const homeCity = this.resolveHome().city;
+    const latestHere = atHome ? homeCity : here;
     if (dest.id === homeCity.id) {
       return {
         text: `那条邀约去的是${dest.name} —— 她家就在那儿。接了就成「回家」了，`
@@ -1991,57 +2122,26 @@ export const socialMethods: Record<string, any> = {
         isError: true,
       };
     }
-    /*
-     * 去不了就别接。
-     *
-     * 接到手里才发现走不到，是「答应了却没出现」—— 比不接难看十倍。
-     * 这里先问一句 `canTravel`，跟选目的地用的是同一套判定。
-     */
-    /*
-     * **两段都要走得通**（2026-11-07）。
-     *
-     * 有见面城的时候，第一段是去会合点，第二段才是从会合点去目的地。
-     * 只验最终目的地的话，「成都见，再一起去拉萨」里成都那段可能是断的 ——
-     * 她答应了，第二天才发现自己到不了会合的地方。
-     */
+    if (atHome && meetCity && meetCity.id === homeCity.id) {
+      return {
+        text: `那条邀约约在${meetCity.name}碰头 —— 那儿就是她家，在家没法先跟对方会合再出发，先不接了。`,
+        isError: true,
+      };
+    }
     const firstStop = useMeet ?? dest;
-    /*
-     * **买不起的也不接。**
-     *
-     * 2026-11-05 的 144 天模拟抓到的：她在徐州，接了「一起去蒙特雷」，
-     * 第二天早上 `moveOn` 一看跨洲机票买不起，直接作废、推一条「只能算了」。
-     * 「我答应了」和「算了」隔了一夜 —— 这个坑完全可以在入口就避开：
-     * 当时就可以算这张票买不买得起。
-     */
-    /* 第一段是去会合点，票钱也按第一段算 —— 去成都的票和去拉萨的票不是一个价。 */
-    const km = Math.round(distanceKm(here, firstStop));
+    const km = Math.round(distanceKm(latestHere, firstStop));
+    const forbidFlyTake = (typeof this.noFly === 'function' && Boolean(this.noFly()))
+      || (typeof this.travelWillingNoFly === 'function' && Boolean(this.travelWillingNoFly()));
     const canGo = pickMode(
-      here, firstStop, km, Math.random, this.isTight(), this.noFly(),
-      this.affordMode(km, 0.5, here.country !== firstStop.country, { from: here, to: firstStop }),
+      latestHere, firstStop, km, Math.random, this.isTight(), forbidFlyTake,
+      this.affordMode(km, 0.5, latestHere.country !== firstStop.country, { from: latestHere, to: firstStop }),
     );
+    const returnHome = atHome
+      ? homeCity
+      : ((this.st.tripHomeId ? cityById(this.st.tripHomeId) : null) ?? homeCity);
+    const legs = buildTripLegs(latestHere, useMeet, dest, returnHome);
     /*
-     * **整趟撑不住也不接**（2026-11-21，Mr.Q：「钱不够最好让她不要接邀约（花销开关打开的情况下）」）。
-     *
-     * 上面那条只判了票。一趟约不是一张票：她还得在那儿住几天、吃几天。
-     * 票买得起、到了那儿第三晚住不起，第二天只能往回走 —— 和「买不起票」是同一种难看，
-     * 只是晚了三天才丢人。
-     *
-     * 有会合点的时候两段票都要算：去成都的票和从成都去拉萨的票不是一个价。
-     * 记账关着时 `purseLeft()` 是 `null`，`pledgeAffordable` 一律放行 —— 老行为不变。
-     */
-    const legs = useMeet
-      ? [
-          { from: here, to: useMeet, km: Math.round(distanceKm(here, useMeet)), crossBorder: here.country !== useMeet.country },
-          { from: useMeet, to: dest, km: Math.round(distanceKm(useMeet, dest)), crossBorder: useMeet.country !== dest.country },
-        ]
-      : [{ from: here, to: firstStop, km, crossBorder: here.country !== firstStop.country }];
-    /*
-     * 单 41：算**完整往返**（here → meet → dest → home），不是只算去程；
-     * 再叠 1 晚食宿缓冲。钱只够去、不够回来时，接了就是放鸽子。
-     */
-    legs.push({ from: dest, to: homeCity, km: Math.round(distanceKm(dest, homeCity)), crossBorder: dest.country !== homeCity.country });
-    /*
-     * 单 41 退修：逐段（含中段与回程）共用同一套「有路 + 禁飞 + 驾照 + 买得起」检查，
+     * 单 41 退修：逐段（含中段与回程）共用同一套「有路 + 合并禁飞 + 驾照 + 买得起」检查，
      * take 与 claim 同口径，绝不只看首末段。
      */
     const legCheck = checkPledgeLegsCore(this, legs);
@@ -2053,7 +2153,7 @@ export const socialMethods: Record<string, any> = {
     }
     if (!canGo) {
       return {
-        text: `从${here.name}去${firstStop.name}这一趟的票钱她付不起（${km} 公里）。`
+        text: `从${latestHere.name}去${firstStop.name}这一趟的票钱她付不起（${km} 公里）。`
           + '先别接 —— 答应了买不起票，第二天就得反悔，比不接难看。',
         isError: true,
       };
@@ -2078,7 +2178,7 @@ export const socialMethods: Record<string, any> = {
     if (typeof this.travelWillingLeft === 'function' && this.travelWillingLeft() !== null) {
       const wc = this.travelWillingCheck({
         legs, days: one.days, to: dest, kind: 'accept',
-        modeId: one.mode ? (modeIdOf(one.mode) ?? modeById(one.mode as ModeId)?.id ?? undefined) : undefined,
+        modeId: one.mode ? resolveInviteModeId(one.mode) : undefined,
       });
       if (!wc.ok) {
         const gap = Math.max(0, wc.need - (wc.left ?? 0));
@@ -2120,6 +2220,7 @@ export const socialMethods: Record<string, any> = {
      */
     if (!approved && this.cfg.askBeforeDepart) {
       const ask: Ask = {
+        askId: newAskId(),
         kind: 'accept',
         cityId: dest.id,
         days: one.days,
@@ -2127,6 +2228,10 @@ export const socialMethods: Record<string, any> = {
         withPet: one.pet,
         note: one.note ?? null,
         askedAt: now.toISOString(),
+        pledgeInviteId: null,
+        originPhase: this.st.phase,
+        originCityId: latestHere.id,
+        requireAskId: false,
       };
       this.st = { ...this.st, ask };
       this.persist();
@@ -2147,12 +2252,27 @@ export const socialMethods: Record<string, any> = {
       };
     }
 
-    /*
-     * 回程路上不接新的（2026-11-06，和 `claimTakenInvite` 同一件事）。
-     * 她已经往家走了，接了也兑现不了 —— 那才是真的「答应了做不到」。
-     */
+    // await 返回后全量复核阶段/家/病休/打工/冲突，杜绝 POST /accept 前状态漂移。
     if (this.st.returning) {
       return { text: '她已经在往回走了，这时候接不了新的约 —— 先到家再说。', isError: true };
+    }
+    if (this.st.phase === 'traveling' || this.st.work) {
+      return { text: '她此刻状态已变化（在途或打工），先接不了这条约。', isError: true };
+    }
+    if (this.st.phase === 'home') {
+      const nowHome = this.resolveHome().city;
+      if (typeof this.sickUntil === 'function') {
+        const sick = this.sickUntil();
+        if (sick && sick.untilMs > this.realNow().getTime()) {
+          return { text: `她这会儿在家生病静养（${sick.reason}），先接不了这条约。`, isError: true };
+        }
+      }
+      if (typeof this.stillResting === 'function' && this.stillResting(now)) {
+        return { text: '她还在家歇着，先接不了这条约。', isError: true };
+      }
+      if (dest.id === nowHome.id || (meetCity && meetCity.id === nowHome.id)) {
+        return { text: `当前常住地已变更到${nowHome.name}，不能再接这条约定。`, isError: true };
+      }
     }
     const r = await acceptInvite(meet, id);
     if (!r.ok) return { text: `没接成：${r.reason}。`, isError: true };
@@ -2245,7 +2365,7 @@ export const socialMethods: Record<string, any> = {
       'flush',
     );
 
-    if (atHome) {
+    if (atHome && typeof this.depart === 'function') {
       this.log?.info(`在家接了一条去${dest.name}的邀约，这就动身。`);
       await this.depart(now, true);
     }
@@ -2358,11 +2478,16 @@ export const socialMethods: Record<string, any> = {
     const targetName = targetCity?.name ?? this.cityName(targetMeetId);
     const destName = this.cityName(p.cityId);
 
-    // 发起方已整条取消邀约：直接止损清理本地 pledge
+    // 发起方已整条取消邀约：直接止损清理本地 pledge（及绑定确认卡）并阻止本拍兜底。
     if (data.inviteStatus === 'cancelled') {
       if (this.st.pledge && this.st.pledge.inviteId === p.inviteId) {
         const who = this.whoOfPledge(p);
-        this.st = { ...this.st, pledge: null };
+        const clearAsk = Boolean(this.st.ask && (
+          (this.st.ask.kind === 'depart' && this.st.ask.pledgeInviteId === p.inviteId)
+          || (this.st.ask.kind === 'accept' && this.st.ask.inviteId === p.inviteId)
+        ));
+        this.st = { ...this.st, pledge: null, ...(clearAsk ? { ask: null } : {}) };
+        if (this.st.phase === 'home') this.skipHomeAutoThisTick = true;
         this.persist();
         void this.syncHubJourneyProfile?.(true);
         const msg = `${who}取消了去${destName}的同行邀约，这趟约定已经作废，不用在${targetName}继续等了。`;
@@ -2468,7 +2593,12 @@ export const socialMethods: Record<string, any> = {
     if (bailedPeers.length > 0 && activePeers.length === 0) {
       const bailedSummary = bailedPeers.map((x) => `${x.member.displayName}（${x.reason}）`).join('、');
       if (this.st.pledge && this.st.pledge.inviteId === p.inviteId) {
-        this.st = { ...this.st, pledge: null };
+        const clearAsk = Boolean(this.st.ask && (
+          (this.st.ask.kind === 'depart' && this.st.ask.pledgeInviteId === p.inviteId)
+          || (this.st.ask.kind === 'accept' && this.st.ask.inviteId === p.inviteId)
+        ));
+        this.st = { ...this.st, pledge: null, ...(clearAsk ? { ask: null } : {}) };
+        if (this.st.phase === 'home') this.skipHomeAutoThisTick = true;
         this.persist();
         void this.syncHubJourneyProfile?.(true);
       }
@@ -2802,7 +2932,12 @@ export const socialMethods: Record<string, any> = {
      * 而 `p` 在下面那行之后就没地方取了。
      */
     const ask = askWrite ? this.impressionAsk(p) : '';
-    this.st = { ...this.st, pledge: null };
+    const clearAsk = Boolean(this.st.ask && (
+      (this.st.ask.kind === 'depart' && this.st.ask.pledgeInviteId === p.inviteId)
+      || (this.st.ask.kind === 'accept' && this.st.ask.inviteId === p.inviteId)
+    ));
+    this.st = { ...this.st, pledge: null, ...(clearAsk ? { ask: null } : {}) };
+    if (this.st.phase === 'home') this.skipHomeAutoThisTick = true;
     this.persist();
     void this.syncHubJourneyProfile?.(true);
     this.log?.info(`约定作废（${why}）。`);

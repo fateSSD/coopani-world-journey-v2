@@ -153,20 +153,20 @@ export const TOOL_DECLS = [
   {
     name: 'journey_invite',
     description:
-      'Post a multi-day travel invite to the pool (max 3/day; refused when travel-fund willingness tier/balance or day/km cap cannot cover the trip).',
+      'Post travel invite (max 3/day; blocked: transit/return/work/pledge, home rest/sick, to home, fund/tier cap).',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
         to: { type: 'string', description: 'Destination city.' },
         days: { type: 'integer', minimum: 1, maximum: 14, description: 'Days together (1-14, default 2).' },
-        meet: { type: 'string', description: 'Optional meetup city.' },
+        meet: { type: 'string', description: 'Meetup city. Staying blank=here; home blank/dest=direct (not home).' },
         note: { type: 'string', description: 'Short invite line (<=60 chars).' },
       },
       required: ['to'],
     },
     tags: ['write'] as const,
-    summary: { zh: '向全服伙伴发起同行邀约：去哪、几天、一句话。', en: 'Asks pets server-wide to join a trip for a few days.' },
+    summary: { zh: '向全服发起同行邀约：去哪、几天、碰头城（停留留空=当前城；在家留空或填终点=直达，禁填自家）。在途/返程/打工/已有约/去自家及在家病休不可发。', en: 'Post a server-wide travel invite. Staying blank meet=current city; home blank/dest=direct (not home). Blocked in transit/return/work/pledge, to home, or home rest/sick.' },
   },
   {
     name: 'journey_accept',

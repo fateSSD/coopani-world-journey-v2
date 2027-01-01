@@ -1157,8 +1157,11 @@ export const webUiMethods: Record<string, any> = {
        * 让模型替他点这一下，等于把一个明确的开关变成了概率。
        */
       if (method === 'answerAsk') {
-        await this.answerAsk(args[0] === true);
-        return this.uiSnapshot();
+        const hasMeta = args.length >= 2 && args[1] !== undefined;
+        const meta = hasMeta ? args[1] : undefined;
+        const askError = await this.answerAsk(args[0] === true, meta);
+        const snap = this.uiSnapshot();
+        return askError ? { ...snap, askError } : snap;
       }
     }
     if (panel === 'diary') {
@@ -1775,7 +1778,10 @@ export const webUiMethods: Record<string, any> = {
                 ? `跟${this.whoOfPledge(pledged)}约好了去${city}。动身？`
                 : `想出门了，去${city}。让我走吗？`;
         return {
+          askId: a.askId,
           kind: a.kind,
+          cityId: a.cityId,
+          pledgeInviteId: a.pledgeInviteId ?? null,
           city,
           days: a.days,
           withPet: a.withPet,

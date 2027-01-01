@@ -19,6 +19,7 @@
 import {
   existsSync, mkdirSync, readFileSync, renameSync, writeFileSync,
 } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { migrateLegacyFile, type FileMigrationResult } from './data-migration.ts';
 import type { Journey } from './plan/journey.ts';
@@ -216,7 +217,24 @@ export interface Pledge {
  * 问出去之后可能隔一整夜才被看见。只放内存，宿主一重启这张单子就没了 ——
  * 她会重新问一遍，或者干脆不问。两种都像坏了。
  */
+export function newAskId(): string {
+  return `ask-${randomBytes(8).toString('hex')}`;
+}
+
+function legacyAskId(o: Record<string, unknown>): string {
+  const seed = [
+    String(o.kind ?? ''),
+    String(o.cityId ?? ''),
+    String(o.inviteId ?? ''),
+    String(o.pledgeInviteId ?? ''),
+    String(o.askedAt ?? ''),
+  ].join('|');
+  return `ask-legacy-${createHash('sha256').update(seed).digest('hex').slice(0, 16)}`;
+}
+
 export interface Ask {
+  /** 唯一卡片标识（R4 防换卡/跨窗口串卡误消费）。 */
+  readonly askId: string;
   /** `depart` = 自己想出门；`accept` = 想接别人的邀约。 */
   readonly kind: 'depart' | 'accept' | 'away_depart';
   /** 想去的那座城。 */
@@ -231,6 +249,14 @@ export interface Ask {
   readonly note: string | null;
   /** 问出去的时刻（世界时刻 ISO）。 */
   readonly askedAt: string;
+  /** `depart` 卡绑定的约定编号（普通出发为 null）。 */
+  readonly pledgeInviteId?: string | null;
+  /** 建卡时的阶段，用于复核卡片来源。 */
+  readonly originPhase?: 'home' | 'staying' | 'traveling';
+  /** 建卡时的出发城 ID（在家 = 当时家，停留 = 当时停留城）。 */
+  readonly originCityId?: string | null;
+  /** 经换卡、重建或读档恢复后为 true：禁止无标识单参盲消费。 */
+  readonly requireAskId?: boolean;
 }
 
 /**
@@ -786,6 +812,8 @@ export interface TripState {
    * 而且问的还是同一座城 —— 那不叫征求意见，叫骚扰。
    */
   askNoAt: string | null;
+  /** 最近一次拒绝确认卡所绑定的约定 ID（按约隔离冷却；普通/接约拒绝为 null 或旧 inviteId）。 */
+  askNoInviteId?: string | null;
   /**
    * 最后一条已经推过的作息节点，格式 `<dateKey>|<kind>|<at>`。
    *
@@ -1124,6 +1152,7 @@ export function initialState(homeId: string): TripState {
     // 老状态里没有这两个字段，读不到就是「没有待批的事、也没被回绝过」。
     ask: null,
     askNoAt: null,
+    askNoInviteId: null,
     wishes: [],
     pledge: null,
     spent: 0,
@@ -1751,7 +1780,20 @@ export class StateStore {
         if (o.kind !== 'away_depart' && (typeof o.cityId !== 'string' || !cityById(o.cityId))) return null;
         if (o.kind === 'away_depart' && typeof o.cityId !== 'string') return null;
         if (typeof o.askedAt !== 'string' || !Number.isFinite(Date.parse(o.askedAt))) return null;
+        const askId = typeof o.askId === 'string' && o.askId.trim()
+          ? o.askId.trim().slice(0, 64)
+          : legacyAskId(o);
+        const pledgeInviteId = typeof o.pledgeInviteId === 'string' && o.pledgeInviteId.trim()
+          ? o.pledgeInviteId.trim().slice(0, 64)
+          : (o.pledgeInviteId === null ? null : undefined);
+        const originPhase = o.originPhase === 'home' || o.originPhase === 'staying' || o.originPhase === 'traveling'
+          ? o.originPhase
+          : undefined;
+        const originCityId = typeof o.originCityId === 'string' && o.originCityId.trim()
+          ? o.originCityId.trim().slice(0, 64)
+          : (o.originCityId === null ? null : undefined);
         return {
+          askId,
           kind: o.kind,
           cityId: o.cityId,
           days: Number.isFinite(Number(o.days)) ? Math.min(14, Math.max(1, Math.round(Number(o.days)))) : null,
@@ -1759,9 +1801,17 @@ export class StateStore {
           withPet: typeof o.withPet === 'string' ? o.withPet.slice(0, 24) : null,
           note: typeof o.note === 'string' ? o.note.slice(0, 60) : null,
           askedAt: o.askedAt,
+          ...(pledgeInviteId !== undefined ? { pledgeInviteId } : {}),
+          ...(originPhase !== undefined ? { originPhase } : {}),
+          ...(originCityId !== undefined ? { originCityId } : {}),
+          // 读档恢复后归属不明，一律要求显式 askId 才能消费。
+          requireAskId: true,
         };
       })(),
       askNoAt: isoOrNull(r.askNoAt),
+      askNoInviteId: typeof r.askNoInviteId === 'string' && r.askNoInviteId.trim()
+        ? r.askNoInviteId.trim().slice(0, 64)
+        : null,
       wishes: Array.isArray(r.wishes)
         ? (r.wishes as unknown[]).filter((x): x is string => typeof x === 'string' && !!cityById(x))
         : [],
@@ -1855,6 +1905,21 @@ export class StateStore {
           ...(pausedWaitMs ? { pausedWaitMs } : {}),
           ...(typeof o.roomTypeId === 'string' && o.roomTypeId ? { roomTypeId: o.roomTypeId.slice(0, 32) } : {}),
         };
+      })(),
+      claimedInvites: (() => {
+        if (!Array.isArray(r.claimedInvites)) return [];
+        const seen = new Set<string>();
+        const out: string[] = [];
+        for (let i = r.claimedInvites.length - 1; i >= 0; i--) {
+          const raw = r.claimedInvites[i];
+          if (typeof raw !== 'string') continue;
+          const id = raw.trim().slice(0, 64);
+          if (!id || seen.has(id)) continue;
+          seen.add(id);
+          out.push(id);
+          if (out.length >= 20) break;
+        }
+        return out.reverse();
       })(),
       spent: Number.isFinite(Number(r.spent)) && Number(r.spent) >= 0 ? Math.round(Number(r.spent)) : 0,
       earned: Number.isFinite(Number(r.earned)) && Number(r.earned) >= 0

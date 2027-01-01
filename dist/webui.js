@@ -293,6 +293,8 @@ const TEXT = {
     inviteToHint: '城市名，例如 拉萨',
     inviteMeet: '在哪汇合',
     inviteMeetHint: '留空 = 她脚下这座城；填别的城就是先见面再一起走',
+    inviteMeetHintHome: '留空 = 直接在目的地碰头；填别的城就是先去那儿会合再一起走',
+    inviteRefresh: '刷新',
     inviteDays: '待几天',
     inviteHow: '怎么去',
     inviteHowHint: '只列这条路上真有的方式。选中的会一起发出去，对方看得见她打算怎么走；票各买各的',
@@ -595,6 +597,8 @@ const TEXT = {
     inviteToHint: 'A city name, e.g. Lhasa',
     inviteMeet: 'Where to meet',
     inviteMeetHint: 'Empty = the city she is in; another city means meet first, then go together',
+    inviteMeetHintHome: 'Empty = meet at destination; another city means meet there first, then go together',
+    inviteRefresh: 'Refresh',
     inviteDays: 'Days together',
     inviteHow: 'How to go',
     inviteHowHint: 'Only the ways that really exist on this route. What you pick goes out with the invite, so they see how she plans to travel; tickets are each on their own',
@@ -1980,11 +1984,17 @@ const panels = {
             const no = el('button', 'jr-btn', T.askNo);
             yes.type = 'button';
             no.type = 'button';
+            const meta = {
+              askId: s.ask.askId,
+              kind: s.ask.kind,
+              cityId: s.ask.cityId,
+              pledgeInviteId: s.ask.pledgeInviteId ?? null,
+            };
             const answer = (ok) => {
               // 两个一起锁：连点两下会在服务端产生「又去又不去」的两次调用。
               yes.disabled = true;
               no.disabled = true;
-              ctx.invoke('answerAsk', [ok]).then(render).catch(() => {
+              ctx.invoke('answerAsk', [ok, meta]).then(render).catch(() => {
                 yes.disabled = false;
                 no.disabled = false;
               });
@@ -1992,7 +2002,7 @@ const panels = {
             yes.addEventListener('click', () => answer(true), { signal: ctx.signal });
             no.addEventListener('click', () => answer(false), { signal: ctx.signal });
             row.append(yes, no);
-            askBox.append(row, el('p', 'jr-ask-hint', T.askHint));
+            askBox.append(row, el('p', 'jr-ask-hint', s.askError || T.askHint));
           }
 
           /* ---- 明天动身的预约 ---- */
@@ -3239,6 +3249,10 @@ const panels = {
         left.append(el('h1', 'jr-city', T.inviteTitle));
         left.append(el('p', 'jr-sub', T.inviteHint));
         head.append(left);
+        const refreshBtn = el('button', 'jr-btn jr-inv-refresh', T.inviteRefresh);
+        refreshBtn.type = 'button';
+        refreshBtn.dataset.action = 'refresh-invite';
+        head.append(refreshBtn);
         app.append(head);
         ctx.root.append(app);
 
@@ -3268,6 +3282,11 @@ const panels = {
         let mode = '';
         let lastPlanOk = false;
         let boardBlockReason = '';
+        let statusIsBoardBlock = false;
+        let lastAtHome = null;
+        let lastHereId = null;
+        let boardSeq = 0;
+        let committedBoardSeq = 0;
         const dayBox = el('div', 'jr-inv-chips');
         const modeBox = el('div', 'jr-inv-chips');
         const planBox = el('div', 'jr-inv-plan');
@@ -3275,6 +3294,11 @@ const panels = {
         const go = el('button', 'jr-btn jr-inv-go', T.invitePost);
         go.type = 'button';
         const syncGo = () => { go.disabled = !lastPlanOk || Boolean(boardBlockReason); };
+        const applyMeetHint = (x) => {
+          if (x && typeof x.atHome === 'boolean') {
+            meetInput.placeholder = x.atHome ? T.inviteMeetHintHome : T.inviteMeetHint;
+          }
+        };
 
         const chip = (label, on, pick) => {
           const b = el('button', 'jr-inv-chip', label);
@@ -3304,6 +3328,9 @@ const panels = {
         };
 
         const drawPlan = (p) => {
+          applyMeetHint(p);
+          if (p && typeof p.atHome === 'boolean') lastAtHome = p.atHome;
+          if (p && p.here && typeof p.here.id === 'string') lastHereId = p.here.id;
           planBox.replaceChildren();
           if (!p || (!p.dest && !p.reason)) {
             planBox.append(el('p', 'jr-inv-idle', T.invitePlanIdle));
@@ -3335,7 +3362,7 @@ const panels = {
             planBox.append(bad);
           }
           /* 方式只列「真正在走」的那一段（碰头城就是她脚下时，第一段没有）。 */
-          const travel = (p.legs || []).find((l) => l.km > 0) || (p.legs || [])[0];
+          const travel = (p.legs || [])[0];
           drawModes((travel && travel.modes) || []);
           lastPlanOk = Boolean(p.ok);
           syncGo();
@@ -3350,10 +3377,19 @@ const panels = {
         const val = (node) => String(node.value ?? '');
         const refreshPlan = () => {
           const seq = ++planSeq;
+          const seenBoard = committedBoardSeq;
           ctx.invoke('plan', [val(toInput).trim(), val(meetInput).trim()])
-            .then((p) => { if (seq === planSeq) drawPlan(p); })
-            .catch((e) => {
+            .then((p) => {
               if (seq !== planSeq) return;
+              if (seenBoard < committedBoardSeq) {
+                const staleHome = lastAtHome !== null && typeof p?.atHome === 'boolean' && p.atHome !== lastAtHome;
+                const staleHere = lastHereId !== null && p?.here && typeof p.here.id === 'string' && p.here.id !== lastHereId;
+                if (staleHome || staleHere) return;
+              }
+              drawPlan(p);
+            })
+            .catch((e) => {
+              if (seq !== planSeq || seenBoard < committedBoardSeq) return;
               planBox.replaceChildren(el('p', 'jr-inv-bad', why(T, e)));
               lastPlanOk = false;
               syncGo();
@@ -3390,15 +3426,37 @@ const panels = {
         boardBox.append(el('p', 'jr-inv-hint', T.inviteBoardHint));
         app.append(boardBox);
 
-        const drawBoard = (b) => {
+        const drawBoard = (seq, b, fromManualRefresh) => {
+          if (seq !== boardSeq) return;
+          committedBoardSeq = seq;
+          const prevBlock = boardBlockReason;
+          const prevAtHome = lastAtHome;
+          const prevHereId = lastHereId;
+          const nextBlock = (b && typeof b.canPost === 'string') ? b.canPost.trim() : '';
+          const nextAtHome = (b && typeof b.atHome === 'boolean') ? b.atHome : null;
+          const nextHereId = (b && b.here && typeof b.here.id === 'string') ? b.here.id : null;
+          const changed = (nextBlock !== prevBlock)
+            || (nextAtHome !== null && prevAtHome !== null && nextAtHome !== prevAtHome)
+            || (nextHereId !== null && prevHereId !== null && nextHereId !== prevHereId);
+          boardBlockReason = nextBlock;
+          if (nextAtHome !== null) lastAtHome = nextAtHome;
+          if (nextHereId !== null) lastHereId = nextHereId;
+          applyMeetHint(b);
           boardMeta.replaceChildren();
           boardList.replaceChildren();
-          boardBlockReason = (b && typeof b.canPost === 'string') ? b.canPost.trim() : '';
           syncGo();
-          if (boardBlockReason && !status.textContent) {
-            status.textContent = boardBlockReason;
-            status.dataset.tone = 'bad';
+          if (boardBlockReason) {
+            if (statusIsBoardBlock || !status.textContent) {
+              status.textContent = boardBlockReason;
+              status.dataset.tone = 'bad';
+              statusIsBoardBlock = true;
+            }
+          } else if (statusIsBoardBlock) {
+            status.textContent = '';
+            status.dataset.tone = '';
+            statusIsBoardBlock = false;
           }
+          if (changed && !fromManualRefresh) refreshPlan();
           if (!b || !b.ready) {
             boardList.append(el('p', 'jr-inv-bad', (b && b.reason) || T.err));
             return;
@@ -3441,37 +3499,47 @@ const panels = {
           boardList.append(el('p', 'jr-inv-hint', T.inviteGoSee));
         };
 
-        const loadBoard = () => ctx.invoke('board')
-          .then(drawBoard)
-          .catch((e) => drawBoard({ ready: false, reason: why(T, e) }));
+        const loadBoard = (fromManualRefresh = false) => {
+          const seq = ++boardSeq;
+          return ctx.invoke('board')
+            .then((b) => drawBoard(seq, b, fromManualRefresh))
+            .catch((e) => drawBoard(seq, { ready: false, reason: why(T, e) }, fromManualRefresh));
+        };
 
         const post = async () => {
           const was = go.textContent;
           go.disabled = true;
           go.textContent = T.invitePosting;
           status.dataset.tone = '';
+          statusIsBoardBlock = false;
           try {
             const r = await ctx.invoke('post', [
               val(toInput).trim(), val(meetInput).trim(), days, val(noteInput).trim(), mode,
             ]);
             status.textContent = (r && r.text) || '';
             status.dataset.tone = r && r.ok ? 'ok' : 'bad';
+            statusIsBoardBlock = false;
             if (r && r.ok) {
               toInput.value = '';
               noteInput.value = '';
               mode = '';
               refreshPlan();
-              await loadBoard();
+              await loadBoard(true);
             }
           } catch (e) {
             status.textContent = why(T, e);
             status.dataset.tone = 'bad';
+            statusIsBoardBlock = false;
           } finally {
             go.textContent = was;
             syncGo();
           }
         };
         go.addEventListener('click', () => { void post(); }, { signal: ctx.signal });
+        refreshBtn.addEventListener('click', () => {
+          void loadBoard(true);
+          refreshPlan();
+        }, { signal: ctx.signal });
 
         /*
          * 开机那一下：先算「她现在在哪、默认碰头是哪儿」，再拉公告栏。

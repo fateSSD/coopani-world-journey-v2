@@ -4,7 +4,7 @@
  * 从 world.ts 拆出（Step 2：纯函数），由 world.ts 统一重导出以保持兼容。
  */
 import { CITIES, type City } from './geo/cities.ts';
-import { type ModeId } from './geo/modes.ts';
+import { MODES, type ModeId } from './geo/modes.ts';
 import { localMoment, humanHours } from './clock.ts';
 import { feelOf, type Forecast } from './geo/amap.ts';
 import { fmtHour, type DayPlan, type BeatKind } from './plan/dayplan.ts';
@@ -462,11 +462,15 @@ export function seededRandom(key: string): () => number {
 export function modeIdOf(word: string): ModeId | null {
   const s = word.trim();
   if (!s) return null;
+  const lower = s.toLowerCase();
+  for (const m of MODES) {
+    if (m.id === lower || m.name === s) return m.id;
+  }
   const rules: [RegExp, ModeId][] = [
     [/全景观光专列|观光专列|冰川快车|东方快车|高铁|动车|火车|铁路|列车|专列|train|rail/i, 'train'],
     [/飞机|航班|机票|飞过去|飞|plane|flight|fly/i, 'plane'],
-    [/房车|旅居车|camper|\brv\b|自驾|开车|汽车|租车|拼车|car|drive/i, 'car'],
     [/大巴|长途汽车|客车|公交|班车|bus|coach/i, 'bus'],
+    [/房车|旅居车|camper|\brv\b|自驾|开车|汽车|租车|拼车|car|drive/i, 'car'],
     [/内河游轮|三峡游轮|峡谷游轮|河轮|轮船|游轮|邮轮|渡轮|客轮|游船|船|ship|cruise|ferry|boat/i, 'ship'],
     [/摩托|机车|motorcycle|motorbike/i, 'motorcycle'],
     [/自行车|单车|骑行|bike|bicycle|cycle/i, 'bike'],

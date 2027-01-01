@@ -73,7 +73,7 @@ import { factsFor } from './geo/hotel-facts.ts';
 import { nightIn } from './geo/cities.ts';
 import { playLine } from './geo/city-play.ts';
 import { hotelNightOptions, spotRideOptions } from './plan/leisure.ts';
-import { StateStore, initialState, type TripState, type HomeReason, type Pledge, type Ask, type CarTier, type PlanPatch, type OwnerPlanSegment } from './state.ts';
+import { StateStore, initialState, newAskId, type TripState, type HomeReason, type Pledge, type Ask, type CarTier, type PlanPatch, type OwnerPlanSegment } from './state.ts';
 import {
   PENDING_DIR, PENDING_WARN_FILES, PUBLIC_FILE, LIVE_FILE,
   readPending, settle, publicSnapshot, rideParagraph, parseLive,
@@ -392,6 +392,8 @@ export class JourneyWorld implements World {
 
   /** 巡检并发闸。见 `tick()` 里的说明 —— 少了它会重复推同一条事件。 */
   private ticking = false;
+  /** 本拍内认领失败/拒领/取消/搬家冲突时置位，阻止外层 tick 同拍滑入随机发车或普通发问。 */
+  private skipHomeAutoThisTick = false;
 
   /**
    * 这一轮巡检开始时算出来的「他离开了多久」（真实毫秒）。
@@ -1136,6 +1138,7 @@ export class JourneyWorld implements World {
         // 家都换了，再点「好」就是让她从新家走向一个旧计划。
         ask: atHome ? null : this.st.ask,
         askNoAt: atHome ? null : this.st.askNoAt,
+        askNoInviteId: atHome ? null : (this.st.askNoInviteId ?? null),
         // 方向感属于上一趟：换了家就是新的一趟。
         heading: atHome ? null : this.st.heading,
         lastKm: atHome ? 0 : this.st.lastKm,
@@ -1705,6 +1708,7 @@ export class JourneyWorld implements World {
      */
       if (this.ticking) return;
       this.ticking = true;
+      this.skipHomeAutoThisTick = false;
       try {
         this.rearmUpdateNotice();
         // 单 41 返修：每轮巡检先补投「save 成功、写票前崩溃」遗漏的稳定票。
@@ -2033,14 +2037,21 @@ export class JourneyWorld implements World {
          * 开关的本意是「先问我」，不是「永远别走」；而「问」这个动作原来根本不存在，
          * 于是他看到的是「她在家躺了半个月」，只会以为扩展坏了。
          */
+        if (this.skipHomeAutoThisTick) return;
         const departMode = resolveDepartMode(this.cfg);
         if (departMode === 'pet_decide') {
           // 单 41：默认由鱼自主决定，只提醒，绝不私自买票发车或写随机公告。
-          const local = localMoment(now, this.resolveHome().city.tz);
+          const home = this.resolveHome().city;
+          const local = localMoment(now, home.tz);
+          const holding = this.activePledge(now);
+          const stopCity = holding ? cityById(this.pledgeStop(holding)) : null;
+          const reminderText = holding && stopCity
+            ? `手上还守着和${this.whoOfPledge(holding)}去${this.cityName(holding.cityId)}的同行约定（下一站${stopCity.name}）。准备动身直接调 journey_go_to(city="${stopCity.name}")；临时去不了用 journey_give_up 撤约，不自己上车。`
+            : `在${home.name}歇够了。想去哪儿跟我说一声，我帮你安排出发（journey_go_to）；想再歇几天也说一声（journey_stay）。我就不自己上车了。`;
           await this.push(
             'journey.stay',
             `depart-reminder-${local.dateKey}`,
-            `在${this.resolveHome().city.name}歇够了。想去哪儿跟我说一声，我帮你安排出发（journey_go_to）；想再歇几天也说一声（journey_stay）。我就不自己上车了。`,
+            reminderText,
             'debounce',
           );
           return;
@@ -2264,6 +2275,10 @@ export class JourneyWorld implements World {
     } else if (pledgedCity) {
       to = pledgedCity;
       km = Math.round(distanceKm(from, pledgedCity));
+      if (this.st.phase === 'home' && to.id === from.id) {
+        this.log?.warn(`目的地/碰头城（${to.name}）与当前家重合，不买零程票出发。`);
+        return;
+      }
       this.log?.info(`手上有约：往${pledgedCity.name}走（${this.whoOfPledge(pledged!)}）。`);
     } else {
       const picked = this.pickNextLeg(from);
@@ -2447,6 +2462,7 @@ export class JourneyWorld implements World {
       phase: 'traveling',
       hereId: from.id,
       leg,
+      ask: null,
       tripStartedAt: this.st.tripStartedAt ?? now.toISOString(),
       tripId: this.st.tripStartedAt
         ? (this.st.tripId ?? newTripId(now.getTime()))
@@ -2549,6 +2565,7 @@ export class JourneyWorld implements World {
     this.st = {
       ...this.st,
       ask: {
+        askId: newAskId(),
         kind: 'away_depart',
         cityId: destId,
         days: null,
@@ -2556,6 +2573,10 @@ export class JourneyWorld implements World {
         withPet: null,
         note: null,
         askedAt: now.toISOString(),
+        pledgeInviteId: null,
+        originPhase: this.st.phase,
+        originCityId: this.st.hereId,
+        requireAskId: false,
       },
     };
     this.persist();
@@ -2645,22 +2666,49 @@ export class JourneyWorld implements World {
 
   private async askToDepart(now: Date): Promise<void> {
     if (this.st.phase === 'home' && this.sickUntil().untilMs > this.realNow().getTime()) return;
+    const pledged = this.activePledge(now);
     const cur = this.st.ask;
+    let replacedCard = false;
+    let expiredPledgeClear = false;
     if (cur) {
       const age = now.getTime() - Date.parse(cur.askedAt);
-      if (Number.isFinite(age) && age < ASK_TTL_MS) return;
-      // 过期 = 一直没人理。按被回绝处理：清单、进冷却，别在面板上留一块化石。
-      this.st = { ...this.st, ask: null, askNoAt: now.toISOString() };
-      this.persist();
-      this.log?.info('她问的那件事一直没回音，按没人答处理。');
-      return;
+      const isExpired = !Number.isFinite(age) || age >= ASK_TTL_MS;
+      if (!isExpired) {
+        // 未过期：普通 depart 在已有赴约时替换为赴约卡（置 requireAskId）；其他卡（accept/away_depart）保留排队。
+        if (pledged && cur.kind === 'depart' && cur.pledgeInviteId !== pledged.inviteId) {
+          replacedCard = true;
+        } else {
+          return;
+        }
+      } else if (pledged) {
+        // 已过期且手上有赴约：清掉过期卡但绝不写入拒 X 冷却，直接尝试弹赴约新卡（置 requireAskId）。
+        expiredPledgeClear = true;
+        replacedCard = true;
+      } else {
+        // 过期 = 一直没人理。按被回绝处理：清卡、进冷却，别在面板上留一块化石。
+        this.st = { ...this.st, ask: null, askNoAt: now.toISOString(), askNoInviteId: cur.inviteId ?? null };
+        this.persist();
+        this.log?.info('她问的那件事一直没回音，按没人答处理。');
+        return;
+      }
     }
+    const clearExpiredOnly = () => {
+      if (!expiredPledgeClear) return;
+      this.st = { ...this.st, ask: null };
+      this.persist();
+    };
     if (this.st.askNoAt) {
       const since = now.getTime() - Date.parse(this.st.askNoAt);
-      if (Number.isFinite(since) && since < ASK_COOLDOWN_MS) return;
+      const coolingThis = pledged ? this.st.askNoInviteId === pledged.inviteId : true;
+      if (coolingThis && Number.isFinite(since) && since < ASK_COOLDOWN_MS) {
+        clearExpiredOnly();
+        return;
+      }
     }
 
-    const from = this.cityOrNull(this.st.hereId) ?? this.resolveHome().city;
+    const from = this.st.phase === 'home'
+      ? this.resolveHome().city
+      : (this.cityOrNull(this.st.hereId) ?? this.resolveHome().city);
     /*
      * 只在她那边的**白天**问。
      *
@@ -2669,7 +2717,10 @@ export class JourneyWorld implements World {
      * 7–21 点的窗口是同一个道理，只是这里连问都不该在半夜问。
      */
     const hour = localMoment(now, from.tz).decimal;
-    if (hour < 7 || hour >= 21) return;
+    if (hour < 7 || hour >= 21) {
+      clearExpiredOnly();
+      return;
+    }
 
     /*
      * **手上有约定，问的就是约定的那一站**（2026-11-12，Discussion #586）。
@@ -2681,16 +2732,24 @@ export class JourneyWorld implements World {
      * 用户看到的就是「约好了人，上了车却去了别处，到了只能自己慢慢找」。
      * `depart` 自己那条路（不传 `to`）一直是认约定的，漏的只有「等点头」这一支。
      */
-    const pledged = this.activePledge(now);
     const pledgedCity = pledged ? cityById(this.pledgeStop(pledged)) : null;
+    if (this.st.phase === 'home' && pledgedCity && pledgedCity.id === from.id) {
+      this.log?.warn(`约定站点（${pledgedCity.name}）与当前家重合，不弹零程出发确认卡。`);
+      clearExpiredOnly();
+      return;
+    }
     const picked = pledgedCity
       ? { city: pledgedCity, km: Math.round(distanceKm(from, pledgedCity)) }
       : this.pickNextLeg(from);
     if (!picked) {
       this.log?.warn('没有可去的地方，这一轮连问都不用问。');
+      clearExpiredOnly();
       return;
     }
-    if (!this.lifeTravelGateCheck('ask').ok) return;
+    if (!this.lifeTravelGateCheck('ask').ok) {
+      clearExpiredOnly();
+      return;
+    }
     if (this.travelWillingLeft() !== null) {
       const wc = this.travelWillingCheck({
         legs: this.travelWillingLegs(from, picked.city, picked.km, true),
@@ -2704,6 +2763,7 @@ export class JourneyWorld implements World {
           this.lastLowBudgetLogDay = dayKey;
           this.log?.info(`手头可动用旅费仅 ${wc.left} 元，不够往返${picked.city.name}吃住（约需 ${wc.need} 元），先在家攒钱暂不问出门（${wc.tier} 档，下限 ${wc.floor} 元）。`);
         }
+        clearExpiredOnly();
         return;
       }
     } else if (!pledgedCity) {
@@ -2714,11 +2774,13 @@ export class JourneyWorld implements World {
           this.lastLowBudgetLogDay = dayKey;
           this.log?.info(`手头可动用旅费仅 ${afford.left} 元，不够往返${picked.city.name}吃住（约需 ${afford.need} 元），先在家攒钱暂不问出门。`);
         }
+        clearExpiredOnly();
         return;
       }
     }
 
     const ask: Ask = {
+      askId: newAskId(),
       kind: 'depart',
       cityId: picked.city.id,
       days: null,
@@ -2726,6 +2788,10 @@ export class JourneyWorld implements World {
       withPet: null,
       note: null,
       askedAt: now.toISOString(),
+      pledgeInviteId: pledged ? pledged.inviteId : null,
+      originPhase: this.st.phase,
+      originCityId: from.id,
+      requireAskId: replacedCard,
     };
     this.st = { ...this.st, ask };
     this.persist();
@@ -2752,16 +2818,94 @@ export class JourneyWorld implements World {
    * 不该让模型替他点。答「好」之后走 `manual`，跳过出门窗口和加载宽限：
    * 他按下去的那一秒，就是「现在走」的意思。
    */
-  private async answerAsk(ok: boolean): Promise<void> {
+  private async answerAsk(
+    ok: boolean,
+    meta?: { askId?: string | null; kind?: string | null; cityId?: string | null; pledgeInviteId?: string | null },
+  ): Promise<string | null> {
     const a = this.st.ask;
-    if (!a) return;
+    if (!a) return '当前没有待处理的确认卡，请刷新面板。';
     const now = this.worldNow();
+    const age = now.getTime() - Date.parse(a.askedAt);
+    if (!Number.isFinite(age) || age >= ASK_TTL_MS) {
+      const msg = '这张确认卡已过期，请刷新面板。';
+      this.log?.warn(msg);
+      return msg;
+    }
+
+    const hasMeta = meta !== undefined && meta !== null && typeof meta === 'object';
+    if (!hasMeta) {
+      if (a.requireAskId) {
+        const msg = '确认卡已更换或来自重启前，请重载支持卡片标识的面板后再操作。';
+        this.log?.warn(msg);
+        return msg;
+      }
+    } else {
+      const hasPledgeField = Object.prototype.hasOwnProperty.call(meta, 'pledgeInviteId');
+      const expectedPledgeId = a.pledgeInviteId ?? null;
+      const metaPledgeOk = hasPledgeField
+        && (meta.pledgeInviteId === null || typeof meta.pledgeInviteId === 'string')
+        && meta.pledgeInviteId === expectedPledgeId;
+      const idOk = typeof meta.askId === 'string' && meta.askId.length > 0 && meta.askId === a.askId;
+      const kindOk = typeof meta.kind === 'string' && meta.kind === a.kind;
+      const cityOk = typeof meta.cityId === 'string' && meta.cityId === a.cityId;
+      if (!idOk || !kindOk || !cityOk || !metaPledgeOk) {
+        const msg = '这张确认卡已更新，未执行操作，请刷新面板查看最新卡片。';
+        this.log?.warn(msg);
+        return msg;
+      }
+      if (a.kind === 'depart') {
+        const currentHomeId = this.resolveHome().city.id;
+        if (a.originPhase === 'home') {
+          if (this.st.phase !== 'home' || currentHomeId !== a.originCityId) {
+            const msg = '当前阶段或出发地已变化，未执行操作，请刷新面板。';
+            this.log?.warn(msg);
+            return msg;
+          }
+        } else if (a.originPhase === 'staying') {
+          if (this.st.phase !== 'staying' || this.st.hereId !== a.originCityId) {
+            const msg = '当前阶段或停留城市已变化，未执行操作，请刷新面板。';
+            this.log?.warn(msg);
+            return msg;
+          }
+        } else {
+          const msg = '确认卡来源已失效，未执行操作，请刷新面板。';
+          this.log?.warn(msg);
+          return msg;
+        }
+        if (expectedPledgeId) {
+          const active = this.activePledge(now);
+          if (!active || active.inviteId !== expectedPledgeId || this.pledgeStop(active) !== a.cityId) {
+            const msg = '对应的同行约定已取消或下一站已变更，未执行操作，请刷新面板。';
+            this.log?.warn(msg);
+            return msg;
+          }
+          if (this.st.phase === 'home' && a.cityId === currentHomeId) {
+            const msg = '目的地/碰头城已与当前家重合，未执行操作，请刷新面板。';
+            this.log?.warn(msg);
+            return msg;
+          }
+        }
+      } else if (a.originPhase && a.originCityId) {
+        const okLoc = a.originPhase === 'home'
+          ? (this.st.phase === 'home' && this.resolveHome().city.id === a.originCityId)
+          : (this.st.phase === a.originPhase && this.st.hereId === a.originCityId);
+        if (!okLoc) {
+          const msg = '当前阶段或所在城市已变化，未执行操作，请刷新面板。';
+          this.log?.warn(msg);
+          return msg;
+        }
+      }
+    }
 
     if (!ok) {
+      const rejectInviteId = a.kind === 'accept'
+        ? (a.inviteId ?? null)
+        : (a.kind === 'depart' ? (a.pledgeInviteId ?? null) : null);
       this.st = {
         ...this.st,
         ask: null,
         askNoAt: now.toISOString(),
+        askNoInviteId: rejectInviteId,
         ...(a.kind === 'away_depart'
           ? { announceDepartOn: null, announceCityId: null, announceModeId: null, announceModeWord: null, announceReturn: false }
           : {}),
@@ -2775,26 +2919,31 @@ export class JourneyWorld implements World {
         + '\n（不是被拒绝，是这会儿不走。过一天她可能还会再问一次，也可能换个地方问。）',
         'flush',
       );
-      return;
+      return null;
     }
 
-    this.st = { ...this.st, ask: null, askNoAt: null };
+    this.st = { ...this.st, ask: null, askNoAt: null, askNoInviteId: null };
     this.persist();
 
     // 单 41 退修：用户主动确认了异地预告，消费持久待确认并执行那一趟。
     if (a.kind === 'away_depart') {
       await this.executeAnnouncedDeparture(now);
-      return;
+      return null;
     }
 
     if (a.kind === 'depart') {
       const city = cityById(a.cityId);
       if (!city) {
         this.log?.warn(`他说好，但「${a.cityId}」认不出来，这一趟走不成。`);
-        return;
+        return null;
+      }
+      if (this.st.phase === 'staying') {
+        const from = this.cityOrNull(this.st.hereId);
+        if (from) await this.moveOn(now, from, { to: city });
+        return null;
       }
       await this.depart(now, true, { to: city });
-      return;
+      return null;
     }
     // 接别人的邀约：真的去服务端接下，接完照样立刻往那座城走。
     if (a.inviteId) {
@@ -5081,6 +5230,7 @@ export class JourneyWorld implements World {
       ...this.st,
       phase: 'traveling',
       leg,
+      ask: null,
       car: nextCar,
       tripVisited: this.st.tripVisited.includes(to.id) ? this.st.tripVisited : [...this.st.tripVisited, to.id],      lastBeatKey: null, sentBeatKeys: [],
       roadMarks: [],
