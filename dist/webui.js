@@ -145,14 +145,17 @@ const TEXT = {
     partyStatus: '同行动态',
     homeTitle: '当前在家',
     departModeLabel: '发车模式',
-    departModeHintPet: '由鱼自主决定：休整期满只温和提醒，出发时机由桌宠自主决定，绝不私自买票发车。',
-    departModeHintAsk: '出发前先问我：离家、异地换城和返程都会先在这里等你确认。',
-    departModeHintAuto: '按天自动发车（旧模式）：到点按原来的自动逻辑出发。',
+    departModeHintPet: '休整期满只温和提醒，出发时机由桌宠自主决定，绝不私自买票发车。',
+    departModeHintAsk: '离家、异地换城和返程都会先在这里等你确认。',
+    departModeHintAuto: '到点按原来的自动逻辑出发。',
     departModeHelpMark: '?',
+    departModeHelpHint: '出行说明',
+    departModeHelpAria: '出行说明：三种发车模式有什么区别',
+    departModeHelpSep: '：',
     departModeHelpTitle: '三种发车模式有什么区别？',
-    departModeHelpPet: '由鱼自主决定：休整期满只温和提醒，由鱼自己调用工具决定，绝不私自买票发车。',
-    departModeHelpAsk: '出发前先问我：离家与异地换城/返程都先在你面板确认再走。',
-    departModeHelpAuto: '按天自动发车（旧模式）：沿用原来的自动发车逻辑。',
+    departModeHelpPet: '休整期满只温和提醒，由鱼自己调用工具决定，绝不私自买票发车。',
+    departModeHelpAsk: '离家与异地换城/返程都先在你面板确认再走。',
+    departModeHelpAuto: '沿用原来的自动发车逻辑。',
     askToggle: '出门等我点头',
     departBtn: '现在出发',
     departSelf: '出发时机由桌宠自主决定。',
@@ -478,14 +481,17 @@ const TEXT = {
     partyStatus: 'Party',
     homeTitle: 'At home',
     departModeLabel: 'Depart mode',
-    departModeHintPet: 'Pet decides: on rest end it only nudges and decides autonomously — never buys a ticket unasked.',
-    departModeHintAsk: 'Ask me first: going out, changing city away from home and heading home all wait for your confirmation here.',
-    departModeHintAuto: 'Auto by day (legacy): departs on the original automatic schedule.',
+    departModeHintPet: 'On rest end it only nudges and decides autonomously — never buys a ticket unasked.',
+    departModeHintAsk: 'Going out, changing city away from home and heading home all wait for your confirmation here.',
+    departModeHintAuto: 'Departs on the original automatic schedule.',
     departModeHelpMark: '?',
+    departModeHelpHint: 'Mode guide',
+    departModeHelpAria: 'Mode guide: difference between the three depart modes',
+    departModeHelpSep: ': ',
     departModeHelpTitle: 'What is the difference between the three depart modes?',
-    departModeHelpPet: 'Pet decides: only nudges when rested and decides via its own tools, never buying a ticket unasked.',
-    departModeHelpAsk: 'Ask me first: going out, changing city away from home and returning all wait for your confirmation here.',
-    departModeHelpAuto: 'Auto by day (legacy): keeps the original automatic departure logic.',
+    departModeHelpPet: 'Only nudges when rested and decides via its own tools, never buying a ticket unasked.',
+    departModeHelpAsk: 'Going out, changing city away from home and returning all wait for your confirmation here.',
+    departModeHelpAuto: 'Keeps the original automatic departure logic.',
     askToggle: 'Wait for my go',
     departBtn: 'Depart now',
     departSelf: 'Departure timing is up to your companion.',
@@ -2173,7 +2179,7 @@ const panels = {
             homeBox.append(el('h2', 'jr-next-title', T.homeTitle));
 
             const modeRow = el('div', 'jr-home-actions');
-            modeRow.append(el('span', 'jr-toggle-text', `${T.departModeLabel}：${currentModeLabel}`));
+            modeRow.append(el('span', 'jr-toggle-text', T.departModeLabel));
             const modeSel = el('select', 'jr-recall');
             modeSel.title = modeHint;
             modeSel.setAttribute('aria-label', `${T.departModeLabel}：${currentModeLabel}`);
@@ -2198,10 +2204,14 @@ const panels = {
             homeBox.append(modeRow);
             homeBox.append(el('p', 'jr-hint', modeHint));
 
-            const modeHelp = el('details', 'jr-help');
+            const modeHelp = el('details', 'jr-help jr-mode-help');
             modeHelp.open = homeHelpOpen;
             modeHelp.addEventListener('toggle', () => { homeHelpOpen = modeHelp.open; }, { signal: ctx.signal });
-            modeHelp.append(el('summary', null, T.departModeHelpMark));
+            const modeSum = el('summary', null, T.departModeHelpMark);
+            modeSum.dataset.hint = T.departModeHelpHint;
+            modeSum.setAttribute('aria-label', T.departModeHelpAria);
+            modeSum.setAttribute('title', T.departModeHelpAria);
+            modeHelp.append(modeSum);
             modeHelp.append(el('p', 'jr-help-which', T.departModeHelpTitle));
             const helpList = el('ul');
             for (const opt of modeOptions) {
@@ -2214,7 +2224,7 @@ const panels = {
                     : '';
               if (!helpBody) continue;
               const li = el('li');
-              li.append(el('b', null, String(opt.label)), document.createTextNode('　' + helpBody));
+              li.append(el('b', null, String(opt.label)), document.createTextNode(T.departModeHelpSep + helpBody));
               helpList.append(li);
             }
             if (helpList.children.length) modeHelp.append(helpList);
@@ -2522,6 +2532,9 @@ const panels = {
           const h = el('h2', 'jr-next-title', T.next);
           nextHead.append(h);
           const tlItems = Array.isArray(s.timeline) ? s.timeline : [];
+          coreGrid.className = (s.mode === 'traveling' || tlItems.length <= 1)
+            ? 'jr-core jr-core-balanced'
+            : 'jr-core';
           if (tlItems.length) {
             const doneCount = tlItems.filter((x) => x.past).length;
             const metaText = doneCount > 0
