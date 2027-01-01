@@ -12,19 +12,25 @@
   --jr-card: #fffdf8;
   --jr-paper: var(--jr-card);
   --jr-ink: #33291f;
-  --jr-soft: #8a7a68;
+  --jr-soft: #6e5f4f;
   --jr-muted: var(--jr-soft);
   --jr-line: #e8ddcc;
-  --jr-accent: #c06a35;
+  --jr-line-strong: #c8b69f;
+  --jr-accent: #9e4f1e;
   --jr-accent-soft: #f6e7da;
-  --jr-on-accent: #fff;
-  --jr-ok: #5f7d5a;
-  --jr-warn: #96743b;
-  --jr-bad: #b4533a;
+  --jr-on-accent: #fffaf4;
+  --jr-ok: #4f6b4b;
+  --jr-warn: #835100;
+  --jr-bad: #a8463a;
+  --jr-on-danger: #fffaf4;
   --jr-err: #a9442e;
   --jr-err-soft: #fdf2ef;
   --jr-err-line: #eab8ad;
-  --jr-del-bg: rgba(255, 255, 255, .78);
+  --jr-shadow: 0 12px 28px -12px rgba(31, 27, 23, 0.12), 0 2px 6px -2px rgba(31, 27, 23, 0.05);
+  --jr-font-serif: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", "SimSun", Georgia, serif;
+  --jr-font-sans: "Noto Sans SC", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --jr-font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --jr-del-bg: rgba(255, 255, 255, .82);
   --jr-sel-bg: rgba(63, 83, 221, 0.08);
   --jr-sel-line: rgba(63, 83, 221, 0.35);
 
@@ -33,20 +39,31 @@
   margin: 0 auto;
   padding: clamp(16px, 3vw, 34px);
   border: 1px solid var(--jr-line);
-  border-radius: 18px;
+  border-radius: 16px;
   background: var(--jr-bg);
   color: var(--jr-ink);
-  font-family: ui-sans-serif, system-ui, "Microsoft YaHei", "PingFang SC", sans-serif;
+  box-shadow: var(--jr-shadow);
+  font-family: var(--jr-font-sans);
   line-height: 1.65;
   font-size: 14px;
 }
 .jr-app * { box-sizing: border-box; }
 .jr-app h1, .jr-app h2, .jr-app h3, .jr-app p, .jr-app figure { margin: 0; }
 .jr-app button { font: inherit; cursor: pointer; }
+.jr-app button:focus-visible,
+.jr-app a:focus-visible,
+.jr-app input:focus-visible,
+.jr-app select:focus-visible,
+.jr-app textarea:focus-visible,
+.jr-app summary:focus-visible {
+  outline: 2px solid var(--jr-accent);
+  outline-offset: 2px;
+}
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-color-mode="light"]):not([style*="color-scheme: light"]):not([style*="color-scheme:light"]):not([data-theme="light"]) .jr-app {
-    --jr-bad: #e08b6f;
+    --jr-bad: #df9488;
+    --jr-on-danger: #171310;
     color-scheme: dark;
     --jr-bg: #171310;
     --jr-card: #211b17;
@@ -55,6 +72,7 @@
     --jr-soft: #a99684;
     --jr-muted: var(--jr-soft);
     --jr-line: #3a2f27;
+    --jr-line-strong: #5c4c3f;
     --jr-accent: #e39b62;
     --jr-accent-soft: #38291e;
     --jr-on-accent: #201810;
@@ -63,6 +81,7 @@
     --jr-err: #f29b88;
     --jr-err-soft: #331d19;
     --jr-err-line: #6e3b31;
+    --jr-shadow: 0 16px 34px -14px rgba(0, 0, 0, 0.48);
     --jr-del-bg: rgba(24, 19, 15, .82);
     --jr-sel-bg: rgba(138, 180, 248, 0.16);
     --jr-sel-line: rgba(138, 180, 248, 0.45);
@@ -72,7 +91,8 @@
 :root[style*="color-scheme: dark"] .jr-app,
 :root[style*="color-scheme:dark"] .jr-app,
 :root[data-theme="dark"] .jr-app {
-  --jr-bad: #e08b6f;
+  --jr-bad: #df9488;
+  --jr-on-danger: #171310;
   color-scheme: dark;
   --jr-bg: #171310;
   --jr-card: #211b17;
@@ -81,6 +101,7 @@
   --jr-soft: #a99684;
   --jr-muted: var(--jr-soft);
   --jr-line: #3a2f27;
+  --jr-line-strong: #5c4c3f;
   --jr-accent: #e39b62;
   --jr-accent-soft: #38291e;
   --jr-on-accent: #201810;
@@ -89,6 +110,7 @@
   --jr-err: #f29b88;
   --jr-err-soft: #331d19;
   --jr-err-line: #6e3b31;
+  --jr-shadow: 0 16px 34px -14px rgba(0, 0, 0, 0.48);
   --jr-del-bg: rgba(24, 19, 15, .82);
   --jr-sel-bg: rgba(138, 180, 248, 0.16);
   --jr-sel-line: rgba(138, 180, 248, 0.45);
@@ -117,10 +139,10 @@
   gap: 8px 10px;
 }
 .jr-city {
-  font-family: ui-serif, "Noto Serif SC", "Songti SC", serif;
+  font-family: var(--jr-font-serif);
   font-size: clamp(26px, 4vw, 38px);
-  font-weight: 500;
-  letter-spacing: .06em;
+  font-weight: 600;
+  letter-spacing: .04em;
 }
 .jr-city-weather {
   display: inline-flex;
@@ -129,16 +151,19 @@
   border: 1px solid var(--jr-line);
   border-radius: 999px;
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
   color: var(--jr-soft);
   background: var(--jr-card);
   white-space: nowrap;
 }
-.jr-sub { color: var(--jr-soft); font-size: 12.5px; margin-top: 4px !important; }
+.jr-sub { color: var(--jr-soft); font-size: 12.5px; margin-top: 4px !important; font-variant-numeric: tabular-nums; }
 .jr-head-right { text-align: right; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; min-width: 0; max-width: 100%; }
 .jr-clock {
+  font-family: var(--jr-font-mono);
   font-size: clamp(24px, 3.4vw, 34px);
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
-  letter-spacing: .04em;
+  letter-spacing: .02em;
   color: var(--jr-accent);
   line-height: 1.1;
 }
@@ -148,15 +173,16 @@
   border: 1px solid var(--jr-line);
   border-radius: 999px;
   font-size: 11.5px;
+  font-weight: 600;
   color: var(--jr-soft);
   background: var(--jr-card);
   white-space: nowrap;
 }
-.jr-pill[data-mode="traveling"] { color: var(--jr-accent); border-color: var(--jr-accent); }
-.jr-pill[data-mode="staying"] { color: var(--jr-ok); border-color: var(--jr-ok); }
+.jr-pill[data-mode="traveling"] { color: var(--jr-accent); border-color: var(--jr-accent); background: var(--jr-accent-soft); }
+.jr-pill[data-mode="staying"] { color: var(--jr-ok); border-color: var(--jr-ok); background: color-mix(in srgb, var(--jr-ok) 12%, var(--jr-card)); }
 
 /*
- * 她那边的钟离你多远。一行小字加一个小按钮，不抢上面那个大钟的戏。
+ * 旅途那边的钟离你多远。一行小字加一组操作按钮，不抢上面那个大钟的戏。
  *
  * 选择器带 `.jr-app` 前缀不是随手写的：上面的 `.jr-app button { font: inherit }`
  * 特异性比单个类高，不加前缀的话这里的字号会被它盖掉。
@@ -166,34 +192,41 @@
   align-items: center;
   justify-content: flex-end;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 8px;
   font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
   color: var(--jr-soft);
   max-width: 100%;
 }
-.jr-gap-drift { color: var(--jr-accent); }
+.jr-gap-text { font-family: var(--jr-font-mono); font-size: 11.5px; }
+.jr-gap-drift { color: var(--jr-accent); font-weight: 600; }
 .jr-app .jr-sync,
 .jr-app .jr-recall {
-  padding: 1px 9px;
-  border: 1px solid var(--jr-line);
-  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 32px;
+  padding: 4px 12px;
+  border: 1px solid var(--jr-line-strong);
+  border-radius: 10px;
   background: var(--jr-card);
-  color: var(--jr-accent);
-  font-size: 11.5px;
-  line-height: 1.6;
+  color: var(--jr-ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.3;
   white-space: nowrap;
   flex-shrink: 0;
   max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  box-shadow: 0 2px 0 0 color-mix(in srgb, var(--jr-line-strong) 55%, transparent);
+  transition: transform 0.08s ease, box-shadow 0.08s ease, border-color 0.14s ease, background 0.14s ease;
 }
 .jr-app .jr-recall-newhome {
   border-color: var(--jr-accent);
   background: var(--jr-accent-soft);
   color: var(--jr-accent);
-  font-weight: 600;
+  font-weight: 700;
 }
-.jr-app .jr-recall-newhome:hover {
+.jr-app .jr-recall-newhome:hover:not(:disabled) {
   background: var(--jr-accent);
   color: var(--jr-on-accent);
 }
@@ -201,11 +234,14 @@
   .jr-head { flex-wrap: wrap; gap: 12px; }
   .jr-head-right { align-items: flex-start; text-align: left; width: 100%; }
   .jr-gap { justify-content: flex-start; }
+  .jr-app .jr-sync, .jr-app .jr-recall { font-size: 12px; padding: 4px 10px; }
 }
-.jr-app .jr-sync:hover,
-.jr-app .jr-recall:hover { border-color: var(--jr-accent); background: var(--jr-accent-soft); }
+.jr-app .jr-sync:hover:not(:disabled),
+.jr-app .jr-recall:hover:not(:disabled) { border-color: var(--jr-accent); background: var(--jr-accent-soft); color: var(--jr-accent); }
+.jr-app .jr-sync:active:not(:disabled),
+.jr-app .jr-recall:active:not(:disabled) { transform: translateY(2px); box-shadow: 0 0 0 0 transparent; }
 .jr-app .jr-sync:disabled,
-.jr-app .jr-recall:disabled { opacity: .55; cursor: default; }
+.jr-app .jr-recall:disabled { opacity: .52; box-shadow: none; cursor: not-allowed; }
 .jr-app .jr-sync:focus-visible,
 .jr-app .jr-recall:focus-visible { outline: 2px solid var(--jr-accent); outline-offset: 2px; }
 
@@ -237,16 +273,41 @@
   margin-bottom: 6px;
 }
 .jr-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 34px;
   margin-top: 14px;
-  padding: 7px 18px;
-  border-radius: 999px;
-  border: 1px solid var(--jr-line);
+  padding: 6px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--jr-line-strong);
   background: var(--jr-card);
   color: var(--jr-ink);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+  flex-shrink: 0;
+  box-shadow: 0 2px 0 0 color-mix(in srgb, var(--jr-line-strong) 55%, transparent);
+  transition: transform 0.08s ease, box-shadow 0.08s ease, border-color 0.14s ease, background 0.14s ease, filter 0.14s ease;
 }
-.jr-btn-primary { background: var(--jr-accent); border-color: var(--jr-accent); color: var(--jr-on-accent); }
-.jr-btn:disabled { opacity: .55; cursor: default; }
-.jr-btn:focus-visible, .jr-photo:focus-visible { outline: 2px solid var(--jr-accent); outline-offset: 3px; }
+.jr-btn:hover:not(:disabled) { background: var(--jr-accent-soft); border-color: var(--jr-accent); }
+.jr-btn:active:not(:disabled) { transform: translateY(2px); box-shadow: 0 0 0 0 transparent; }
+.jr-btn-primary {
+  background: var(--jr-accent);
+  border-color: transparent;
+  color: var(--jr-on-accent);
+  font-weight: 700;
+  box-shadow: 0 2px 0 0 color-mix(in srgb, var(--jr-accent) 68%, #1f1b17);
+}
+.jr-btn-primary:hover:not(:disabled) {
+  background: var(--jr-accent);
+  border-color: transparent;
+  filter: brightness(0.95);
+}
+.jr-btn:disabled { opacity: .52; box-shadow: none; cursor: not-allowed; }
+.jr-btn:focus-visible, .jr-photo:focus-visible { outline: 2px solid var(--jr-accent); outline-offset: 2px; }
 
 /* ---------- 出发地硬覆盖鱼生常住城警示条 ---------- */
 .jr-conflict {
@@ -291,26 +352,31 @@
   overflow-wrap: anywhere;
 }
 .jr-app .jr-conflict-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex: 0 0 auto;
+  min-height: 32px;
   max-width: 100%;
   padding: 5px 12px;
   border: 1px solid var(--jr-warn);
-  border-radius: 999px;
+  border-radius: 10px;
   background: var(--jr-card);
   color: var(--jr-ink);
   font-size: 12px;
   font-weight: 600;
-  line-height: 1.45;
+  line-height: 1.3;
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  box-shadow: 0 2px 0 0 color-mix(in srgb, var(--jr-warn) 42%, transparent);
+  transition: transform 0.08s ease, box-shadow 0.08s ease, border-color 0.14s ease, background 0.14s ease;
 }
-.jr-app .jr-conflict-btn:hover {
+.jr-app .jr-conflict-btn:hover:not(:disabled) {
   border-color: var(--jr-accent);
   background: var(--jr-accent-soft);
   color: var(--jr-accent);
 }
-.jr-app .jr-conflict-btn:disabled { opacity: .55; cursor: default; }
+.jr-app .jr-conflict-btn:active:not(:disabled) { transform: translateY(2px); box-shadow: none; }
+.jr-app .jr-conflict-btn:disabled { opacity: .52; box-shadow: none; cursor: not-allowed; }
 .jr-app .jr-conflict-btn:focus-visible { outline: 2px solid var(--jr-accent); outline-offset: 2px; }
 .jr-conflict[data-kind="done"] .jr-conflict-btn {
   border-color: var(--jr-ok);
@@ -345,7 +411,7 @@
 }
 .jr-alert-body + .jr-alert-body { margin-top: 4px !important; }
 
-/* ---------- 她在等你点头 ---------- */
+/* ---------- 等待确认 ---------- */
 /*
  * 边框用赭橙（--jr-accent）：这是整个面板上唯一一处**等用户动手**的地方。
  * 跟其他卡片一个颜色的话，扫一眼分不出「这是信息」和「这是要你答的」。
@@ -373,8 +439,8 @@
 
 /* ---------- 正在打车（第三方扩展交上来的那一张） ---------- */
 /*
- * 用左侧竖线和一个更浅的底，跟上面的「她此刻」区分开 ——
- * 这一段是别的扩展在说话，不是她自己的行程。混在一起读，会以为她在城际路上。
+ * 用左侧竖线和一个更浅的底，跟上面的「此刻概览」区分开 ——
+ * 这一段是别的扩展在说话，不是自己的行程。混在一起读，会以为正在城际路上。
  */
 .jr-ride { margin-top: 18px; padding: 12px 14px; border-left: 2px solid var(--jr-accent); border-radius: 0 10px 10px 0; background: var(--jr-line); }
 .jr-ride[hidden] { display: none; }
@@ -433,15 +499,22 @@
  * 不覆盖的话出来是「V 1 . 0 . 3」，字距大得像个编号。
  */
 .jr-ver-tag {
+  display: inline-block;
   margin-left: 10px;
+  padding: 1px 7px;
+  border-radius: 7px;
+  border: 1px solid var(--jr-line);
+  background: color-mix(in srgb, var(--jr-card) 88%, var(--jr-line));
+  font-family: var(--jr-font-mono);
   font-size: 11px;
-  letter-spacing: 0.02em;
+  font-weight: 600;
+  letter-spacing: 0.01em;
   text-transform: none;
   font-variant-numeric: tabular-nums;
   color: var(--jr-soft);
 }
 /*
- * 有新版：实心胶囊。
+ * 有新版：实心邮票徽标。
  *
  * 页脚那版是「灰字 + 换个颜色」，Mr.Q 说太不明显 —— 那是对的：
  * 报障前要确认的第一个数，不该是整块面板上最弱的元素。
@@ -449,23 +522,25 @@
 .jr-ver-tag[data-new="1"] {
   display: inline-block;
   padding: 2px 8px;
-  border-radius: 999px;
-  background: var(--jr-accent, #c06a35);
-  color: var(--jr-on-accent, #fff);
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.03em;
+  border-radius: 7px;
+  border-color: transparent;
+  background: var(--jr-accent, #9e4f1e);
+  color: var(--jr-on-accent, #fffaf4);
+  font-family: var(--jr-font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
   vertical-align: 1px;
 }
 /* 深色模式下 accent 更亮，白字对比不够 —— 换成深色字。 */
 @media (prefers-color-scheme: dark) {
-  :root:not([data-color-mode="light"]):not([style*="color-scheme: light"]):not([style*="color-scheme:light"]):not([data-theme="light"]) .jr-ver-tag[data-new="1"] { color: #201810; }
+  :root:not([data-color-mode="light"]):not([style*="color-scheme: light"]):not([style*="color-scheme:light"]):not([data-theme="light"]) .jr-ver-tag[data-new="1"] { color: var(--jr-on-accent, #201810); }
 }
 :root[data-color-mode="dark"] .jr-ver-tag[data-new="1"],
 :root[style*="color-scheme: dark"] .jr-ver-tag[data-new="1"],
 :root[style*="color-scheme:dark"] .jr-ver-tag[data-new="1"],
 :root[data-theme="dark"] .jr-ver-tag[data-new="1"] {
-  color: #201810;
+  color: var(--jr-on-accent, #201810);
 }
 .jr-linkbtn {
   margin-top: 10px;
@@ -590,14 +665,17 @@
  */
 .jr-photo-del-armed {
   width: auto;
-  min-width: 44px;
-  padding: 0 8px;
-  border-radius: 11px;
+  min-width: 52px;
+  padding: 0 9px;
+  border-radius: 10px;
   font-size: 12px;
-  color: #fff;
-  background: #c0392b;
+  font-weight: 700;
+  color: var(--jr-on-danger, #fffaf4);
+  background: var(--jr-bad, #a8463a);
+  box-shadow: 0 2px 0 0 color-mix(in srgb, var(--jr-bad, #a8463a) 68%, #1f1b17);
   opacity: 1;
 }
+.jr-photo-del-armed:active:not(:disabled) { transform: translateY(2px); box-shadow: none; }
 .jr-photo img {
   display: block;
   width: 100%;
@@ -618,7 +696,7 @@
  * 放大层。
  *
  * 半透明的暖黑，不纯黑 —— 这一页是浅色面板，一块纯黑浮层会像另一个应用。
- * 图片用 contain：竖构图（她拍的路上的照片多半是横的，但手机比例也有）不能裁。
+ * 图片用 contain：竖构图（路上拍的照片多半是横的，但手机比例也有）不能裁。
  */
 .jr-lb {
   position: fixed;
@@ -795,9 +873,9 @@
  * 宽度跟着内容走 —— 短词条并排，长词条（天气、体感这种整句话的）自然占满一行。
  */
 .jr-facts {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
+  gap: 10px;
   margin-top: 18px;
   padding: 0;
   background: none;
@@ -805,36 +883,44 @@
 }
 .jr-facts[hidden] { display: none; }
 .jr-fact {
-  flex: 0 1 auto;
-  max-width: 100%;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  padding: 8px 12px 9px;
-  border-radius: 10px;
+  justify-content: flex-start;
+  gap: 4px;
+  padding: 10px 13px;
+  border-radius: 12px;
   background: var(--jr-card);
   border: 1px solid var(--jr-line);
 }
 .jr-fact-k {
   color: var(--jr-soft);
-  font-size: 10.5px;
-  letter-spacing: .12em;
+  font-family: var(--jr-font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: .06em;
   line-height: 1.3;
+  white-space: nowrap;
 }
 .jr-fact-v {
   color: var(--jr-ink);
-  font-size: 12.5px;
-  line-height: 1.6;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
   /* 长地名、长歌名不许把卡片撑破 */
   overflow-wrap: anywhere;
+}
+@media (max-width: 560px) {
+  .jr-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .jr-fact { padding: 9px 11px; }
+  .jr-fact:last-child:nth-child(odd) { grid-column: 1 / -1; }
 }
 
 /* 身后的那个节点：灰掉但还在，时间轴才像「走到这儿了」而不是待办清单 */
 .jr-tl-item[data-past="true"] { opacity: .42; }
 .jr-tl-item[data-past="true"]::before { background: var(--jr-ink); }
 
-/* ---------- 她在家：开关 + 出发按钮 ---------- */
+/* ---------- 当前在家：开关 + 出发按钮 ---------- */
 .jr-home {
   margin-top: 20px;
   padding: 14px 16px 16px;
@@ -901,7 +987,7 @@
 /* ---------- 反馈 ---------- */
 /*
  * 单独一段，跟脚注用小一号的字和一条更淡的线分开：
- * 脚注说的是「她走了多少路」，这一栏说的是「跟作者讲话」，两件事。
+ * 脚注说的是「走了多少路」，这一栏说的是「跟作者讲话」，两件事。
  */
 /* ---------- 日记页 ---------- */
 /*
@@ -922,11 +1008,17 @@
 }
 .jr-ditem:hover { background: var(--jr-accent-soft); }
 .jr-ditem[data-on] { background: var(--jr-accent-soft); color: var(--jr-accent); }
-.jr-ditem-date { font-variant-numeric: tabular-nums; }
+.jr-ditem-date { font-family: var(--jr-font-mono); font-size: 12.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .jr-ditem-city { color: var(--jr-soft); font-size: 12px; }
-.jr-dview { min-width: 0; }
-.jr-dview-title { font-size: 15px !important; margin: 0 0 4px !important; }
-.jr-dview-meta { font-size: 12px !important; color: var(--jr-soft); margin: 0 0 12px !important; }
+.jr-dview {
+  min-width: 0;
+  padding: 16px 18px;
+  border: 1px solid var(--jr-line);
+  border-radius: 14px;
+  background: var(--jr-card);
+}
+.jr-dview-title { font-family: var(--jr-font-serif); font-size: 18px !important; font-weight: 600; margin: 0 0 4px !important; }
+.jr-dview-meta { font-family: var(--jr-font-mono); font-size: 12px !important; font-variant-numeric: tabular-nums; color: var(--jr-soft); margin: 0 0 12px !important; }
 .jr-dview-p {
   font-size: 13.5px !important; line-height: 1.85; margin: 0 0 10px !important;
   color: var(--jr-ink); white-space: pre-wrap;
@@ -957,6 +1049,8 @@
 .jr-meet-lead { font-size: 12.5px; line-height: 1.6; color: var(--jr-ink); margin: 0 0 6px !important; }
 .jr-meet-hint { font-size: 12px; line-height: 1.6; color: var(--jr-soft); margin: 0 0 8px !important; }
 .jr-meet-addr { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.jr-meet-addr .jr-linkbtn { margin-top: 0; }
+.jr-meet-addr .jr-btn { margin-top: 0; margin-left: 0 !important; }
 .jr-meet-url {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 12.5px;
@@ -1063,10 +1157,10 @@
 /*
  * 「路上遇见的人」（2026-11-11，Discussion #586）。
  *
- * 一张卡一个人：名字和时间一行，熟络度一条细线，她写的印象在下面。
+ * 一张卡一个人：名字和时间一行，熟络度一条细线，写下的印象在下面。
  *
  * 排成单列、限宽 68ch，不走网格 —— 这一页要读的是**句子**
- * （她怎么想这个人），两列会把句子挤成窄条，读起来像名单。
+ * （对这个人的印象），两列会把句子挤成窄条，读起来像名单。
  */
 .jr-mates {
   display: flex;
@@ -1117,13 +1211,13 @@
   font-size: 12.5px;
   line-height: 1.6;
 }
-/* 没写印象时说「她还没写」，灰一档就够 —— 不要用斜体，那像一句旁白。 */
+/* 没写印象时说「还没写」，灰一档就够 —— 不要用斜体，那像一句旁白。 */
 .jr-mate-imp-empty { color: var(--jr-soft); }
 
 /*
  * 一起走过的那几趟 + 同行卡（2026-11-11，Discussion #586）。
  *
- * 和上面「她记得谁」用同一套卡片语言，但多一层「这一段」的分组：
+ * 和上面「记忆里的伙伴」用同一套卡片语言，但多一层「这一段」的分组：
  * 一趟一个框，框里先列别人留的，再是自己的那张。
  */
 .jr-parties-title {
@@ -1248,7 +1342,7 @@
   max-width: 62ch;
 }
 
-/* 两个按钮一格。选中那个用赤陶描边 —— 和「她此刻」的强调色一致，不引入新颜色。 */
+/* 两个按钮一格。选中那个用赤陶描边 —— 和「此刻概览」的强调色一致，不引入新颜色。 */
 .jr-set-seg {
   display: flex;
   gap: 8px;
@@ -1992,7 +2086,7 @@
   padding: 5px 8px;
   border: 1px solid var(--jr-line, #dcdad4);
   border-radius: 7px;
-  background: var(--jr-paper, #fff);
+  background: var(--jr-paper, #fffdf8);
   color: var(--jr-ink, #1b1a1e);
   min-width: 110px;
 }
@@ -2018,7 +2112,7 @@
 .jpe-mod-list-col, .jpe-mod-edit-col {
   border: 1px solid var(--jr-line, #dcdad4);
   border-radius: 10px;
-  background: var(--jr-paper, #fff);
+  background: var(--jr-paper, #fffdf8);
   padding: 10px;
   display: flex;
   flex-direction: column;
@@ -2078,23 +2172,104 @@
 }
 
 /* 共同行程：跟随手账与暗色变量 */
-.jr-plan { margin-top: 14px; padding: 14px 16px; border: 1px solid var(--jr-line); border-radius: 12px; background: var(--jr-card); }
-.jr-plan-title { margin: 0 0 8px; font-size: 14px; font-weight: 600; color: var(--jr-ink); }
-.jr-plan-empty { margin: 0 0 10px; font-size: 12px; color: var(--jr-soft); }
-.jr-plan-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 0; border-bottom: 1px dashed var(--jr-line); }
+.jr-plan { margin-top: 16px; padding: 16px 18px; border: 1px solid var(--jr-line); border-radius: 14px; background: var(--jr-card); }
+.jr-plan-title { margin: 0 0 8px; font-family: var(--jr-font-serif); font-size: 15px; font-weight: 600; color: var(--jr-ink); }
+.jr-plan-empty { margin: 0 0 10px; font-size: 12.5px; color: var(--jr-soft); }
+.jr-plan-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 0; border-bottom: 1px dashed var(--jr-line); }
 .jr-plan-row:last-child { border-bottom: 0; }
-.jr-plan-text { font-size: 13px; color: var(--jr-ink); }
-.jr-plan-del { font: inherit; font-size: 12px; padding: 2px 8px; border: 1px solid var(--jr-line); border-radius: 6px; background: var(--jr-bg); color: var(--jr-soft); cursor: pointer; }
-.jr-plan-form { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
-.jr-plan-in { font: inherit; font-size: 12px; padding: 5px 8px; border: 1px solid var(--jr-line); border-radius: 7px; background: var(--jr-bg); color: var(--jr-ink); min-width: 0; flex: 1 1 120px; }
-.jr-plan-num { flex: 0 0 76px; }
-.jr-plan-add { font: inherit; font-size: 12px; padding: 5px 12px; border: 1px solid var(--jr-accent); border-radius: 7px; background: var(--jr-accent); color: var(--jr-on-accent); cursor: pointer; }
-.jr-plan-add:disabled { opacity: .5; cursor: default; }
+.jr-plan-text { font-size: 13px; color: var(--jr-ink); min-width: 0; overflow-wrap: anywhere; }
+.jr-plan-del {
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border: 1px solid var(--jr-line-strong);
+  border-radius: 8px;
+  background: var(--jr-bg);
+  color: var(--jr-soft);
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+.jr-plan-del:hover:not(:disabled) { border-color: var(--jr-accent); color: var(--jr-accent); }
+.jr-plan-del:active:not(:disabled) { transform: translateY(1px); }
+.jr-plan-form { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; align-items: stretch; }
+.jr-plan-in {
+  font: inherit;
+  font-size: 13px;
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 1px solid var(--jr-line);
+  border-radius: 10px;
+  background: var(--jr-bg);
+  color: var(--jr-ink);
+  min-width: 0;
+  flex: 1 1 130px;
+}
+.jr-plan-num { flex: 0 0 82px; font-variant-numeric: tabular-nums; }
+.jr-plan-add {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  padding: 6px 16px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--jr-accent);
+  color: var(--jr-on-accent);
+  white-space: nowrap;
+  flex-shrink: 0;
+  box-shadow: 0 2px 0 0 color-mix(in srgb, var(--jr-accent) 68%, #1f1b17);
+  transition: transform 0.08s ease, box-shadow 0.08s ease, filter 0.14s ease;
+  cursor: pointer;
+}
+.jr-plan-add:hover:not(:disabled) { filter: brightness(0.95); }
+.jr-plan-add:active:not(:disabled) { transform: translateY(2px); box-shadow: none; }
+.jr-plan-add:disabled { opacity: .52; box-shadow: none; cursor: not-allowed; }
 .jr-plan-msg { margin: 8px 0 0; font-size: 12px; color: var(--jr-ok); }
 
 /* 作息与三餐时间（单 30） */
-.jr-schedule { margin-top: 14px; padding: 14px 16px; border: 1px solid var(--jr-line); border-radius: 12px; background: var(--jr-card); }
-.jr-schedule-grid { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
-.jr-schedule-item { display: flex; flex-direction: column; gap: 4px; flex: 1 1 100px; font-size: 12px; color: var(--jr-soft); }
-.jr-schedule-in { font: inherit; font-size: 13px; padding: 5px 8px; border: 1px solid var(--jr-line); border-radius: 7px; background: var(--jr-bg); color: var(--jr-ink); min-width: 0; }
+.jr-schedule { margin-top: 16px; padding: 16px 18px; border: 1px solid var(--jr-line); border-radius: 14px; background: var(--jr-card); }
+.jr-schedule-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 12px 0; }
+.jr-schedule-item { display: flex; flex-direction: column; gap: 4px; min-width: 0; font-size: 12px; font-weight: 600; color: var(--jr-soft); }
+.jr-schedule-label { white-space: nowrap; }
+.jr-schedule-in {
+  font: inherit;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 1px solid var(--jr-line);
+  border-radius: 10px;
+  background: var(--jr-bg);
+  color: var(--jr-ink);
+  min-width: 0;
+  width: 100%;
+}
+.jr-schedule .jr-btn-primary { margin-top: 4px; }
 .jr-schedule-msg { margin: 8px 0 0; font-size: 12px; color: var(--jr-ok); }
+@media (max-width: 560px) {
+  .jr-plan, .jr-schedule { padding: 14px; border-radius: 12px; }
+  .jr-plan-form { display: grid; grid-template-columns: minmax(0, 1fr) 88px; gap: 8px; }
+  .jr-plan-in { flex: none; width: 100%; }
+  .jr-plan-in:nth-child(3) { grid-column: 1 / -1; }
+  .jr-plan-add { grid-column: 1 / -1; width: 100%; }
+  .jr-schedule-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .jr-schedule-item:nth-child(5),
+  .jr-schedule-item:last-child { grid-column: 1 / -1; }
+  .jr-schedule .jr-btn-primary { width: 100%; }
+  .jr-meet-addr .jr-btn { width: 100%; }
+}
+
+/* 通用减弱动效块（shared-ui-spec.md） */
+@media (prefers-reduced-motion: reduce) {
+  .jr-app *, .jr-app *::before, .jr-app *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

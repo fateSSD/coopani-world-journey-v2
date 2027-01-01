@@ -152,7 +152,7 @@ test('前端产物：能加载，且导出两个面板', async () => {
     const bundle = (await import('../dist/webui.js')).default;
     assert.ok(bundle && typeof bundle === 'object', '没有 default 导出');
     assert.ok(bundle.panels, '没有 panels');
-    assert.equal(typeof bundle.panels.now?.mount, 'function', '缺「她此刻」面板');
+    assert.equal(typeof bundle.panels.now?.mount, 'function', '缺「此刻概览」面板');
     assert.equal(typeof bundle.panels.album?.mount, 'function', '缺「照片」面板');
     assert.equal(typeof bundle.panels.prompts?.mount, 'function', '缺「生图提示词」面板');
   } finally { restore(); }
@@ -305,13 +305,13 @@ test('前端产物：她在家且发车模式为「出发前先问我」，会�
     assert.equal(opts.find((o) => o.value === 'ask_user')?.selected, true, '选择器未跟随配置');
     assert.ok(root.find((n) => n.tagName === 'SUMMARY' && n.textContent === '?'), '缺「?」说明');
 
-    const go = root.find((n) => n.tagName === 'BUTTON' && n.textContent.includes('让她出发'));
+    const go = root.find((n) => n.tagName === 'BUTTON' && n.textContent.includes('现在出发'));
     assert.ok(go, '没有出发按钮');
     assert.equal(go.disabled, false, '在家又不休息，按钮不该锁');
   } finally { restore(); }
 });
 
-test('前端产物：发车模式为「由鱼自主决定」时不放出发按钮（她自己定）', async () => {
+test('前端产物：发车模式为「由鱼自主决定」时不放出发按钮（桌宠自主决定）', async () => {
   const restore = installDom();
   try {
     const bundle = (await import('../dist/webui.js')).default;
@@ -324,9 +324,9 @@ test('前端产物：发车模式为「由鱼自主决定」时不放出发按�
     }));
     await bundle.panels.now.mount(ctx);
     assert.ok(root.find((n) => n.tagName === 'SELECT'), '发车模式选择器应该在');
-    const go = root.find((n) => n.tagName === 'BUTTON' && n.textContent.includes('让她出发'));
+    const go = root.find((n) => n.tagName === 'BUTTON' && n.textContent.includes('现在出发'));
     assert.equal(go, null, '由鱼自主决定时还给了出发按钮');
-    assert.match(root.text, /她自己定/, '没说清现在由她自己决定');
+    assert.match(root.text, /桌宠自主决定/, '没说清现在由桌宠自主决定');
   } finally { restore(); }
 });
 
@@ -337,7 +337,7 @@ test('前端产物：还在歇着的时候按钮锁住并说明歇到哪天', as
     const root = new FakeNode('div');
     const ctx = makeCtx(root, async () => ({ ...homeSnap, canDepart: false, restUntil: '11-03' }));
     await bundle.panels.now.mount(ctx);
-    const go = root.find((n) => n.tagName === 'BUTTON' && n.textContent.includes('让她出发'));
+    const go = root.find((n) => n.tagName === 'BUTTON' && n.textContent.includes('现在出发'));
     assert.ok(go, '休息中也该显示按钮（灰着，让人知道这里是出口）');
     assert.equal(go.disabled, true, '休息中按钮没锁');
     assert.match(root.text, /11-03/, '没说清歇到哪天');
@@ -986,7 +986,7 @@ test('前端产物：Hub 鉴权报错单独渲染在 jr-alert，不混入 jr-fac
   } finally { restore(); }
 });
 
-test('前端产物：双开关提示 —— 仅开「旅行花她的钱」未开「记花销」显示提醒；全开显示已生效', async () => {
+test('前端产物：双开关提示 —— 仅开「动用自有旅费」未开「记花销」显示提醒；全开显示已生效', async () => {
   const restore = installDom();
   try {
     const bundle = (await import('../dist/webui.js')).default;
@@ -997,7 +997,7 @@ test('前端产物：双开关提示 —— 仅开「旅行花她的钱」未开
       trip: { ...snapshot.trip, moneyOn: false, payFromLife: true, hasLife: true, spent: 0 },
     }));
     await bundle.panels.now.mount(ctxBlocked);
-    assert.match(blockedRoot.text, /需在设置里同时打开「记花销」和「旅行花她的钱」/);
+    assert.match(blockedRoot.text, /需在设置里同时打开这两项/);
 
     const activeRoot = new FakeNode('div');
     const ctxActive = makeCtx(activeRoot, async () => ({
@@ -1006,7 +1006,7 @@ test('前端产物：双开关提示 —— 仅开「旅行花她的钱」未开
       trip: { ...snapshot.trip, moneyOn: true, payFromLife: true, hasLife: true, spent: 0 },
     }));
     await bundle.panels.now.mount(ctxActive);
-    assert.match(activeRoot.text, /花她自己的钱（已生效）/);
+    assert.match(activeRoot.text, /动用自有旅费（已生效）/);
   } finally { restore(); }
 });
 

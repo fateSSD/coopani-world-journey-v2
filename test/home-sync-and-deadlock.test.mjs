@@ -452,7 +452,7 @@ test('5. cfg.homeCity="敦煌" 与 Life 广播"杭州"冲突警示，及 followL
         const res = await world.panelInvoke('now', 'followLifeHome', []);
         assert.equal(world.st.phase, 'staying', 'followLifeHome 不擅自结束旅途');
         assert.equal(world.st.homeId, 'hangzhou');
-        assert.match(String(res.followLifeHomeNotice ?? ''), /叫她回来/);
+        assert.match(String(res.followLifeHomeNotice ?? ''), /踏上归途/);
         assert.match(String(res.followLifeHomeNotice ?? ''), /原地收程/);
 
         const snapAfter = await world.panelInvoke('now', 'returnHome', []);

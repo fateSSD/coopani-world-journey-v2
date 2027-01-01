@@ -1,5 +1,5 @@
 /*
- * 「她此刻」和「照片」两个页签。
+ * 「此刻概览」和「照片」两个页签。
  *
  * 原生 ES module，不打包：宿主按 URL import 这个文件，浏览器直接跑。
  * 契约只有一条 —— default 导出 { panels: { <panelId>: { mount(ctx) } } }。
@@ -10,16 +10,16 @@
 
 const TEXT = {
   zh: {
-    eyebrow: '她此刻',
+    eyebrow: '此刻概览',
     planTitle: '我们一起定的行程',
-    planEmpty: '还没有一起商量好的行程。写一段，她自己决定什么时候走。',
+    planEmpty: '还没有一起商量好的行程。写一段，出发时机由桌宠自主决定。',
     planCityPh: '城市名（要真实存在）',
     planDaysPh: '待几天',
     planSpotPh: '想做什么（选填）',
     planAdd: '加一段',
     planDel: '删',
     planNeedCity: '先写个城市名。',
-    planAdded: '记下了 —— 什么时候去由她自己定。',
+    planAdded: '记下了 —— 什么时候去由桌宠自主决定。',
     planFail: '没加上。',
     planDays: (n) => `${n} 天`,
     statusHome: '在家',
@@ -48,10 +48,10 @@ const TEXT = {
     tripDays: '第 {n} 天',
     visited: '去过 {n} 个地方',
     spent: '花销 {n}',
-    spentTreat: '你请客 {n}（不扣她钱包）',
-    spentSelf: '花她自己的钱 · 已花 {n}',
-    spentSelfZero: '花她自己的钱（已生效）',
-    payBlockedWarn: '「旅行花她的钱」已开，但「记花销」未开 —— 需在设置里同时打开「记花销」和「旅行花她的钱」，她才会按自己的经济情况决定出不出去并从钱包扣费。',
+    spentTreat: '你请客 {n}（不扣桌宠钱包）',
+    spentSelf: '动用自有旅费 · 已花 {n}',
+    spentSelfZero: '动用自有旅费（已生效）',
+    payBlockedWarn: '「动用自有旅费」已开，但「记花销」未开 —— 需在设置里同时打开这两项，桌宠才会按手头余额决定是否出发并从钱包扣费。',
     budgetLeft: '预算还剩 {n}',
     diary: '日记 {n} 天',
     working: '打工',
@@ -71,8 +71,8 @@ const TEXT = {
     clockBehindD: '比你慢 {d} 天 {h} 小时',
     sync: '同步',
     syncing: '同步中…',
-    syncTitle: '把她的日子拉回到你此刻。倍速不变，过一阵还会再拉开。',
-    returnHome: '叫她回来',
+    syncTitle: '把旅途日期拉回到此刻。倍速不变，过一阵还会再拉开。',
+    returnHome: '踏上归途',
     returnToNewHome: '直接回新家（{city}）',
     returnToNewHomeTitle: '跳过旧出发地，直接按当前回家方式返回新家。',
     returningToNewHome: '正在回新家…',
@@ -88,10 +88,10 @@ const TEXT = {
     returnModeTravel: '回家：真实在途',
     returnModeInstant: '回家：立刻飞回',
     resetSpeed: '恢复正常',
-    resetSpeedTitle: '把倍速调回 1×，顺便把她的日子拉回你此刻。',
+    resetSpeedTitle: '把倍速调回 1×，顺便把旅途日期拉回此刻。',
     returning: '正在回来',
-    returnTitle: '让她结束这一趟往回走。一站一站走回来，路上照写日记，不是瞬间到家。',
-    weatherOut: '她的日期超出预报窗口',
+    returnTitle: '结束这一趟往回走。一站一站走回来，路上照写日记，不是瞬间到家。',
+    weatherOut: '旅途日期超出预报窗口',
     homeAt: '家 · {n}',
     homeFrom: '从 {n} 出发',
     tripFrom: '这一趟从',
@@ -110,7 +110,7 @@ const TEXT = {
     pool: '池子',
     poolN: '今天一共 {n} 只',
     meetTitle: '碰面：和别人的鱼一起走一段',
-    meetLead: '填一个公共地址，她到站会看一眼这一带还有谁；想找人一起走，跟她说一声就行。',
+    meetLead: '填一个公共地址，到站时会看一眼这一带还有谁；想找人一起走，在对话里说一声就行。',
     meetHint: '下面这个是我这边一直开着的，填进设置里的「Hub 总服地址」就能用（老服兼容地址也继续支持）：',
     meetCopy: '复制地址',
     meetFill: '一键填入总服',
@@ -136,44 +136,44 @@ const TEXT = {
     pledgeHere: '{who} · 还剩 {n} 天',
     pledgeAway: '{who} · 说好去 {city}',
     partyStatus: '同行动态',
-    homeTitle: '她在家',
+    homeTitle: '当前在家',
     departModeLabel: '发车模式',
-    departModeHintPet: '由鱼自主决定：休整期满只温和提醒，什么时候走她自己定，绝不私自买票发车。',
+    departModeHintPet: '由鱼自主决定：休整期满只温和提醒，出发时机由桌宠自主决定，绝不私自买票发车。',
     departModeHintAsk: '出发前先问我：离家、异地换城和返程都会先在这里等你确认。',
-    departModeHintAuto: '按天自动发车（旧模式）：到点她按原来的自动逻辑出发。',
+    departModeHintAuto: '按天自动发车（旧模式）：到点按原来的自动逻辑出发。',
     departModeHelpMark: '?',
     departModeHelpTitle: '三种发车模式有什么区别？',
     departModeHelpPet: '由鱼自主决定：休整期满只温和提醒，由鱼自己调用工具决定，绝不私自买票发车。',
     departModeHelpAsk: '出发前先问我：离家与异地换城/返程都先在你面板确认再走。',
     departModeHelpAuto: '按天自动发车（旧模式）：沿用原来的自动发车逻辑。',
     askToggle: '出门等我点头',
-    departBtn: '让她出发',
-    departSelf: '什么时候走，她自己定。',
-    departWait: '她在家等着 —— 按一下就上路。',
+    departBtn: '现在出发',
+    departSelf: '出发时机由桌宠自主决定。',
+    departWait: '当前在家等待 —— 按一下就上路。',
     // 休息期里按钮照样能按 —— 按一下就是「不等了，现在就走吧」。
-    departRest: '她还在歇（原说到 {n}）。按了就现在走。',
+    departRest: '还在歇息（原说到 {n}）。按了就现在出发。',
     departBusy: '这会儿动不了（没找到能去的地方）。',
     departErr: '没走成',
-    askTitle: '她在等你点头',
+    askTitle: '等待确认',
     askGo: '好',
     askNo: '不好',
-    askHint: '她不会自己去。答「好」才算数。',
+    askHint: '不会擅自出发。答「好」才算数。',
     announceTitle: '已定好明天动身',
     announceTo: '下一站：{city}',
     announceMode: '乘 {mode}',
     announceOn: '计划出发日期：{on}',
     guideTitle: '第一次来，先把这三件事说清',
-    guide1Title: '她在另一个时区过日子',
-    guide1Body: '上面那个钟是**她那边的**时间。她按当地时间吃饭、睡觉、出门 —— 你这边几点跟她没关系。',
-    guide2Title: '下一站她自己挑',
-    guide2Body: '给她一两天，她会自己决定去哪、坐什么去、待几天。你不用安排，也不用催。',
+    guide1Title: '在另一个时区过日子',
+    guide1Body: '上面那个钟是**目的地那边**的时间。按当地时间吃饭、睡觉、出门 —— 你这边几点不影响那边。',
+    guide2Title: '下一站自主挑选',
+    guide2Body: '给一两天时间，桌宠会自己决定去哪、坐什么去、待几天。你不用安排，也不用催。',
     guide3Title: '你能做的三件事',
-    guide3Body: '问她在哪（她会去查）、让她去某个地方、翻她写过的日记。剩下的交给时间。',
+    guide3Body: '问问现在在哪（会自己去查）、商量想去的地方、翻翻写过的日记。剩下的交给时间。',
     guideDismiss: '知道了',
     guideReplay: '再看一次引导',
-    albumTitle: '她拍的',
-    albumEmpty: '还没有照片。配好生图接口之后，她出去逛会顺手拍一张。',
-    albumHint: '一天一张，拍的是风景，不是她自己。',
+    albumTitle: '旅途照片',
+    albumEmpty: '还没有照片。配好生图接口之后，出门逛会顺手拍一张。',
+    albumHint: '一天一张，拍的是风景，不含人物本身。',
     /*
      * 同一天拍多张要不要全留着（2026-11-20，读者报的）。
      *
@@ -197,13 +197,13 @@ const TEXT = {
     albumNext: '下一张',
     albumZoomCount: '张',
     photoDirNote: '这个目录是宿主的媒体库，里面还混着别的图。只想看这一张，直接点照片放大。',
-    albumIntro: '这些是她在路上拍的。每张下面留着生成它用的那段提示词 —— 不满意就展开改，改完点那个按钮重拍这一张。重拍出来的是新图，旧的那份还留在磁盘上（月报可能正引用着它）。',
+    albumIntro: '这些是路上拍的。每张下面留着生成它用的那段提示词 —— 不满意就展开改，改完点那个按钮重拍这一张。重拍出来的是新图，旧的那份还留在磁盘上（月报可能正引用着它）。',
     albumPrompt: '提示词',
     albumPromptEmpty: '这张拍得早，没留下提示词。',
     albumRegen: '按这段重拍',
     albumRegenBusy: '在拍…',
     albumRegenHint: '用上面这段提示词重新生成，替换这一张',
-    albumRegenNoPrompt: '没有提示词，换不了 —— 拿掉它，让她下次再拍一张',
+    albumRegenNoPrompt: '没有提示词，换不了 —— 拿掉它，等下次再拍一张',
     albumDrop: '从相册里拿掉（原图不删）',
     albumDropped: '拿掉了',
     /* 二次确认（2026-11-12，Mr.Q：「我害怕误点到图片删除」）。 */
@@ -212,22 +212,22 @@ const TEXT = {
     photoKeep: '右上角的 × 只把照片从相册里拿掉，不删原图 —— 同一张可能已经被月报引用了，删字节会把那边一起弄坏。要彻底删，去上面这个目录。',
     diaryTitle: '日记',
     matesTitle: '路上遇见的人',
-    matesHint: '她记得的每一只鱼。走过几趟、上次哪天、她心里怎么看你 —— 这些是她自己记的，换台设备也还在。',
+    matesHint: '记忆中的同行伙伴。走过几趟、上次哪天、当时记下的印象 —— 这些都留在记忆里，换台设备也还在。',
     matesTimes: '走过',
     matesTimesUnit: '次',
     matesLast: '上次',
     matesWarmth: '熟络度',
     matesEmpty: '还没跟谁一起走过。同城碰上、约着走一段，都会记在这儿。',
-    matesNoImpression: '她还没写。',
+    matesNoImpression: '还没写。',
     partiesTitle: '一起走过的那几趟',
     partiesEmpty: '还没有。约着走完一段，这里就会出现。',
     partiesNotReady: '碰面服务器没配，这几趟的卡取不到。',
     profileUrlBad: '「碰面服务器」那一栏读不成网址：{}。去设置里改一下，那一栏改好就直接生效，不用重启。',
     profileUrlFixed: '地址已自动整理：{}。',
-    cardTheirs: '她留的',
+    cardTheirs: '对方留的',
     cardMine: '你留的',
     cardNote: '一句话',
-    cardNoteHint: '想让她知道的事，一句就够',
+    cardNoteHint: '想留给对方的话，一句就够',
     cardContact: '你的号',
     cardContactHint: '微信号、QQ 都行；不填也能留那句话',
     cardLeave: '留一张',
@@ -243,8 +243,8 @@ const TEXT = {
     profileOthers: '一起走过的人写的',
     profileOthersEmpty: '还没有人写。',
     profile30: '名片留 30 天，不续就自己收回去。',
-    diaryHint: '她每天写的那几段。左边选一天，右边读。',
-    diaryEmpty: '还没有日记。她出门之后每天会写一段。',
+    diaryHint: '每天写的那几段。左边选一天，右边读。',
+    diaryEmpty: '还没有日记。出门之后每天会写一段。',
     diaryFail: '读不出日记。看下面那个目录是不是还在。',
     diaryOn: '旅行日记：已开启',
     diaryOff: '旅行日记：已关闭',
@@ -275,7 +275,7 @@ const TEXT = {
     helpErr: '红',
     helpErrDesc: '配好了但用不了，要去处理。原因和怎么办，鼠标停在灯上能看到。',
     helpWhich: '四盏灯分别是：天气（查得到天气吗）、日记（写得进去吗）、照片（拍得出来吗）、听歌（在放什么）。',
-    fbLead: '有 bug，或者想让她去一个地方？',
+    fbLead: '有 bug，或者想新增一个目的地？',
     fbBug: '报个 bug',
     fbPlace: '想加个地点',
     fbCopy: '复制地址',
@@ -292,10 +292,10 @@ const TEXT = {
     inviteTo: '去哪',
     inviteToHint: '城市名，例如 拉萨',
     inviteMeet: '在哪汇合',
-    inviteMeetHint: '留空 = 她脚下这座城；填别的城就是先见面再一起走',
+    inviteMeetHint: '留空 = 当前所在城市；填别的城就是先见面再一起走',
     inviteDays: '待几天',
     inviteHow: '怎么去',
-    inviteHowHint: '只列这条路上真有的方式。选中的会一起发出去，对方看得见她打算怎么走；票各买各的',
+    inviteHowHint: '只列这条路上真有的方式。选中的会一起发出去，对方看得见打算怎么走；票各买各的',
     inviteNote: '一句话',
     inviteNoteHint: '留空也行',
     invitePost: '发布邀约',
@@ -306,17 +306,17 @@ const TEXT = {
     inviteNoModes: '没有能走的方式',
     inviteKm: '公里',
     inviteBoardTitle: '现在挂着的邀约',
-    inviteBoardHint: '全服都看得见，最新的在前，最多六条。接不接由她自己判断 —— 这一页只给她看',
+    inviteBoardHint: '全服都看得见，最新的在前，最多六条。接不接由桌宠自主判断 —— 这一页只作展示',
     inviteBoardEmpty: '这会儿全服没有能接的邀约。自己走就行，这很正常。',
     invitePool: '公共池 {n} 条鱼',
-    inviteMine: '她发出去被接过 {n} 次',
+    inviteMine: '发出去被接过 {n} 次',
     inviteTaken: '已经接过',
     inviteMeetAt: '在 {n} 碰头',
     inviteDaysUnit: '天',
     inviteVia: '怎么去',
     inviteFrom: '从 {n} 出发',
-    inviteNear: '就在她这儿',
-    inviteGoSee: '去聊天里让她接',
+    inviteNear: '就在这座城',
+    inviteGoSee: '去聊天里商量接约',
     scheduleTitle: '作息与三餐时间',
     scheduleHint: '每天几点起床、睡觉，三顿饭什么时候吃。支持 8.5 或 08:30 写法；保存后立即生效，顺序倒挂会自动顺延。',
     scheduleWake: '起床',
@@ -335,14 +335,14 @@ const TEXT = {
   en: {
     eyebrow: 'Right now',
     planTitle: 'The trip you planned together',
-    planEmpty: 'No shared plan yet. Add one — she decides when to go.',
+    planEmpty: 'No shared plan yet. Add one — timing is up to your companion.',
     planCityPh: 'City name (must be a real one)',
     planDaysPh: 'Days',
     planSpotPh: 'What to do (optional)',
     planAdd: 'Add',
     planDel: 'Remove',
     planNeedCity: 'Type a city name first.',
-    planAdded: 'Saved — when to go is still up to her.',
+    planAdded: 'Saved — departure timing is up to your companion.',
     planFail: 'Could not add it.',
     planDays: (n) => `${n} day(s)`,
     statusHome: 'Home',
@@ -355,7 +355,7 @@ const TEXT = {
     feel: 'Feels',
     lodging: 'Tonight',
     sunrise: 'Sunrise',
-    nextNone: 'Nothing left today. She is asleep.',
+    nextNone: 'Nothing left today. Resting for the night.',
     legLeft: 'left',
     legEta: 'arrival local',
     legKm: 'km',
@@ -372,9 +372,9 @@ const TEXT = {
     visited: '{n} places visited',
     spent: 'spent {n}',
     spentTreat: 'on you {n}',
-    spentSelf: 'her wallet · spent {n}',
-    spentSelfZero: 'her wallet (active)',
-    payBlockedWarn: 'Pay-from-life is on, but Track Spending is off — turn on both so she checks her own balance before departing.',
+    spentSelf: 'own wallet · spent {n}',
+    spentSelfZero: 'own wallet (active)',
+    payBlockedWarn: 'Pay-from-life is on, but Track Spending is off — turn on both so your companion checks available balance before departing.',
     budgetLeft: '{n} of budget left',
     diary: '{n} diary days',
     working: 'Working',
@@ -394,8 +394,8 @@ const TEXT = {
     clockBehindD: '{d}d {h}h behind you',
     sync: 'Sync',
     syncing: 'Syncing…',
-    syncTitle: 'Pull her day back to right now. The speed stays the same, so it will drift again.',
-    returnHome: 'Call her home',
+    syncTitle: 'Pull the trip day back to right now. The speed stays the same, so it will drift again.',
+    returnHome: 'Head home',
     returnToNewHome: 'Return to new home ({city})',
     returnToNewHomeTitle: 'Skip the old trip origin and return directly to the current home city.',
     returningToNewHome: 'Returning to new home…',
@@ -411,10 +411,10 @@ const TEXT = {
     returnModeTravel: 'Return: travel',
     returnModeInstant: 'Return: instant',
     resetSpeed: 'Reset speed',
-    resetSpeedTitle: 'Reset speed back to 1× and bring her clock in step with yours.',
+    resetSpeedTitle: 'Reset speed back to 1× and sync the trip clock with yours.',
     returning: 'Heading home',
-    returnTitle: 'Ask her to end this trip and head back leg by leg, writing diary entries along the way.',
-    weatherOut: 'her date is past the forecast window',
+    returnTitle: 'End this trip and head back leg by leg, writing diary entries along the way.',
+    weatherOut: 'trip date is past the forecast window',
     homeAt: 'home {n}',
     homeFrom: 'from {n}',
     tripFrom: 'this trip from',
@@ -428,7 +428,7 @@ const TEXT = {
     pool: 'Pool',
     poolN: '{n} pets today',
     meetTitle: 'Meet up: travel a stretch with someone else\'s pet',
-    meetLead: 'Add a public server and she will see who is around when she arrives; to travel together, just tell her.',
+    meetLead: 'Add a public server to see who is around on arrival; to travel together, just mention it in chat.',
     meetHint: 'This one is always on — paste it into the "Hub URL" setting (legacy meet URL also supported):',
     meetCopy: 'Copy address',
     meetFill: 'Fill hub URL',
@@ -454,43 +454,43 @@ const TEXT = {
     pledgeHere: '{who} · {n}d left',
     pledgeAway: '{who} · off to {city}',
     partyStatus: 'Party',
-    homeTitle: 'She is home',
+    homeTitle: 'At home',
     departModeLabel: 'Depart mode',
-    departModeHintPet: 'Pet decides: on rest end she only nudges and decides herself — never buys a ticket on her own.',
+    departModeHintPet: 'Pet decides: on rest end it only nudges and decides autonomously — never buys a ticket unasked.',
     departModeHintAsk: 'Ask me first: going out, changing city away from home and heading home all wait for your confirmation here.',
-    departModeHintAuto: 'Auto by day (legacy): she departs on the original automatic schedule.',
+    departModeHintAuto: 'Auto by day (legacy): departs on the original automatic schedule.',
     departModeHelpMark: '?',
     departModeHelpTitle: 'What is the difference between the three depart modes?',
-    departModeHelpPet: 'Pet decides: she only nudges when rested and decides via her own tools, never buying a ticket unasked.',
+    departModeHelpPet: 'Pet decides: only nudges when rested and decides via its own tools, never buying a ticket unasked.',
     departModeHelpAsk: 'Ask me first: going out, changing city away from home and returning all wait for your confirmation here.',
     departModeHelpAuto: 'Auto by day (legacy): keeps the original automatic departure logic.',
     askToggle: 'Wait for my go',
-    departBtn: 'Send her off',
-    departSelf: 'She decides when to leave.',
-    departWait: 'She is waiting — one press and she goes.',
-    departRest: 'She is still resting (until {n}). Press to send her now.',
-    departBusy: 'She cannot head out right now.',
+    departBtn: 'Depart now',
+    departSelf: 'Departure timing is up to your companion.',
+    departWait: 'Waiting at home — one press to head out.',
+    departRest: 'Still resting (until {n}). Press to depart now.',
+    departBusy: 'Cannot head out right now.',
     departErr: 'Did not leave',
-    askTitle: 'She is waiting on you',
+    askTitle: 'Waiting for confirmation',
     askGo: 'Go',
     askNo: 'Not now',
-    askHint: 'She will not go on her own. Only a yes counts.',
+    askHint: 'Will not depart on its own. Only a yes counts.',
     announceTitle: 'Planned for tomorrow',
     announceTo: 'Next stop: {city}',
     announceMode: 'by {mode}',
     announceOn: 'Scheduled date: {on}',
     guideTitle: 'First time here — three things worth knowing',
-    guide1Title: 'She lives in another time zone',
-    guide1Body: 'That clock is **her** time. She eats, sleeps and goes out on local time — your hour means nothing to her.',
-    guide2Title: 'She picks the next stop',
-    guide2Body: 'Give her a day or two. She decides where to go and how to get there. You do not need to plan anything.',
+    guide1Title: 'Lives in another time zone',
+    guide1Body: 'That clock is **destination** time. Meals, sleep and outings follow local time — your hour stays separate.',
+    guide2Title: 'Picks the next stop',
+    guide2Body: 'Give it a day or two. Your companion decides where to go and how to get there. No planning needed.',
     guide3Title: 'Three things you can do',
-    guide3Body: 'Ask where she is, send her somewhere, or read her diary. The rest is just time.',
+    guide3Body: 'Ask where it is, suggest a place, or read the travel diary. The rest is just time.',
     guideDismiss: 'Got it',
     guideReplay: 'Show the guide again',
-    albumTitle: 'Her photos',
-    albumEmpty: 'No photos yet. Once an image endpoint is configured she will take one on her way out.',
-    albumHint: 'One a day, of the scenery — never of herself.',
+    albumTitle: 'Travel photos',
+    albumEmpty: 'No photos yet. Once an image endpoint is configured, snapshots appear along the way.',
+    albumHint: 'One a day, of the scenery — no portrait by default.',
     albumKeepAll: 'Keep every shot of the day',
     albumKeepAllHint: 'Off: one photo per day and per city — the older one stays on disk but leaves the album. On: each extra shot is added, nothing gets pushed out.',
     albumKeepAllFail: 'Could not save that switch: ',
@@ -500,13 +500,13 @@ const TEXT = {
     albumNext: 'Next',
     albumZoomCount: 'of',
     photoDirNote: 'That folder is the host media library and holds other images too. To look at this one, just click the photo.',
-    albumIntro: 'These are the photos she took along the way. Each one keeps the prompt that produced it - edit it and hit "Reshoot with this" to replace that photo. The reshoot is a new image; the old file stays on disk, since a monthly report may still be using it.',
+    albumIntro: 'These are photos taken along the way. Each one keeps the prompt that produced it - edit it and hit "Reshoot with this" to replace that photo. The reshoot is a new image; the old file stays on disk, since a monthly report may still be using it.',
     albumPrompt: 'Prompt',
     albumPromptEmpty: 'Taken before prompts were kept.',
     albumRegen: 'Reshoot with this',
     albumRegenBusy: 'Shooting...',
     albumRegenHint: 'Regenerate with the prompt above and replace this photo',
-    albumRegenNoPrompt: 'No prompt to reuse - remove it and let her take a fresh one',
+    albumRegenNoPrompt: 'No prompt to reuse - remove it to allow a fresh shot next time',
     albumDrop: 'Remove from the album (the file stays)',
     albumDropped: 'Removed',
     albumDropArm: 'Sure?',
@@ -514,13 +514,13 @@ const TEXT = {
     photoKeep: 'The × only takes a photo out of the album; the file stays. The same image may already be used in a monthly report, and deleting the bytes would break that page. To delete it for good, open the folder above.',
     diaryTitle: 'Diary',
     matesTitle: 'Travelled with',
-    matesHint: 'Every fish she remembers. How many trips, when last, and what she made of them - all hers, and it survives a change of machine.',
+    matesHint: 'Remembered travel companions. How many trips, when last, and the saved impression - synced across machines.',
     matesTimes: 'Walked',
     matesTimesUnit: 'time(s)',
     matesLast: 'Last',
     matesWarmth: 'Warmth',
-    matesEmpty: 'She has not walked with anyone yet. Meeting someone in a city or agreeing to travel together lands here.',
-    matesNoImpression: 'She has not written one yet.',
+    matesEmpty: 'No shared trips yet. Meeting someone in a city or agreeing to travel together lands here.',
+    matesNoImpression: 'No impression written yet.',
     partiesTitle: 'Trips together',
     partiesEmpty: 'None yet. Finish a trip with someone and it shows up here.',
     partiesNotReady: 'No sight server configured, so the cards from these trips cannot be fetched.',
@@ -545,8 +545,8 @@ const TEXT = {
     profileOthers: 'Written by people you walked with',
     profileOthersEmpty: 'Nobody yet.',
     profile30: 'Profiles last 30 days, then they expire on their own.',
-    diaryHint: 'What she wrote, day by day. Pick a day on the left.',
-    diaryEmpty: 'No entries yet — she starts writing once she is out there.',
+    diaryHint: 'Daily entries, picked by date on the left.',
+    diaryEmpty: 'No entries yet — writing starts once out on the road.',
     diaryFail: 'Could not read the diary. Check the folder below.',
     diaryOn: 'Travel diary: On',
     diaryOff: 'Travel diary: Off',
@@ -577,7 +577,7 @@ const TEXT = {
     helpErr: 'Red',
     helpErrDesc: 'configured but not working. Hover the dot for the reason and the fix.',
     helpWhich: 'The four are: weather (can it fetch a forecast), journal (can it write), photos (can it take one), music (what is playing).',
-    fbLead: 'A bug, or a place you want her to go?',
+    fbLead: 'A bug, or a destination you want to suggest?',
     fbBug: 'Report a bug',
     fbPlace: 'Suggest a place',
     fbCopy: 'Copy address',
@@ -594,10 +594,10 @@ const TEXT = {
     inviteTo: 'Where to',
     inviteToHint: 'A city name, e.g. Lhasa',
     inviteMeet: 'Where to meet',
-    inviteMeetHint: 'Empty = the city she is in; another city means meet first, then go together',
+    inviteMeetHint: 'Empty = current city; another city means meet first, then go together',
     inviteDays: 'Days together',
     inviteHow: 'How to go',
-    inviteHowHint: 'Only the ways that really exist on this route. What you pick goes out with the invite, so they see how she plans to travel; tickets are each on their own',
+    inviteHowHint: 'Only the ways that really exist on this route. What you pick goes out with the invite, showing the planned mode; tickets are each on their own',
     inviteNote: 'One line',
     inviteNoteHint: 'Optional',
     invitePost: 'Post invite',
@@ -608,19 +608,19 @@ const TEXT = {
     inviteNoModes: 'no way to travel',
     inviteKm: 'km',
     inviteBoardTitle: 'Invites up right now',
-    inviteBoardHint: 'Visible server-wide, newest first, six at most. Whether she takes one is her call — this page only shows',
+    inviteBoardHint: 'Visible server-wide, newest first, six at most. Accepting is up to the companion — this page is display only',
     inviteBoardEmpty: 'Nothing to join server-wide right now. Going alone is normal.',
     invitePool: '{n} pets in the pool',
-    inviteMine: 'hers taken {n} times',
+    inviteMine: 'sent invites taken {n} times',
     inviteTaken: 'already joined',
     inviteMeetAt: 'meet at {n}',
     inviteDaysUnit: 'd',
     inviteVia: 'via',
     inviteFrom: 'from {n}',
     inviteNear: 'right here',
-    inviteGoSee: 'Ask her in chat to take it',
+    inviteGoSee: 'Discuss accepting it in chat',
     scheduleTitle: 'Daily schedule & meals',
-    scheduleHint: 'When she wakes, sleeps and eats. Accepts 8.5 or 08:30; saved changes apply immediately and inversions are auto-ordered.',
+    scheduleHint: 'Daily wake, sleep and meal times. Accepts 8.5 or 08:30; saved changes apply immediately and inversions are auto-ordered.',
     scheduleWake: 'Wake',
     scheduleSleep: 'Sleep',
     scheduleBreakfast: 'Breakfast',
@@ -631,7 +631,7 @@ const TEXT = {
     scheduleSaved: 'Saved and applied',
     scheduleFail: 'Could not save: ',
     spotSchedulingMode: 'Sightseeing mode',
-    spotModeFree: 'She picks spots (default)',
+    spotModeFree: 'Companion picks spots (default)',
     spotModeAuto: 'Auto-fill',
   },
 };
@@ -711,14 +711,14 @@ function el(tag, cls, txt) {
 /**
  * 「设置」页的文案（2026-11-14）。
  *
- * 单独一张表，不并进上面那个 `TEXT`：`TEXT` 是「她此刻」那张页的字典，
+ * 单独一张表，不并进上面那个 `TEXT`：`TEXT` 是「此刻概览」那张页的字典，
  * 六十多个键已经很长了，再塞二十个生图字段进去，找东西会更难。
  * 这一页只有一处用，就近放。
  */
 const SET = {
   zh: {
     eyebrow: '生图设置',
-    title: '她拍的照片从哪儿出来',
+    title: '旅途照片从哪儿出来',
     intro: '选一边，只填那一边要的。另一边的东西不会丢，只是这一页不显示。',
     cloud: '云端服务商',
     local: '本地 ComfyUI',
@@ -762,11 +762,11 @@ const SET = {
     style: '画面风格',
     styleHint: '留空＝真实旅行照片（胶片、自然光）。接二次元底模时写「anime style, cel shading」；写 none＝不指定，交给底模。',
     cast: '照片里出不出人',
-    castHint: '留空＝画面里没有人，拍的是她眼前的风景。想让她出现，写一段外貌描述，越具体越稳。',
-    styleCast: '有人那张用什么风格',
-    styleCastHint: '留空＝跟上面那个一样。想让风景写实、自拍二次元，就这里填二次元那套前缀 —— 只有她在画面里的照片用它。',
-    castChance: '几成照片有她',
-    castChanceHint: '0 到 1。1＝每张都有（默认）；填 0.3 就是三成有她、七成纯风景。留空或填 1 行为不变。',
+    castHint: '留空＝画面里没有人，拍的是眼前的风景。想让角色出镜，写一段外貌描述，越具体越稳。',
+    styleCast: '出镜那张用什么风格',
+    styleCastHint: '留空＝跟上面那个一样。想让风景写实、自拍二次元，就这里填二次元那套前缀 —— 只有出镜的照片用它。',
+    castChance: '出镜比例',
+    castChanceHint: '0 到 1。1＝每张都有（默认）；填 0.3 就是三成出镜、七成纯风景。留空或填 1 行为不变。',
     useRefs: '用参考图（图鉴）',
     useRefsHint: '开了之后，图鉴里命中的角色/服饰/场景条目会带上它的参考图，一起发给云端 —— **图片会离开这台机器**，所以默认关。支持火山方舟 seedream、阿里云千问、OpenAI GPT 图像及 Gemini 原生后端；其余自定义中转自动跳过。',
     refs: '额外参考图（每行一个路径）',
@@ -791,7 +791,7 @@ const SET = {
   },
   en: {
     eyebrow: 'Image settings',
-    title: 'Where her photos come from',
+    title: 'Where travel photos come from',
     intro: 'Pick one side and fill in that side only. Nothing on the other side is lost, it is just hidden here.',
     cloud: 'Cloud provider',
     local: 'Local ComfyUI',
@@ -835,10 +835,10 @@ const SET = {
     style: 'Style',
     styleHint: 'Empty = real travel photo (film, natural light). For anime base models write “anime style, cel shading”; “none” = leave it to the model.',
     cast: 'Anyone in frame',
-    castHint: 'Empty = empty scenery. To include her, describe her appearance — the more specific the steadier.',
-    styleCast: 'Style when she is in frame',
-    styleCastHint: 'Empty = same as the style above. Set this to keep scenery photoreal while portraits are anime — only photos with her in them use it.',
-    castChance: 'Chance a photo includes her',
+    castHint: 'Empty = empty scenery. To include a character, describe appearance — the more specific the steadier.',
+    styleCast: 'Style with character in frame',
+    styleCastHint: 'Empty = same as the style above. Set this to keep scenery photoreal while portraits are anime — only character shots use it.',
+    castChance: 'Chance of character in frame',
     castChanceHint: '0 to 1. 1 = always (default); 0.3 = three in ten. Empty or 1 keeps the old behaviour.',
     useRefs: 'Use reference images (library)',
     useRefsHint: 'When on, reference images from matched library entries ride along with the request — the images leave this machine, so it is off by default. Supported on Volcengine Ark seedream, Alibaba Qwen-Image, OpenAI GPT Image, and Gemini backends; others skip automatically.',
@@ -986,7 +986,7 @@ function feedbackSection(T, s, ctx) {
       '',
       '',
       '——',
-      `版本 ${s.version}｜她当时在 ${s.place.name}｜${s.dateKey}`,
+      `版本 ${s.version}｜当时在 ${s.place.name}｜${s.dateKey}`,
     ].join('\n');
     return isUrl ? `反馈地址：${mail}\n标题：${subject}\n\n${body}` : `收件人：${mail}\n主题：${subject}\n\n${body}`;
   };
@@ -1524,7 +1524,7 @@ const panels = {
         const right = el('div', 'jr-head-right');
         const status = el('span', 'jr-pill', '');
         const clock = el('div', 'jr-clock', '--:--');
-        // 她那边的钟和你的钟差多少。倍速一开就必然不一样，
+        // 旅途那边的钟和你的钟差多少。倍速一开就必然不一样，
         // 只写「24× 速度」等于让用户自己心算 —— 而他要的正是「差多少」。
         const gap = el('p', 'jr-gap', '');
         right.append(status, clock, gap);
@@ -1539,10 +1539,10 @@ const panels = {
         alertBox.setAttribute('role', 'alert');
         alertBox.hidden = true;
         /*
-         * 「她在等你点头」。
+         * 「等待确认」。
          *
-         * 放在最上面 —— 这是**唯一一件需要他动手的事**，压在引导和状态下面的
-         * 话，她会在家等一整天而没人看见那张卡片。
+         * 放在最上面 —— 这是**唯一一件需要你动手的事**，压在引导和状态下面的
+         * 话，可能会在家等一整天而没人看见那张卡片。
          */
         const askBox = el('section', 'jr-ask');
         const homeNote = el('p', 'jr-warn', '');
@@ -1575,8 +1575,8 @@ const panels = {
         /*
          * 我们一起定的行程（2026-12-05）。
          *
-         * 只写意向，不给「立刻送她去」—— 那条判据在后端 panelInvoke 的注释里：
-         * 没人在设置页点一下就能替她决定去哪。城市名交给后端按城市表校验。
+         * 只写意向，不给「立刻送去」—— 那条判据在后端 panelInvoke 的注释里：
+         * 没人在设置页点一下就能替桌宠决定去哪。城市名交给后端按城市表校验。
          */
         const planBox = el('div', 'jr-plan');
         const planList = el('div', 'jr-plan-list');
@@ -1720,12 +1720,12 @@ const panels = {
           const hasNew = Boolean(s.versionOutdated && s.latestVersion);
           ver.dataset.new = hasNew ? '1' : '0';
           /*
-           * 常驻时前面加个「·」—— eyebrow 本身是「她此刻」，
-           * 直接接 `v1.0.2` 会读成「她此刻版本」，加个分隔号才像附注。
+           * 常驻时前面加个「·」—— eyebrow 本身是「此刻概览」，
+           * 直接接 `v1.0.2` 会读成「此刻概览版本」，加个分隔号才像附注。
            */
           ver.textContent = hasNew
             ? fmt2(T.verNew, s.version, s.latestVersion)
-            : `· ${fmt2(T.verSelf, s.version, '')}`;
+            : fmt2(T.verSelf, s.version, '');
           /* title 里也有占位符，要一起替换 —— 直接塞 `T.verHint` 出来是「本机 {v}」。 */
           ver.title = hasNew ? fmt2(T.verHint, s.version, s.latestVersion) : '';
           city.textContent = s.place.name;
@@ -1740,7 +1740,7 @@ const panels = {
             cityWeather.hidden = true;
           }
           // 「兰州 · 家在石家庄」是对的，「兰州 · 从石家庄出发」读起来就是矛盾 ——
-          // 前者说的是「她人在哪儿 + 家在哪」，后者听起来像「她从石家庄走过来」。
+          // 前者说的是「现在人在哪儿 + 家在哪」，后者听起来像「从石家庄走过来」。
           sub.textContent = [s.place.region, fmt(T.homeAt, s.home), fmt(T.speed, s.speed)]
             .filter(Boolean).join(' · ');
           clock.textContent = s.clock;
@@ -1773,22 +1773,22 @@ const panels = {
           }
 
           /*
-           * 她那边的时区 +（真的跑偏了才说的）偏离量。
+           * 目的地那边的时区 +（真的跑偏了才说的）偏离量。
            *
            * 2026-11-02 由 Mr.Q 改：原来这一行只写「比你快 1 天 21 小时」再挂个同步按钮，
            * 他说「这个同步是不是没什么意义」—— 他说的对，但不是同步没用，是**触发门槛太低**：
            * 差一分钟也给按钮，按下去什么都不会变；而「比你快 X」这种话离开了倍速的上下文
            * 读起来就像界面算错了。
            *
-           * 现在：**时区常显**（稳定、扫一眼就知道她那边几点），
-           * 只有她的日子和真实时间拉开到一天以上、或者天气已经超出预报窗口，才补一句漂移
+           * 现在：**时区常显**（稳定、扫一眼就知道那边几点），
+           * 只有旅途日期和真实时间拉开到一天以上、或者天气已经超出预报窗口，才补一句漂移
            * 并给出「同步」。功能没删，只是不再天天杵在那儿。
            */
           /*
            * **同步按钮的门槛从「一天」降到「一分钟」（2026-11-11，Mr.Q）。**
            *
            * 原来只有偏离超过一天、或者天气超出预报窗口才给这个按钮。
-           * 而用户最常遇到的是：把倍速调到 24x 跑了一会儿，她的时间飞出去几小时，
+           * 而用户最常遇到的是：把倍速调到 24x 跑了一会儿，旅途时间飞出去几小时，
            * 再调回 1x 也追不回来 —— **这几小时的偏差在界面上是隐形的**，
            * 按钮不出现，他根本不知道有这个功能。
            *
@@ -1817,10 +1817,10 @@ const panels = {
             gap.append(syncBtn);
           }
           /*
-           * 叫她回来。
+           * 踏上归途。
            *
-           * 面板上不给「去某地」的按钮 —— 那是替她做决定；但「回来」不一样，
-           * 这一趟本来就是他放她出去的，他有权收回来。
+           * 面板上不给「去某地」的按钮 —— 那是替桌宠做决定；但「回来」不一样，
+           * 这一趟本来就是你放出去的，有权收回来。
            * 已经在往回走的时候按钮留着但禁用，比直接消失好：
            * 消失会让人以为点了没生效。
            */
@@ -1968,11 +1968,11 @@ const panels = {
             delete conflictBox.dataset.kind;
           }
 
-          /* ---- 她在等他点头 ---- */
+          /* ---- 等待确认 ---- */
           askBox.replaceChildren();
           askBox.hidden = !s.ask;
           if (s.ask) {
-            // 她自己那句话原样贴 —— 面板不该替她重写一遍，那是另一张嘴。
+            // 原话直接贴出 —— 面板不该另写一套口径，那是另一张嘴。
             askBox.append(el('p', 'jr-ask-eyebrow', T.askTitle));
             askBox.append(el('p', 'jr-ask-line', s.ask.line));
             const row = el('div', 'jr-ask-row');
@@ -2032,7 +2032,7 @@ const panels = {
             guide.append(title, steps, done);
           }
 
-          /* ---- 她在家：开关 + 出发按钮 ---- */
+          /* ---- 当前在家：开关 + 出发按钮 ---- */
           homeBox.replaceChildren();
           homeNote.textContent = '';
           homeBox.hidden = s.mode !== 'home';
@@ -2258,11 +2258,11 @@ const panels = {
           else if (s.weatherOutOfRange) chips.push([T.weather, T.weatherOut]);
           /*
            * 钱见底了在当地打工：这一条必须显眼。
-           * 不带它的话，面板上只有「她三天没动」—— 那读起来像坏了，不像在攒路费。
+           * 不带它的话，面板上只有「三天没动」—— 那读起来像坏了，不像在攒路费。
            */
           if (s.work) chips.push([T.working, `${s.work.city} · ${s.work.gig} · ${s.work.daysLeft === 0 ? T.workLastDay : fill(T.workLeft, { n: s.work.daysLeft })}`]);
           /*
-           * 联机：同城有谁、有没有人在找伴、她跟谁约好了。
+           * 联机：同城有谁、有没有人在找伴、跟谁约好了。
            *
            * 没有服务器也没有约定时 `social` 是 null —— 整行不出现，不给没开这功能的人
            * 塞一条「0 个」。配了服务器但同城没人时**照样显示**「这段时间没别人」：
@@ -2340,7 +2340,7 @@ const panels = {
            * 之前这里只有一排数字（池子多少只、同城几只），没配服务器的人根本看不到那一排 ——
            * 于是整个功能对他们等于不存在。这块就是那个入口：一句说明 + 一个能直接复制的地址。
            *
-           * 配过之后就不显示了：那时她要的是「现在有几只」，不是再读一遍说明书。
+           * 配过之后就不显示了：那时想看的是「现在有几只」，不是再读一遍说明书。
            */
           meetBox.replaceChildren();
           if (!s.hubConfigured && !s.social) {
@@ -2463,7 +2463,7 @@ const panels = {
         });
 
         await load();
-        // 一分钟一次：她的时间在走，面板该跟着走。不轮询的话，停在「在路上」两小时。
+        // 一分钟一次：时间在走，面板该跟着走。不轮询的话，停在「在路上」两小时。
         ctx.interval(load, 60_000);
       },
     },
@@ -2563,7 +2563,7 @@ const panels = {
          *
          * 读者原话：「在这个界面做一个一键放大……有时候复制原图路径后打开是一堆桌面的截屏」。
          * 他要的是**在这一页把这张看清**，不是去媒体目录里翻 —— 而那个目录是宿主的媒体库，
-         * 混着别人的截图，翻起来根本找不到她拍的那张。
+         * 混着别人的截图，翻起来根本找不到拍的那张。
          *
          * 做成一层浮层而不是新页面：相册的上下文（我在看第几张）不能丢。
          * 左右箭头按相册顺序走，翻照片不用退出去再点下一张。
@@ -2871,9 +2871,9 @@ const panels = {
      * 日记页（2026-11-06）。
      *
      * 用户来信要的：「希望插件里面可以直接看每天的日记」。原来日记只在同步盘的 md 里，
-     * 要拿记事本去翻 —— 那等于让用户去文件系统里找她。
+     * 要拿记事本去翻 —— 那等于让用户去文件系统里翻找。
      *
-     * 只读不写：日记是她写的，这个页面的职责是让那些字能被看见。
+     * 只读不写：日记是桌宠写的，这个页面的职责是让那些字能被看见。
      */
     diary: {
       async mount(ctx) {
@@ -2914,7 +2914,7 @@ const panels = {
           viewBox.append(el('h2', 'jr-dview-title', d.city || d.dateKey));
           const meta = [d.dateKey, d.weather, d.lodging].filter(Boolean).join(' · ');
           if (meta) viewBox.append(el('p', 'jr-dview-meta', meta));
-          // 正文按空行分段 —— 她自己写的换行要保留，但连续的空行不该撑开一大块空白。
+          // 正文按空行分段 —— 原先写的换行要保留，但连续的空行不该撑开一大块空白。
           for (const para of String(d.body || '').split(/\n{2,}/)) {
             const t = para.trim();
             if (t) viewBox.append(el('p', 'jr-dview-p', t));
@@ -2956,11 +2956,11 @@ const panels = {
      * 路上遇见的人（2026-11-11，Discussion #586）。
      *
      * 用户来信：「散了就是真的散了 —— 没有人知道下次在哪个城市还能撞见谁」。
-     * 但在这之前还有更基础的一件事没做：**她到底记不记得**，用户根本看不到。
-     * 记忆文件里躺着名字、次数、熟络度、她写的印象，界面上一个字都没有。
+     * 但在这之前还有更基础的一件事没做：**到底记不记得**，用户根本看不到。
+     * 记忆文件里躺着名字、次数、熟络度、写下的印象，界面上一个字都没有。
      *
-     * 只读。不放编辑 —— 印象是她的判断，用户在面板上改一句，等于替她记别人的样子。
-     * 想让她改口，就跟她说。
+     * 只读。不放编辑 —— 印象是桌宠的判断，用户在面板上改一句，等于替桌宠记别人的样子。
+     * 想让改口，就在对话里说。
      */
     mates: {
       async mount(ctx) {
@@ -2998,8 +2998,8 @@ const panels = {
             /*
              * 熟络度画成一条细条，不写数字。
              *
-             * 数字（0-100）在这个页面上只会引出「为什么她才 18 分」这种问题，
-             * 而分数是规则算出来的，不是她的态度。条子只表达「更熟/没那么熟」。
+             * 数字（0-100）在这个页面上只会引出「为什么才 18 分」这种问题，
+             * 而分数是规则算出来的，不是真实态度。条子只表达「更熟/没那么熟」。
              */
             const bar = el('div', 'jr-mate-bar');
             const fill = el('i', 'jr-mate-fill');
@@ -3009,8 +3009,8 @@ const panels = {
             card.append(bar);
 
             /*
-             * 没写印象时说「她还没写」，不说「无印象」——
-             * 后者读起来像她已经给这个人下了判断，只是懒得写。
+             * 没写印象时说「还没写」，不说「无印象」——
+             * 后者读起来像已经给这个人下了判断，只是懒得写。
              */
             card.append(m.impression
               ? el('p', 'jr-mate-imp', `「${m.impression}」`)
@@ -3116,7 +3116,7 @@ const panels = {
 
         /* ---------------- 一起走过的那几趟 ---------------- */
         /*
-         * 「她记得谁」和「这一段里我们互相留了什么」是两件事，分开两块。
+         * 「记忆里的伙伴」和「这一段里我们互相留了什么」是两件事，分开两块。
          *
          * 上面对应 `travel-memory.json`（本机 + 同步盘），这一块对应服务端的卡
          * （按邀约编号取、30 天过期）。混在一起会让人以为「删了记忆卡也没了」，
@@ -3220,14 +3220,14 @@ const panels = {
      *
      * 三个设计点：
      *
-     * 1. **交通方式不是写死的下拉。** 它由后端按「她现在 → 汇合城 → 目的地」现算
+     * 1. **交通方式不是写死的下拉。** 它由后端按「当前所在 → 汇合城 → 目的地」现算
      *    （`invitePlan`）：牛津没有机场这种事，填表时就该看见，而不是按了发布才被拒。
      * 2. **「怎么去」不进协议。** `Invite` 只有 to / days / note / meetCity / pace ——
      *    加字段要改服务端 schema，而它本来也不是契约（对方怎么去是他自己的事）。
      *    所以选中的方式拼进正文前缀，对方看得见，票各买各的。
      * 3. **公告栏不调 `myTakenInvites`。** 那条接口是「认领一次就没了」——
-     *    面板每刷一次就等于替她认下一桩约。只读数走 `fetchStatus`（无副作用）。
-     *    接不接也不在这一页点：那是她的判断。
+     *    面板每刷一次就等于替桌宠认下一桩约。只读数走 `fetchStatus`（无副作用）。
+     *    接不接也不在这一页点：那是桌宠自己的判断。
      */
     invite: {
       async mount(ctx) {
@@ -3334,7 +3334,7 @@ const panels = {
             const bad = el('p', 'jr-inv-bad', p.reason);
             planBox.append(bad);
           }
-          /* 方式只列「真正在走」的那一段（碰头城就是她脚下时，第一段没有）。 */
+          /* 方式只列「真正在走」的那一段（碰头城就是当前所在城时，第一段没有）。 */
           const travel = (p.legs || []).find((l) => l.km > 0) || (p.legs || [])[0];
           drawModes((travel && travel.modes) || []);
           lastPlanOk = Boolean(p.ok);
@@ -3418,7 +3418,7 @@ const panels = {
             const meta = [`${T.inviteTo} ${x.toName}`];
             /*
              * 从哪座城发的（2026-11-25）。全服可见之后这一格是必要的：
-             * 不写的话她不知道「要先去哪儿」，会以为目的地就在旁边。
+             * 不写的话就不知道「要先去哪儿」，会以为目的地就在旁边。
              */
             if (x.fromName) meta.push(fmt(T.inviteFrom, x.fromName));
             /*
@@ -3474,7 +3474,7 @@ const panels = {
         go.addEventListener('click', () => { void post(); }, { signal: ctx.signal });
 
         /*
-         * 开机那一下：先算「她现在在哪、默认碰头是哪儿」，再拉公告栏。
+         * 开机那一下：先算「现在在哪、默认碰头是哪儿」，再拉公告栏。
          * 顺序有讲究 —— 两件事都打网络（board 那一条），并发发出去没必要，
          * 而且 plan 是本地算的，先出字更像「已经在用」。
          */
