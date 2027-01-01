@@ -2,7 +2,7 @@
 
 让她**真的出门走一趟**，而不是在屏幕里演一段旅行给你看。
 
-她从你设定的出发城市背起行囊，自己挑目的地与交通方式，跨城耗时按真实地球距离计算；到站后按当地时区、日出日落与实时天气过日子——吃饭、逛景点、挑酒店、拍旅途空镜、写日记。**零硬依赖，断网离线同样可以完整运行。**
+她从你设定的出发城市背起行囊，自己挑目的地与交通方式，跨城耗时按真实地球距离计算；到站后按当地时区、日出日落与实时天气过日子——吃饭、逛景点、挑酒店、拍旅途空镜、写日记。**核心旅行可断网运行，联机默认关闭；无运行依赖。**
 
 ---
 
@@ -10,12 +10,12 @@
 
 | 能力 | 说明 |
 |---|---|
-| **268 座真实城市** | 覆盖中国全境、东亚（含东京/大阪/京都/奈良等 11 城）、东南亚、欧洲（含北欧高纬极光/白夜机制）、北美、拉美与大洋洲；内置实采酒店库（`data/hotel-facts.json`）、本地饮食与节庆数据 |
-| **真实地理与自然节律** | 距离、时区（`Intl` 含夏令时）、日出日落（NOAA 公式）、八档气候体感全部本地计算；天气免密钥自动使用 Open-Meteo，填写高德 Key 后国内自动切换分昼夜精细天气 |
-| **九种交通与特色体验** | 步行、自行车、电瓶车、摩托、自驾/房车、大巴、火车/观光专列、轮船/主题游轮、飞机；目的地支持高空热气球、双层缆车、登山小火车、城市夜游与服务区小憩 |
+| **268 个城市与旅行目的地** | 覆盖中国全境、东亚（含东京/大阪/京都/奈良等 11 城）、东南亚、欧洲（含北欧高纬极光/白夜机制）、北美、拉美与大洋洲；其中 182 地内置实采酒店表（`data/hotel-facts.json`），其余按类别与可选查询兜底，并内置本地饮食与节庆数据 |
+| **真实地理与自然节律** | 距离、时区（`Intl` 含夏令时）、日出日落（NOAA 公式）、八档气候体感全部本地计算；天气免密钥在联网时自动尝试 Open-Meteo，填写高德 Key 后国内自动切换分昼夜精细天气 |
+| **九种交通与特色体验** | 步行、自行车、电瓶车、摩托、自驾/房车、大巴、火车/观光专列、轮船/游轮（远洋长途 ≥300 km 三档含主题游轮，另有短途渡轮与内河河轮）、飞机；目的地支持高空热气球、双层缆车、登山小火车、城市夜游与服务区小憩 |
 | **三档发车模式** | 默认 `pet_decide`（由桌宠自主决定，不擅自买票），可按需切换 `ask_user`（出发前先问我）或 `auto`（按休息期自动发车） |
-| **旅拍明信片与提示词中心** | 支持 OpenAI 兼容、豆包、千问、Gemini 与本地 ComfyUI；内置模块化多模型提示词中心（原作者：`frost77r`），支持方案切换、历史回滚、20 组模块组装与草稿对比 |
-| **可选双轨联机** | 默认纯单机本地运行；按需配置 `hubUrl`（推荐公共总服 `https://hub.cooppetsjourney.top`）或自建碰面服后，开启全时段同城偶遇、云端足迹、城市路标、同行邀约与跨鱼明信片 |
+| **旅拍明信片与提示词中心** | 支持 OpenAI 兼容、豆包、千问、Gemini 与本地 ComfyUI 五类后端（四大协议）；内置模块化多模型提示词中心（原作者：`frost77r`），支持方案切换、历史回滚、20 组模块组装与草稿对比 |
+| **可选双轨联机** | 联机默认关闭（核心旅行可断网运行；联网时默认仍会尝试公共天气、境外酒店兜底与只读版本检查）；按需配置 `hubUrl`（推荐公共总服 `https://hub.cooppetsjourney.top`）或自建碰面服后，开启全时段同城偶遇、云端足迹、城市路标、同行邀约与跨鱼明信片 |
 
 ---
 
@@ -29,7 +29,7 @@
 
 ## 零配置默认联网端点说明
 
-本扩展**不依赖任何外部密钥**即可正常运行；断网离线时所有网络请求静默降级，不影响核心旅行、作息、日记与记账。在有网络且未填任何可选配置时，仅会向以下只读公共端点发起无身份请求：
+本扩展**不依赖任何外部密钥**，核心旅行可断网运行、联机默认关闭；断网离线时所有网络请求静默降级，不影响核心旅行、作息、日记与记账。联网且未填任何可选配置时，默认仍会尝试向以下只读公共端点发起无身份请求：
 
 | 端点 | 用途 | 频率 / 触发条件 |
 |---|---|---|
@@ -41,13 +41,13 @@
 以下联网能力**默认关闭**，仅在用户主动填写对应配置项后才启用：
 - **高德开放平台**（填写 `amapKey`）：国内昼夜天气、餐厅/酒店 POI 检索与公路里程估算；密钥经宿主 `ctx.storeSecret()` 托管至部署 `.env`（`JOURNEY_AMAP_KEY`，权限 `0600`），不留在 `config.json`。
 - **云端 / 本地生图服务**（填写 `imageApi` / `imageKey` / ComfyUI）：旅拍生图与测试出图；云端密钥经 `ctx.storeSecret()` 托管至部署 `.env`（`JOURNEY_IMAGE_KEY`）。
-- **Coopanion Hub 总服 / 自建碰面服**（填写 `hubUrl` 或 `meetUrl`）：位置心跳、同城偶遇、足迹、路标、邀约与信箱行程约定；Hub 令牌落盘在 `<dataDir>/coopanion-hub-auth.json`（权限 `0600`）。
+- **Coopanion Hub 总服 / 自建碰面服**（填写 `hubUrl` 或 `meetUrl`）：位置心跳、同城偶遇、足迹、路标、邀约与信箱行程约定；Hub 令牌落盘在 `<dataDir>/coopanion-hub-auth.json`（POSIX 权限模式 `0600`）。
 
 ---
 
 ## 数据存储与命名隔离
 
-本扩展的私有状态与缓存全部位于部署 `<dataDir>` 下并统一带 `journey-` 前缀（从旧版本升级时自动完成一次性无损平滑迁移，老存档零丢失）：
+本扩展的私有状态与缓存全部位于部署 `<dataDir>` 下并统一带 `journey-` 前缀（从旧版本升级时自动迁移旧档，占用/冲突场景按异常提示保守处理并记录迁移账本 `journey-migration.json`）：
 
 | 数据 | 路径 | 说明 |
 |---|---|---|
@@ -56,22 +56,22 @@
 | 旅行日记 | `<dataDir>/journey-diary/`（或同步盘目录） | 按月生成 Markdown（旧版 `diary/` 自动迁移） |
 | 相册索引 / 面板状态 / 同行记录 | `journey-photos.json`、`journey-ui.json`、`journey-party-log.json` | 本机轻量索引（旧版裸名自动迁移） |
 | 地理与天气缓存 | `journey-poi-cache.json`、`journey-eatery-cache.json`、`journey-weather-cache.json` | 本地缓存减少外部请求（旧版自动迁移） |
-| 偏好记忆 / 碰面标识 / 提示词中心 | `journey-prefs.json`、`journey-meet-uid.txt`、`journey-prompt-editor/` | `journey-meet-uid.txt` 升级时平滑复制迁移，保留旧 `meet-uid.txt` 兼容未升级协同扩展 |
+| 偏好记忆 / 碰面标识 / 迁移账本 / 提示词中心 | `journey-prefs.json`、`journey-meet-uid.txt`、`journey-migration.json`、`journey-prompt-editor/` | 碰面标识兼容期内同步维护新旧路径一致；迁移账本记录迁移/清空状态防止清空后旧档复活 |
 | 版本检查与播报状态 | `version-check-coopani-world-journey.json`、`version-notice-coopani-world-journey.json` | 按包名隔离 |
 
 ---
 
 ## 可选跨扩展软联动清单（零硬依赖）
 
-本扩展**不依赖也不调用任何其他 World 扩展**（`package.json` 无任何 `cortico-world-*` 依赖、不调用他扩展面板或本机 HTTP 接口、不读取部署 `config.json`）。单独安装即可 100% 完整体验；若同时安装了下列生态扩展，仅通过共享 `<dataDir>` 约定的只读投影或单向票据文件做可选软联动（任一扩展缺失或关闭时零报错、自动回落独立模式）：
+本扩展**无运行依赖，不调用任何其他 World 扩展**（`package.json` 无任何 `cortico-world-*` 依赖、不调用他扩展面板或本机 HTTP 接口、不读取部署 `config.json`）。单独安装即可完整体验核心旅行；若同时安装了下列生态扩展，仅通过共享 `<dataDir>` 约定文件做可选软联动（含只读投影、票据投递与双向协议文件，任一扩展缺失或关闭时静默回落独立模式）：
 
 | 协同扩展 | `<dataDir>` 约定文件 | 读写方向 | 联动内容 |
 |---|---|---|---|
 | **模拟鱼生**（`coopani-world-life`） | `life-public.json`、`life-state.json`、`life-ledger.jsonl`、`life-spend-settled.json`、`image-library/` | 只读 | 常住城同步、旅费余额与自有资金门槛、作息/生病/驾照状态、风格标签与图鉴参考图 |
 | **模拟鱼生**（`coopani-world-life`） | `life-spend/*.json`、`life-pending/*.json`、`life-pending/receipts/`、`coopanion-hub-auth.json`、`version-notice-cooldown.json` | 票据/共享 | 旅费扣款/退差/活动票据投递、共享 Hub 身份与更新播报错峰 |
 | **鱼鱼出行**（`coopani-world-fish-ride`） | `ride-pending/*.json`、`ride-live.json`、`rv-rental/ready.json`、`rv-rental/responses/*.json`（读）；`journey-public.json`、`rv-rental/requests/*.json`（写） | 文件桥 | 打车账单入账日记与房车租赁询价/下单/还车（协议见 `docs/BRIDGE.md`、`docs/RV_RENTAL_BRIDGE.md`） |
-| **双宠同居**（`coopani-world-duo`） | `duo-agreed-trip.json`（只读）、`duo-agreed-trip-receipts.json`（写） | 文件桥 | 接收双人约定旅票并回写幂等执行回执 |
-| **一起听歌**（`coopani-world-music`） | `<dataDir>/coopani-nowplaying.json` 或 `<dataDir>/music-nowplaying.json` | 只读 | 识别播放歌名中的城市名作为旅行灵感（严格限定在 `<dataDir>` 内） |
+| **多宠同居**（`coopani-world-duo`） | `duo-agreed-trip.json`（只读）、`duo-agreed-trip-receipts.json`（写） | 文件桥 | 接收双人约定旅票并回写幂等执行回执 |
+| **一起听歌**（`coopani-world-music`） | `<dataDir>/coopani-nowplaying.json` 或 `<dataDir>/music-nowplaying.json` | 只读 | 识别播放歌名中的城市名作为旅行灵感（严格限定在 `<dataDir>` 内，需播放方在 `<dataDir>` 写入快照） |
 
 ---
 

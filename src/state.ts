@@ -20,7 +20,7 @@ import {
   existsSync, mkdirSync, readFileSync, renameSync, writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { migrateLegacyFile } from './data-migration.ts';
+import { migrateLegacyFile, type FileMigrationResult } from './data-migration.ts';
 import type { Journey } from './plan/journey.ts';
 import { cityById, cityByName } from './geo/cities.ts';
 import type { ModeId } from './geo/modes.ts';
@@ -1537,10 +1537,27 @@ function normalizeReturnBundles(raw: unknown): ReturnBundle[] {
 
 export class StateStore {
   private readonly file: string;
+  private readonly legacyFile: string;
+  private readonly migration: FileMigrationResult;
+  private migrationHoldProblem: string | null = null;
 
   constructor(private readonly dir: string) {
     this.file = join(dir, 'journey-state.json');
-    migrateLegacyFile(this.file, join(dir, 'state.json'));
+    this.legacyFile = join(dir, 'state.json');
+    this.migration = migrateLegacyFile(this.file, this.legacyFile, {
+      dataDir: dir,
+      category: 'state',
+    });
+  }
+
+  /** 若旧 `state.json` 存在但因占用/权限无法迁移且不可读，返回阻塞提示并暂停写入空新档。 */
+  get migrationProblem(): string | null {
+    return this.migrationHoldProblem;
+  }
+
+  /** 用户主动确认清空行程状态时解除迁移写保护。 */
+  clearMigrationHold(): void {
+    this.migrationHoldProblem = null;
   }
 
   /**
@@ -1549,7 +1566,7 @@ export class StateStore {
    * 这里最要紧的是最后一条：**不认识的字段当没看见，但认识而荒谬的值必须拒绝**。
    * 一个 `hereId` 指到不存在的城市，会让她整天说「我在 undefined」。
    */
-  load(homeId: string): { state: TripState; problem: string | null } {
+  load(homeId: string): { state: TripState; problem: string | null; migrationHold?: boolean } {
     const base = initialState(homeId);
     // 传入的出发地本身不认识就没法工作了。这里必须**喊出来**：
     // 上一个版本因为收下了 undefined，一路静默到 start() 末尾才炸，
@@ -1557,16 +1574,32 @@ export class StateStore {
     if (!cityById(homeId)) {
       return { state: base, problem: `出发地「${String(homeId)}」认不出来，行程按空白开始。` };
     }
-    if (!existsSync(this.file)) return { state: base, problem: null };
+    let readTarget = this.file;
+    let fallbackNotice: string | null = null;
+    if (!existsSync(this.file)) {
+      if (this.migration.status === 'failed' && existsSync(this.legacyFile)) {
+        // 旧档存在但迁往 journey-state.json 失败：先尝试只读旧档保住原行程；
+        // 若旧档也彻底打不开（如 Windows 独占占用），暂停写入空新档，防止永久遮盖老存档。
+        readTarget = this.legacyFile;
+        fallbackNotice = `旧行程存档（state.json）暂未能迁至 journey-state.json（${this.migration.error ?? '文件被占用或目录不可写'}），已按只读方式加载原行程；解除占用后重启即可完成迁移。`;
+      } else {
+        return { state: base, problem: null };
+      }
+    }
     let raw: unknown;
     try {
       // 必须去 BOM：用户拿记事本 / PowerShell 的 `Set-Content -Encoding utf8` 存过一遍，
       // 文件头就会多个 U+FEFF，而 JSON.parse 直接抛错。
       // 2026-10-31 实测踩到：我自己写的重置脚本就带了 BOM，日志里变成
       // 「行程状态文件读不出来」—— 用户手动改一下也会这样，行程当场清零。
-      const text = readFileSync(this.file, 'utf8').replace(/^\uFEFF/, '');
+      const text = readFileSync(readTarget, 'utf8').replace(/^\uFEFF/, '');
       raw = JSON.parse(text);
-    } catch {
+    } catch (e) {
+      if (readTarget === this.legacyFile) {
+        const reason = e instanceof Error ? e.message : String(e);
+        this.migrationHoldProblem = `检测到旧行程存档（state.json）暂时无法读取或迁移（${this.migration.error ?? reason}），已暂停创建空白 journey-state.json 以免覆盖老存档；请解除占用后重启扩展重试迁移。`;
+        return { state: base, problem: this.migrationHoldProblem, migrationHold: true };
+      }
       return { state: base, problem: '行程状态文件读不出来，已从家里重新开始。' };
     }
     if (!raw || typeof raw !== 'object') {
@@ -2453,11 +2486,14 @@ export class StateStore {
     };
     const problem = phase === 'traveling' && !leg
       ? '上次的行程数据不完整，已停在原地重新安排。'
-      : null;
+      : fallbackNotice;
     return { state, problem };
   }
 
   save(state: TripState): string | null {
+    if (this.migrationHoldProblem) {
+      return this.migrationHoldProblem;
+    }
     try {
       mkdirSync(this.dir, { recursive: true });
       const tmp = `${this.file}.tmp`;

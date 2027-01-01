@@ -168,8 +168,9 @@ test('payFromLife 默认关闭，且通过 journey-prefs.json 沿用用户已修
   assert.equal(JSON.parse(readFileSync(join(dir, 'journey-prefs.json'), 'utf8')).payFromLife, true);
   await w1.stop?.();
 
-  // 2. 模拟升级后 config.json 缺省该键回退成默认值 false -> start() 应从 journey-prefs.json 恢复为 true
+  // 2. 模拟升级后 config.json 缺键（undefined）-> start() 应从 journey-prefs.json 恢复为 true
   const cfg2 = { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '兰州' };
+  delete cfg2.payFromLife;
   const w2 = new JourneyWorld({
     cfg: cfg2,
     dataDir: dir,
@@ -186,6 +187,88 @@ test('payFromLife 默认关闭，且通过 journey-prefs.json 沿用用户已修
   await w2.tick();
   assert.equal(JSON.parse(readFileSync(join(dir, 'journey-prefs.json'), 'utf8')).payFromLife, false);
   await w2.stop?.();
+});
+
+test('1.3 回归：冷启动显式 payFromLife=false 绝不被旧 journey-prefs.json=true 改回并误开扣款票', async () => {
+  const { existsSync, writeFileSync: wf } = await import('node:fs');
+  const dir = dirWithLife();
+  wf(join(dir, 'life-public.json'), JSON.stringify({
+    schema: 2, asleepUntil: '', ledger: { cash: 3000, travelAllowance: 2000 },
+  }));
+  // 模拟旧偏好残留为 true
+  wf(join(dir, 'journey-prefs.json'), JSON.stringify({
+    payFromLife: true, updatedAt: '2026-11-14T00:00:00Z',
+  }));
+  const patches = [];
+  const host = {
+    log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} },
+    pushEvent: async (e) => ({ ...e, cursor: 1, blobs: [] }),
+    store: {},
+    drainPendingEvents: async () => [],
+  };
+
+  // (a) 冷启动显式 payFromLife=false + moneyEnabled=true + 旧偏好 true -> 必须保持 false 且产出 0 张扣款票
+  const cfgFalse = { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '兰州', moneyEnabled: true, payFromLife: false };
+  const wFalse = new JourneyWorld({
+    cfg: cfgFalse,
+    dataDir: dir,
+    botName: '大肥鱼',
+    now: () => new Date('2026-11-15T09:00:00Z'),
+    persist: (p) => patches.push(p),
+  });
+  await wFalse.start(host);
+  assert.equal(cfgFalse.payFromLife, false, '显式 payFromLife=false 不得在冷启动被旧偏好覆盖回 true');
+  assert.equal(patches.some((p) => p.payFromLife === true), false, '不得反向 persist({ payFromLife: true })');
+  assert.equal(JSON.parse(readFileSync(join(dir, 'journey-prefs.json'), 'utf8')).payFromLife, false);
+  wFalse.addSpent(120, '路费测试');
+  const spendDir = join(dir, 'life-spend');
+  const tickets = existsSync(spendDir) ? readdirSync(spendDir).filter((n) => n.endsWith('.json')) : [];
+  assert.equal(tickets.length, 0, 'payFromLife=false 时 addSpent(120) 必须产出 0 张扣款票');
+  await wFalse.stop?.();
+
+  // (b) 先开启 true -> 热关为 false 后未等 tick 立即重启 -> 重启后仍保持 false
+  const cfgOn = { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '兰州', moneyEnabled: true, payFromLife: true };
+  const wOn = new JourneyWorld({
+    cfg: cfgOn,
+    dataDir: dir,
+    botName: '大肥鱼',
+    now: () => new Date('2026-11-15T09:00:00Z'),
+    persist: (p) => patches.push(p),
+  });
+  await wOn.start(host);
+  assert.equal(JSON.parse(readFileSync(join(dir, 'journey-prefs.json'), 'utf8')).payFromLife, true);
+  wOn.addSpent(99, '正常扣款');
+  assert.equal(readdirSync(spendDir).filter((n) => n.endsWith('.json')).length, 1, 'payFromLife=true 时正常记账');
+  // 模拟宿主热关配置为 false 后立即重启（不经过 tick）
+  await wOn.stop?.();
+  const cfgRestartFalse = { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '兰州', moneyEnabled: true, payFromLife: false };
+  const wRestartFalse = new JourneyWorld({
+    cfg: cfgRestartFalse,
+    dataDir: dir,
+    botName: '大肥鱼',
+    now: () => new Date('2026-11-15T09:05:00Z'),
+    persist: (p) => patches.push(p),
+  });
+  await wRestartFalse.start(host);
+  assert.equal(cfgRestartFalse.payFromLife, false, '热关后立即重启必须保持 false');
+  await wRestartFalse.stop?.();
+
+  // (c) 配置缺键（undefined）时沿用旧偏好
+  wf(join(dir, 'journey-prefs.json'), JSON.stringify({
+    payFromLife: true, updatedAt: '2026-11-15T09:06:00Z',
+  }));
+  const cfgUndef = { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '兰州', moneyEnabled: true };
+  delete cfgUndef.payFromLife;
+  const wUndef = new JourneyWorld({
+    cfg: cfgUndef,
+    dataDir: dir,
+    botName: '大肥鱼',
+    now: () => new Date('2026-11-15T09:10:00Z'),
+    persist: (p) => patches.push(p),
+  });
+  await wUndef.start(host);
+  assert.equal(cfgUndef.payFromLife, true, 'payFromLife 缺键（undefined）时应沿用旧偏好 true');
+  await wUndef.stop?.();
 });
 
 test('开启 payFromLife 但关闭 moneyEnabled 时：settingBadges 与启动日志显式提示未生效', async () => {

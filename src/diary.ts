@@ -32,7 +32,7 @@ import {
   existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { migrateLegacyDir } from './data-migration.ts';
+import { migrateLegacyDir, type DirMigrationResult } from './data-migration.ts';
 import { cityById } from './geo/cities.ts';
 
 export interface DiaryEntry {
@@ -167,12 +167,33 @@ export class DiaryStore {
   /** 目录快照指纹 → 合并后的全部条目。文件一改指纹就变，缓存自然失效。 */
   private cacheKey = '';
   private cache = new Map<string, DiaryEntry>();
+  private readonly migrationResult: DirMigrationResult;
+  private readonly migrationWarn: string | null;
 
   constructor(dataDir: string) {
     this.local = join(dataDir, 'journey-diary');
-    migrateLegacyDir(this.local, join(dataDir, 'diary'));
+    this.migrationResult = migrateLegacyDir(this.local, join(dataDir, 'diary'), {
+      dataDir,
+      category: 'diary',
+    });
+    const parts: string[] = [];
+    if (this.migrationResult.failedFiles.length > 0) {
+      parts.push(`以下旧日记暂未能迁入（将在下次启动继续补齐）：${this.migrationResult.failedFiles.join('、')}`);
+    }
+    if (this.migrationResult.conflicts.length > 0) {
+      parts.push(`以下月份在旧 diary/ 与新 journey-diary/ 中同时存在不同内容（已保留新文件与旧文件，请按需人工合并）：${this.migrationResult.conflicts.join('、')}`);
+    }
+    this.migrationWarn = parts.length > 0 ? parts.join('；') : null;
     this.dir = this.local;
-    this.health = { dir: this.local, ok: true, problem: null, notice: null };
+    this.health = { dir: this.local, ok: true, problem: null, notice: this.migrationWarn };
+  }
+
+  get migration(): DirMigrationResult {
+    return this.migrationResult;
+  }
+
+  get migrationNotice(): string | null {
+    return this.migrationWarn;
   }
 
   /** 配置的目录变了就重新探测。挂在巡检里调用即可，一次 mkdir 的代价。 */
@@ -180,7 +201,7 @@ export class DiaryStore {
     const want = memoryDir.trim();
     if (!want) {
       this.dir = this.local;
-      this.health = { dir: this.local, ok: true, problem: null, notice: null };
+      this.health = { dir: this.local, ok: true, problem: null, notice: this.migrationWarn };
       this.ensure(this.local);
       this.migrate(this.local);
       return this.health;

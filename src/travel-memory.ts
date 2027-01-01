@@ -380,7 +380,10 @@ export class TravelMemoryStore {
 
   constructor(dataDir: string) {
     this.local = join(dataDir, FILE);
-    migrateLegacyFile(this.local, join(dataDir, LEGACY_FILE));
+    migrateLegacyFile(this.local, join(dataDir, LEGACY_FILE), {
+      dataDir,
+      category: 'travelMemory',
+    });
   }
 
   /**

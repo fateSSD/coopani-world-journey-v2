@@ -51,7 +51,10 @@ export interface PartyEntry {
 
 export class PartyLog {
   constructor(private readonly dir: string) {
-    migrateLegacyFile(join(this.dir, FILE), join(this.dir, LEGACY_FILE));
+    migrateLegacyFile(join(this.dir, FILE), join(this.dir, LEGACY_FILE), {
+      dataDir: this.dir,
+      category: 'partyLog',
+    });
   }
 
   private path(): string {

@@ -27,6 +27,7 @@ import { planDay, fmtHour, pickFood, CAR_TIERS, type DayPlan, type BeatKind } fr
 import { banterWith, bondWith, partWith, stayWith, travelWith } from './mate-talk.ts';
 import type { Pilgrim } from './geo/pilgrim.ts';
 import { actionsPrompt } from './pet-vocab.ts';
+import { markMigrationCleared } from './data-migration.ts';
 import { VersionCheck } from './version-check.ts';
 import { AMAP_KEY_NAME, IMAGE_KEY_NAME, adoptKey, readKey, type KeyPorts } from './secrets.ts';
 import {
@@ -269,6 +270,9 @@ export const webUiMethods: Record<string, any> = {
             if (existsSync(legacyFp)) unlinkSync(legacyFp);
             const pubFp = join(this.opts.dataDir, PUBLIC_FILE);
             if (existsSync(pubFp)) unlinkSync(pubFp);
+            markMigrationCleared(this.opts.dataDir, 'state', this.realNow());
+            this.store.clearMigrationHold();
+            this.migrationProblem = null;
             const home = this.resolveHome().city;
             this.st = {
               ...initialState(home.id),
@@ -298,6 +302,7 @@ export const webUiMethods: Record<string, any> = {
           clear: () => {
             this.photoGeneration += 1;
             this.photos.clear();
+            markMigrationCleared(this.opts.dataDir, 'photos', this.realNow());
             return '已清除旅途相册索引。';
           },
         },
@@ -311,6 +316,7 @@ export const webUiMethods: Record<string, any> = {
           stat: () => `${this.diary.count()} 天`,
           clear: () => {
             const n = this.diary.clearAll();
+            markMigrationCleared(this.opts.dataDir, 'diary', this.realNow());
             return `已清理 ${n} 份旅行日记文件。`;
           },
         },
@@ -324,6 +330,7 @@ export const webUiMethods: Record<string, any> = {
           stat: () => `${this.st.everVisited.length} 城 / ${this.st.wishes.length} 心愿`,
           clear: () => {
             this.travelMemory.clear();
+            markMigrationCleared(this.opts.dataDir, 'travelMemory', this.realNow());
             this.st = {
               ...this.st,
               everVisited: [],
@@ -417,7 +424,9 @@ export const webUiMethods: Record<string, any> = {
     const health = this.diary.current;
     const diary: WorldLamp = health.problem
       ? { label: '日记', state: 'error', hint: health.problem }
-      : { label: '日记', state: 'online', hint: `写得进去（目录：${health.dir}）` };
+      : this.diary.migrationNotice
+        ? { label: '日记', state: 'error', hint: this.diary.migrationNotice }
+        : { label: '日记', state: 'online', hint: `写得进去（目录：${health.dir}）` };
 
     /*
      * 照片这盏灯三态：
@@ -455,6 +464,9 @@ export const webUiMethods: Record<string, any> = {
       : { label: '听歌', state: 'offline', hint: '没在放歌，或者没装「一起听歌」。没放歌时灰的是正常的，不用管', };
 
     const lamps: WorldLamp[] = [weather, diary, photo, music];
+    if (this.migrationProblem) {
+      lamps.push({ label: '存档迁移', state: 'error', hint: this.migrationProblem });
+    }
     const hubRaw = resolveEffectiveHubUrl(this.cfg);
     if (hubRaw) {
       const hubFix = normalizeHubUrl(hubRaw);
@@ -1558,8 +1570,9 @@ export const webUiMethods: Record<string, any> = {
         payFromLife: this.cfg.payFromLife !== false,
         hasLife: this.lifeAllowance() !== null || existsSync(join(this.opts.dataDir, 'life-state.json')),
       },
-      /** 出发地认不出来时的一句话。用户看不到日志，得放在界面上。 */
-      homeProblem: this.homeProblem,
+      /** 出发地认不出来（或旧行程存档迁移被阻塞）时的一句话。用户看不到日志，得放在界面上。 */
+      homeProblem: this.homeProblem ?? this.migrationProblem,
+      migrationProblem: this.migrationProblem,
       diary: {
         /** 填了同步目录没有。填了就在面板底部把路径显出来 —— 用户得能确认「设置生效了」。 */
         shared: this.cfg.memoryDir.trim() !== '',

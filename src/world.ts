@@ -344,6 +344,12 @@ export class JourneyWorld implements World {
   /** 出发地认不出来时那句话。启动时算一次，面板上显示出来。 */
   private homeProblem: string | null = null;
 
+  /** 旧行程状态（state.json）迁移被阻塞时的重试提示；此时暂停写出空白新档以免覆盖老存档。 */
+  private migrationProblem: string | null = null;
+
+  /** 本轮是否已提示过 meet-uid 冲突或读取失败告警。 */
+  private meetUidWarned = false;
+
   /**
    * 状态读上来了没有。
    *
@@ -517,7 +523,10 @@ export class JourneyWorld implements World {
      */
     const amapKey = readKey(opts.keys ?? {}, AMAP_KEY_NAME, opts.cfg.amapKey);
     const poiCachePath = join(opts.dataDir, 'journey-poi-cache.json');
-    migrateLegacyFile(poiCachePath, join(opts.dataDir, 'poi-cache.json'));
+    migrateLegacyFile(poiCachePath, join(opts.dataDir, 'poi-cache.json'), {
+      dataDir: opts.dataDir,
+      category: 'poiCache',
+    });
     this.hotels = new HotelDirectory(
       amapKey,
       poiCachePath,
@@ -528,7 +537,10 @@ export class JourneyWorld implements World {
      * 缓存键也不同（酒店按城，吃饭按「城 + 想吃什么」）—— 混在一张表里查不干净。
      */
     const eateryCachePath = join(opts.dataDir, 'journey-eatery-cache.json');
-    migrateLegacyFile(eateryCachePath, join(opts.dataDir, 'eatery-cache.json'));
+    migrateLegacyFile(eateryCachePath, join(opts.dataDir, 'eatery-cache.json'), {
+      dataDir: opts.dataDir,
+      category: 'eateryCache',
+    });
     this.eateries = new EateryDirectory(
       amapKey,
       eateryCachePath,
@@ -536,7 +548,10 @@ export class JourneyWorld implements World {
     );
     this.uiStore = new UiStore(opts.dataDir);
     const weatherCachePath = join(opts.dataDir, 'journey-weather-cache.json');
-    migrateLegacyFile(weatherCachePath, join(opts.dataDir, 'weather-cache.json'));
+    migrateLegacyFile(weatherCachePath, join(opts.dataDir, 'weather-cache.json'), {
+      dataDir: opts.dataDir,
+      category: 'weatherCache',
+    });
     this.weather = new AmapWeather(
       amapKey,
       weatherCachePath,
@@ -1060,7 +1075,9 @@ export class JourneyWorld implements World {
       || existsSync(join(this.opts.dataDir, 'state.json'));
     const loaded = this.store.load(home.city.id);
     this.st = loaded.state;
+    this.migrationProblem = loaded.migrationHold ? loaded.problem : null;
     if (loaded.problem) host.log.warn(loaded.problem);
+    if (this.diary.migrationNotice) host.log.warn(this.diary.migrationNotice);
     this.bootedAt = this.realNow().getTime();
     this.lastWithUser = Boolean(this.cfg.withUser);
     this.lastPayFromLife = Boolean(this.cfg.moneyEnabled && this.cfg.payFromLife !== false);
@@ -5294,23 +5311,27 @@ export class JourneyWorld implements World {
   }
 
   private syncPayFromLifePref(): void {
-    const curVal = Boolean(this.cfg.payFromLife);
-    // 非默认值（true）视为用户显式开启，直接记入 journey-prefs.json
-    if (curVal) {
-      this.savePayFromLifePref(true);
+    const rawVal = this.cfg.payFromLife as unknown;
+    // 宿主显式传入布尔值（false 或 true）时一律尊重宿主配置，绝不在冷启动把显式关闭的 false 覆写回 true。
+    if (typeof rawVal === 'boolean') {
+      this.savePayFromLifePref(rawVal);
       return;
     }
+    // 仅当配置缺键（undefined）时，沿用 journey-prefs.json 中记录的历史偏好。
     try {
       if (existsSync(this.prefsFile())) {
         const saved = JSON.parse(readFileSync(this.prefsFile(), 'utf8')) as { payFromLife?: unknown };
-        if (saved?.payFromLife === true) {
-          this.cfg.payFromLife = true;
-          this.opts.persist?.({ payFromLife: true });
-          this.log?.info('沿用你之前选好的「旅行花她的钱」设置（开启）。');
+        if (typeof saved?.payFromLife === 'boolean') {
+          this.cfg.payFromLife = saved.payFromLife;
+          this.opts.persist?.({ payFromLife: saved.payFromLife });
+          if (saved.payFromLife) {
+            this.log?.info('沿用你之前选好的「旅行花她的钱」设置（开启）。');
+          }
           return;
         }
       }
     } catch { /* ignore broken prefs file */ }
+    this.cfg.payFromLife = false;
     this.savePayFromLifePref(false);
   }
 

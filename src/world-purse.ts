@@ -2148,6 +2148,11 @@ export const purseMethods: Record<string, any> = {
         ? `提示：当前旅行家「出发地」固定填了「${hc.cfgHome}」，已覆盖模拟鱼生常住城「${hc.lifeHome}」；清空出发地即可自动跟随鱼生回家。`
         : '';
     })();
+    const migrationLine = this.migrationProblem
+      ? (forPrompt
+        ? '提示：旧行程存档暂未能完成迁移，已暂停写入空白新档以保护原行程，解除占用后重启即可恢复。'
+        : `提示：${this.migrationProblem}`)
+      : '';
 
     if (this.st.phase === 'traveling' && this.st.leg) {
       const leg = this.st.leg;
@@ -2201,6 +2206,7 @@ export const purseMethods: Record<string, any> = {
         this.yesterdayDigestLine(to ?? here, now, forPrompt),
         this.currentNowPhotoTag(),
         homeConflictLine,
+        migrationLine,
       ].filter(Boolean).join('\n') + `\n${NOW_TAIL}`;
     }
 
@@ -2252,6 +2258,7 @@ export const purseMethods: Record<string, any> = {
         this.yesterdayDigestLine(here, now, forPrompt),
         this.currentNowPhotoTag(),
         homeConflictLine,
+        migrationLine,
       ].filter(Boolean).join('\n') + `\n${NOW_TAIL}`;
     }
 
@@ -2558,6 +2565,7 @@ export const purseMethods: Record<string, any> = {
       this.visitedLine(),
       this.currentNowPhotoTag(),
       homeConflictLine,
+      migrationLine,
     ].filter(Boolean).join('\n') + `\n${NOW_TAIL}`;
   },
 

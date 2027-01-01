@@ -27,7 +27,6 @@ import { planDay, fmtHour, pickFood, CAR_TIERS, type DayPlan, type BeatKind } fr
 import { banterWith, bondWith, partWith, stayWith, travelWith } from './mate-talk.ts';
 import type { Pilgrim } from './geo/pilgrim.ts';
 import { actionsPrompt } from './pet-vocab.ts';
-import { migrateLegacyFile } from './data-migration.ts';
 import { VersionCheck } from './version-check.ts';
 import { AMAP_KEY_NAME, IMAGE_KEY_NAME, adoptKey, readKey, type KeyPorts } from './secrets.ts';
 import {
@@ -190,7 +189,9 @@ export const socialMethods: Record<string, any> = {
     this.meetUrlError = fix.error;
     this.meetUrlFixed = fix.fixed;
     if (!fix.bases.length) return null;
-    return { url: fix.bases[0], uid: this.meetUid(), pet: this.opts.botName };
+    const uid = this.meetUid();
+    if (!uid) return null;
+    return { url: fix.bases[0], uid, pet: this.opts.botName };
   },
 
   async meetOptionsAsync(): Promise<MeetOptions | null> {
@@ -466,13 +467,87 @@ export const socialMethods: Record<string, any> = {
    * 会退化成旧行为 —— 比不认领强，至少本机这个值存下来之后就不再变。
    */
   meetUid(): string {
-    const local = join(this.opts.dataDir, 'journey-meet-uid.txt');
-    // 老用户平滑迁移：复制旧 meet-uid.txt 到 journey-meet-uid.txt，保留旧文件供未升级的协同扩展只读兼容
-    migrateLegacyFile(local, join(this.opts.dataDir, 'meet-uid.txt'), { copyOnly: true });
-    try {
-      const mine = readFileSync(local, 'utf8').trim();
-      if (/^[a-f0-9]{20,64}$/i.test(mine)) return mine;
-    } catch { /* 本机还没有：第一次跑，或者刚升级 */ }
+    const newPath = join(this.opts.dataDir, 'journey-meet-uid.txt');
+    const legacyPath = join(this.opts.dataDir, 'meet-uid.txt');
+    const UID_RE = /^[a-f0-9]{20,64}$/i;
+    const readUid = (fp: string): { ok: true; id: string } | { ok: false; error: string } => {
+      try {
+        const text = readFileSync(fp, 'utf8').replace(/^\uFEFF/, '').trim();
+        return { ok: true, id: UID_RE.test(text) ? text : '' };
+      } catch (e) {
+        return { ok: false, error: e instanceof Error ? e.message : String(e) };
+      }
+    };
+    const writeAtomic = (fp: string, id: string, onlyIfAbsent = false): boolean => {
+      if (onlyIfAbsent && existsSync(fp)) return true;
+      const tmp = `${fp}.tmp-${process.pid}`;
+      try {
+        mkdirSync(this.opts.dataDir, { recursive: true });
+        writeFileSync(tmp, `${id}\n`, 'utf8');
+        if (onlyIfAbsent && existsSync(fp)) {
+          try { unlinkSync(tmp); } catch { /* ignore */ }
+          return true;
+        }
+        renameSync(tmp, fp);
+        return true;
+      } catch {
+        try { if (existsSync(tmp)) unlinkSync(tmp); } catch { /* ignore */ }
+        return false;
+      }
+    };
+
+    const hasNew = existsSync(newPath);
+    const hasLegacy = existsSync(legacyPath);
+
+    if (hasNew) {
+      const newRes = readUid(newPath);
+      if (newRes.ok && newRes.id) {
+        if (hasLegacy) {
+          const legRes = readUid(legacyPath);
+          if (legRes.ok && legRes.id && legRes.id.toLowerCase() !== newRes.id.toLowerCase()) {
+            if (!this.meetUidWarned) {
+              this.meetUidWarned = true;
+              this.log?.warn(
+                '检测到本机 journey-meet-uid.txt 与旧 meet-uid.txt 内容不一致，已优先沿用 journey-meet-uid.txt 且未覆盖旧文件，请核对协同扩展使用的碰面标识。',
+              );
+            }
+          }
+        } else {
+          // 兼容期内同步补写旧路径，保证按旧名读取的协同扩展后启动时读到同一标识
+          writeAtomic(legacyPath, newRes.id, true);
+        }
+        return newRes.id;
+      }
+      if (!newRes.ok) {
+        if (!this.meetUidWarned) {
+          this.meetUidWarned = true;
+          this.log?.warn(`本机 journey-meet-uid.txt 暂时无法读取（${newRes.error}），暂不覆盖或生成新的碰面标识。`);
+        }
+        if (hasLegacy) {
+          const legRes = readUid(legacyPath);
+          if (legRes.ok && legRes.id) return legRes.id;
+        }
+        return '';
+      }
+    }
+
+    if (hasLegacy) {
+      const legRes = readUid(legacyPath);
+      if (!legRes.ok) {
+        // 旧 meet-uid.txt 存在但暂时读不到（如文件占用或权限受限）：严禁生成并持久化第二个永久新编号
+        if (!this.meetUidWarned) {
+          this.meetUidWarned = true;
+          this.log?.warn(
+            `旧碰面标识 meet-uid.txt 暂时无法读取（${legRes.error}），暂不创建新的持久化 journey-meet-uid.txt；请解除占用后重启以无损沿用原身份。`,
+          );
+        }
+        return '';
+      }
+      if (legRes.id) {
+        writeAtomic(newPath, legRes.id, true);
+        return legRes.id;
+      }
+    }
 
     const shared = join(this.diary.current.dir, 'meet-uid.txt');
     const ownerFile = join(this.diary.current.dir, 'meet-uid.owner');
@@ -482,7 +557,7 @@ export const socialMethods: Record<string, any> = {
     let sharedId = '';
     try {
       const saved = readFileSync(shared, 'utf8').trim();
-      if (/^[a-f0-9]{20,64}$/i.test(saved)) sharedId = saved;
+      if (UID_RE.test(saved)) sharedId = saved;
     } catch { /* 没有就是没有 */ }
 
     let owner = '';
@@ -495,7 +570,9 @@ export const socialMethods: Record<string, any> = {
     } else {
       id = randomBytes(12).toString('hex');
     }
-    try { writeFileSync(local, id, 'utf8'); } catch { /* 写不进去就用内存里这个，重启会换一个新的 */ }
+    // 全新初始化时同步写入新旧两处权威路径，确保兼容期内无论新旧扩展谁先首启都保持标识一致
+    writeAtomic(newPath, id, false);
+    writeAtomic(legacyPath, id, true);
     return id;
   },
 

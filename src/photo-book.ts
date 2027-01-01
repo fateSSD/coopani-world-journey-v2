@@ -137,7 +137,10 @@ export class PhotoBook {
 
   constructor(private readonly dir: string) {
     this.file = join(dir, 'journey-photos.json');
-    migrateLegacyFile(this.file, join(dir, 'photos.json'));
+    migrateLegacyFile(this.file, join(dir, 'photos.json'), {
+      dataDir: dir,
+      category: 'photos',
+    });
     this.load();
   }
 

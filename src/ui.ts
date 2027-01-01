@@ -369,6 +369,8 @@ export interface UiSnapshot {
    * 而这两件事的处置完全相反 —— 一个等一会儿就好，一个只能把时间拉回来。
    */
   readonly weatherOutOfRange: boolean;
+  /** 行程旧档迁移被阻塞时的重试提示；无异常为 null。 */
+  readonly migrationProblem?: string | null;
   /** 新手引导看过没有。没看过就顶在最上面。 */
   readonly guideSeen: boolean;
   /**
@@ -449,7 +451,10 @@ export class UiStore {
 
   constructor(dir: string) {
     this.file = join(dir, 'journey-ui.json');
-    migrateLegacyFile(this.file, join(dir, 'ui.json'));
+    migrateLegacyFile(this.file, join(dir, 'ui.json'), {
+      dataDir: dir,
+      category: 'ui',
+    });
     this.load();
   }
 
