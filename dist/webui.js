@@ -1974,7 +1974,7 @@ const panels = {
 
           /* ---- 她在等他点头 ---- */
           askBox.replaceChildren();
-          askBox.hidden = !s.ask;
+          askBox.hidden = !s.ask && !s.askError;
           if (s.ask) {
             // 她自己那句话原样贴 —— 面板不该替她重写一遍，那是另一张嘴。
             askBox.append(el('p', 'jr-ask-eyebrow', T.askTitle));
@@ -2003,6 +2003,8 @@ const panels = {
             no.addEventListener('click', () => answer(false), { signal: ctx.signal });
             row.append(yes, no);
             askBox.append(row, el('p', 'jr-ask-hint', s.askError || T.askHint));
+          } else if (s.askError) {
+            askBox.append(el('p', 'jr-ask-hint', s.askError));
           }
 
           /* ---- 明天动身的预约 ---- */
@@ -3294,6 +3296,7 @@ const panels = {
         let boardSeq = 0;
         let planSeq = 0;
         let activePair = null;
+        let pairInterrupted = false;
         const dayBox = el('div', 'jr-inv-chips');
         const modeBox = el('div', 'jr-inv-chips');
         const planBox = el('div', 'jr-inv-plan');
@@ -3391,6 +3394,7 @@ const panels = {
           ),
         );
         const startPairedRefresh = (fromManual = true) => {
+          pairInterrupted = false;
           const epoch = ++refreshEpoch;
           const ver = inputVersion;
           const pair = { epoch, ver, fromManual, hasBoard: false, hasPlan: false, board: null, plan: null, planErr: null };
@@ -3454,6 +3458,11 @@ const panels = {
           return Promise.all([bPromise, pPromise]);
         };
         const refreshPlan = () => {
+          // H8：独立输入规划淘汰在途配对的旧 plan 时显式终结旧轮，待落定后合并补拉一对最新 (board, plan)。
+          if (activePair) {
+            activePair = null;
+            pairInterrupted = true;
+          }
           const seq = ++planSeq;
           const ver = inputVersion;
           const epoch = refreshEpoch;
@@ -3461,6 +3470,12 @@ const panels = {
             .then((p) => {
               if (seq !== planSeq) return;
               if (epoch < committedEpoch && ver <= committedPlanVer) return;
+              if (pairInterrupted && !resyncDoneForPair) {
+                resyncDoneForPair = true;
+                pairInterrupted = false;
+                void startPairedRefresh(false);
+                return;
+              }
               const pMeta = { ...metaOf(p), seq, inputVer: ver, epoch };
               if (lastBoardMeta && lastBoardMeta.inputVer > ver) return;
               const boardStaleVsInput = Boolean(lastBoardMeta && lastBoardMeta.inputVer < ver && metaConflict(lastBoardMeta, pMeta));
@@ -3475,6 +3490,12 @@ const panels = {
             })
             .catch((e) => {
               if (seq !== planSeq) return;
+              if (pairInterrupted && !resyncDoneForPair) {
+                resyncDoneForPair = true;
+                pairInterrupted = false;
+                void startPairedRefresh(false);
+                return;
+              }
               if (lastBoardMeta && lastBoardMeta.inputVer > ver) return;
               planBox.replaceChildren(el('p', 'jr-inv-bad', why(T, e)));
               lastPlanOk = false;

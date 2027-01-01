@@ -149,6 +149,10 @@ export interface Pledge {
   readonly withPetIds?: readonly string[];
   /** 已完成 `metPet` 记忆记账的同伴 petId 列表（F5：与实时在场 `withPetIds` 彻底解耦）。 */
   readonly rememberedPetIds?: readonly string[];
+  /** 旧档迁移时超出 `withPets` 展示名数量、尚待结合记忆与同行簿确认的历史成员 petId（H7）。 */
+  readonly legacyUnverifiedPetIds?: readonly string[];
+  /** 通知期或提交后发生冲突待核对时暂停自动调度（H2：恢复前须重验整趟）。 */
+  readonly autoPaused?: boolean;
   /** 最近一次 Hub party-status 实时位置巡检快照。 */
   readonly partyCheck?: PartyCheckSnapshot;
   /** 那条邀约的编号。留在本地只是为了排查，不再回传。 */
@@ -1887,20 +1891,39 @@ export class StateStore {
               .map((x) => x.trim().slice(0, 64)),
           )].slice(0, 16)
           : undefined;
-        // G5/P7：缺 rememberedPetIds 的旧档，仅将既有记忆库已印证 times>0 的历史成员迁入，避免误把纯在场名单当已记账。
-        const migratedRemembered = (() => {
-          if (explicitRemembered !== undefined || !withPetIds?.length || !rawPets) return undefined;
+        const explicitLegacyUnverified = Array.isArray(o.legacyUnverifiedPetIds)
+          ? [...new Set(
+            o.legacyUnverifiedPetIds
+              .filter((x): x is string => typeof x === 'string' && !!x.trim())
+              .map((x) => x.trim().slice(0, 64)),
+          )].slice(0, 16)
+          : undefined;
+        // G5/P7 + H7：缺 rememberedPetIds 的旧档，仅将前 withPets.length 个且记忆库已印证 times>0 的历史成员迁入已确认账本；
+        // 超出展示名上限的旧成员（第 4～8 位）保留进 legacyUnverifiedPetIds，待后续认领结合记忆与同行簿核实。
+        const legacyMigration = (() => {
+          if (explicitRemembered !== undefined || !withPetIds?.length) {
+            return { remembered: undefined, unverified: undefined };
+          }
           const namesArr = Array.isArray(o.withPets) && o.withPets.length
             ? o.withPets.filter((x): x is string => typeof x === 'string').map((x) => x.trim())
             : (typeof o.withPet === 'string' && o.withPet.trim() ? [o.withPet.trim()] : []);
           const ids: string[] = [];
+          const unverified: string[] = [];
           for (let i = 0; i < withPetIds.length; i++) {
             const name = namesArr[i];
-            if (name && Number(rawPets[name]?.times) > 0) ids.push(withPetIds[i]);
+            if (name) {
+              if (rawPets && Number(rawPets[name]?.times) > 0) ids.push(withPetIds[i]);
+            } else {
+              unverified.push(withPetIds[i]);
+            }
           }
-          return ids.length ? [...new Set(ids)].slice(0, 16) : undefined;
+          return {
+            remembered: ids.length ? [...new Set(ids)].slice(0, 16) : undefined,
+            unverified: unverified.length ? [...new Set(unverified)].slice(0, 16) : undefined,
+          };
         })();
-        const rememberedPetIds = explicitRemembered ?? migratedRemembered;
+        const rememberedPetIds = explicitRemembered ?? legacyMigration.remembered;
+        const legacyUnverifiedPetIds = explicitLegacyUnverified ?? legacyMigration.unverified;
         const rawPc = o.partyCheck && typeof o.partyCheck === 'object'
           ? (o.partyCheck as Record<string, unknown>)
           : null;
@@ -1928,6 +1951,8 @@ export class StateStore {
             : undefined,
           ...(withPetIds?.length ? { withPetIds } : {}),
           ...(rememberedPetIds ? { rememberedPetIds } : {}),
+          ...(legacyUnverifiedPetIds?.length ? { legacyUnverifiedPetIds } : {}),
+          ...(o.autoPaused === true ? { autoPaused: true } : {}),
           ...(partyCheck ? { partyCheck } : {}),
           inviteId: typeof o.inviteId === 'string' ? o.inviteId.slice(0, 32) : '',
           acceptedAt: o.acceptedAt,
