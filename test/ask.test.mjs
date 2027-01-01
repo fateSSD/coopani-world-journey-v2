@@ -85,6 +85,24 @@ function inviteServer(one) {
   };
 }
 
+test('现在出发清旧单，旧存档的确认不会改写在途或驻留行程', async () => {
+  const { world, restore } = await boot({}, '2026-11-04T04:00:00Z');
+  try {
+    world.cfg.moneyEnabled = false;
+    const ask = { kind: 'depart', cityId: 'xian', askedAt: world.worldNow().toISOString() };
+    world.st.ask = ask;
+    const snap = await world.webUi().invoke('now', 'depart', []);
+    assert.equal(snap.mode, 'traveling');
+    assert.equal(world.st.ask, null);
+    for (const phase of ['traveling', 'staying']) {
+      world.st = { ...world.st, phase, ask };
+      const before = structuredClone(world.st);
+      await assert.rejects(answer(world, true), /行程已变化/);
+      assert.deepEqual(world.st, before);
+    }
+  } finally { restore(); }
+});
+
 test('开关开着：她会问一句，而不是一动不动', async () => {
   const { world, events, restore } = await boot({ phase: 'home', hereId: 'lanzhou' }, '2026-11-04T04:00:00Z');
   try {

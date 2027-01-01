@@ -455,7 +455,10 @@ test('5. cfg.homeCity="敦煌" 与 Life 广播"杭州"冲突警示，及 followL
         assert.match(String(res.followLifeHomeNotice ?? ''), /踏上归途/);
         assert.match(String(res.followLifeHomeNotice ?? ''), /原地收程/);
 
-        const snapAfter = await world.panelInvoke('now', 'returnHome', []);
+        const waiting = await world.panelInvoke('now', 'returnHome', []);
+        assert.equal(waiting.mode, 'staying');
+        assert.equal(waiting.pendingReturnChoice.home, '杭州');
+        const snapAfter = await world.panelInvoke('now', 'answerReturn', [waiting.pendingReturnChoice.id, 'instant']);
         assert.equal(world.st.phase, 'home');
         assert.equal(world.st.hereId, 'hangzhou');
         assert.equal(world.st.homeId, 'hangzhou');

@@ -143,6 +143,14 @@ function newTripId(nowMs: number): string {
   return `trip-${nowMs.toString(36)}-${randomBytes(4).toString('hex')}`;
 }
 
+interface ReturnOptions {
+  mode?: 'travel' | 'instant';
+  reason?: 'done' | 'called';
+  respectAsk?: boolean;
+  toCurrentHome?: boolean;
+  panel?: boolean;
+}
+
 export interface JourneyWorldOptions {
   cfg: JourneyConfigSection;
   dataDir: string;
@@ -2445,6 +2453,8 @@ export class JourneyWorld implements World {
     this.st = {
       ...this.st,
       phase: 'traveling',
+      pendingReturnChoice: null,
+      ask: null,
       hereId: from.id,
       leg,
       tripStartedAt: this.st.tripStartedAt ?? now.toISOString(),
@@ -2754,6 +2764,12 @@ export class JourneyWorld implements World {
    */
   private async answerAsk(ok: boolean): Promise<void> {
     const a = this.st.ask;
+    // 驻留时另有异地预告及邀约，旧的在家出发单不能替换现有行程。
+    if (ok && (this.st.phase === 'traveling'
+      || (a?.kind === 'depart' && this.st.phase !== 'home')
+      || (a?.kind === 'away_depart' && this.st.phase !== 'staying'))) {
+      throw new Error('行程已变化，无法确认这次出发。');
+    }
     if (!a) return;
     const now = this.worldNow();
 
@@ -2918,6 +2934,7 @@ export class JourneyWorld implements World {
     this.st = {
       ...this.st,
       phase: 'traveling',
+      pendingReturnChoice: null,
       hereId: from.id,
       tripHomeId: this.st.tripHomeId ?? this.st.homeId,
       leg,
@@ -3385,6 +3402,7 @@ export class JourneyWorld implements World {
     this.st = {
       ...this.st,
       phase: 'staying',
+      pendingReturnChoice: null,
       hereId: to.id,
       leg: null,
       ...(leg.modeId !== 'car' && this.st.car?.camper ? { car: null } : {}),
@@ -3811,11 +3829,11 @@ export class JourneyWorld implements World {
     const hasCommittedTrip = Boolean(
       this.st.returning
       || this.st.announceDepartOn
-      || this.st.pendingReturnChoice
+      || this.currentReturnChoice()
       || this.activePledge(now),
     );
     const petDecidesHold = departMode === 'pet_decide' && !hasCommittedTrip;
-    if (!petDecidesHold && !breakfastHolds && !this.st.pendingReturnChoice && !meetCooling && moment.decimal >= DECIDE_HOUR && canDecideHour && this.st.decidedOn !== moment.dateKey && !busyForDepart) {
+    if (!petDecidesHold && !breakfastHolds && !this.currentReturnChoice() && !meetCooling && moment.decimal >= DECIDE_HOUR && canDecideHour && this.st.decidedOn !== moment.dateKey && !busyForDepart) {
 
       this.st = { ...this.st, decidedOn: moment.dateKey };
       this.persist();
@@ -4134,7 +4152,7 @@ export class JourneyWorld implements World {
 
     if (
       departMode !== 'pet_decide'
-      && !this.st.pendingReturnChoice
+      && !this.currentReturnChoice()
       && this.cfg.waitMode
       && this.st.decidedOn === moment.dateKey
       && !this.st.announceDepartOn
@@ -4177,6 +4195,27 @@ export class JourneyWorld implements World {
 
   /* ---------------- 回家 / 换地方 ---------------- */
 
+  private returnBusy = false;
+
+  private currentReturnChoice() {
+    const q = this.st.pendingReturnChoice;
+    if (!q || this.st.phase === 'home' || q.fromCityId !== this.st.hereId) return null;
+    const home = q.toCurrentHome ? this.resolveHome().city : this.activeReturnHome();
+    if ((q.homeId && q.homeId !== home.id) || (q.tripId && q.tripId !== this.st.tripId)
+      || (q.legId && q.legId !== this.st.leg?.id)) return null;
+    return { ...q, id: q.id ?? q.askedAtIso, home: home.name };
+  }
+
+  private async beginReturn(now: Date, opts: ReturnOptions = {}) {
+    if (this.returnBusy) return { ok: false, text: '正在处理返程，请勿重复提交。', isError: true };
+    this.returnBusy = true;
+    try {
+      return await this.performReturn(now, opts);
+    } finally {
+      this.returnBusy = false;
+    }
+  }
+
   /**
    * 让他把她叫回来。**面板按钮和聊天里的「回来吧」共用这一段。**
    *
@@ -4188,16 +4227,19 @@ export class JourneyWorld implements World {
    *
    * 打工中途叫回来：工先撂下。工钱是按天结过的，不会少，只是没干满。
    */
-  private async beginReturn(
+  private async performReturn(
     now: Date,
-    opts: { mode?: 'travel' | 'instant'; reason?: 'done' | 'called'; respectAsk?: boolean; toCurrentHome?: boolean } = {},
+    opts: ReturnOptions,
   ): Promise<{ ok: boolean; text: string; isError?: boolean }> {
     const here = this.cityOrNull(this.st.hereId);
     if (!here) return { ok: false, text: '不知道她此刻在哪，叫不回来' };
     if (this.st.phase === 'home') return { ok: false, text: '她已经在家了' };
     const currentHome = this.resolveHome().city;
     let returnHome = this.activeReturnHome();
-    const reason: 'done' | 'called' = opts.reason ?? (opts.respectAsk ? 'done' : 'called');
+    const pending = this.currentReturnChoice();
+    const cfgMode = this.cfg.returnHomeMode ?? 'ask';
+    const panelAsk = opts.panel && !opts.mode && cfgMode === 'ask';
+    const reason = opts.reason ?? (pending?.reason === 'called' ? 'called' : opts.respectAsk ? 'done' : 'called');
 
     /*
      * 原地到家自愈（2026-12-31 单 288）：
@@ -4205,7 +4247,7 @@ export class JourneyWorld implements World {
      * 不论 tripHomeId 仍冻结着旧家还是同城，都不该再把她送回旧家或弹询问框，
      * 直接 0 公里、0 路费就地收程到家并同步 Hub。
      */
-    if (this.st.phase === 'staying' && here.id === currentHome.id) {
+    if (!panelAsk && this.st.phase === 'staying' && here.id === currentHome.id) {
       if (this.st.work) this.st = { ...this.st, work: null };
       if (this.st.pledge) {
         const dropMsg = reason === 'called'
@@ -4227,40 +4269,45 @@ export class JourneyWorld implements World {
      * 仅在 opts.toCurrentHome 为真且搬过家时改钉 tripHomeId 到 currentHome，
      * 保持未搬家或自动回程的既有 activeReturnHome() 契约不变。
      */
-    if (opts.toCurrentHome && currentHome.id !== returnHome.id) {
-      this.st = { ...this.st, tripHomeId: currentHome.id };
-      this.persist();
+    const toCurrentHome = opts.toCurrentHome || pending?.toCurrentHome || here.id === currentHome.id && this.st.phase === 'staying';
+    if (toCurrentHome && currentHome.id !== returnHome.id) {
+      if (!panelAsk) {
+        this.st = { ...this.st, tripHomeId: currentHome.id };
+        this.persist();
+      }
       returnHome = currentHome;
     }
 
     // 默认叫回仍回「本趟出发时的家」，除非上面显式切往新家。
     const home = returnHome;
     const km = Math.round(distanceKm(here, home));
-    const cfgMode = this.cfg.returnHomeMode ?? 'ask';
     const effectiveMode: 'ask' | 'travel' | 'instant' = opts.mode
       ?? (opts.respectAsk ? cfgMode : (cfgMode === 'travel' ? 'travel' : 'instant'));
 
-    /*
-     * 单 41：`returnHomeMode='ask'` 又没带 mode 时，原子清掉全部 5 个旧公告位并挂起问答。
-     * 这些字段一起出现一起清；留着任何一位，次日 stayTick 都会拿旧公告擅自发车（比如去东莞）。
-     * pendingReturnChoice 落盘保真，重启后也认得「这趟还在等用户选」。
-     */
-    if (cfgMode === 'ask' && !opts.mode) {
-      this.st = {
-        ...this.st,
-        announceDepartOn: null,
-        announceCityId: null,
-        announceModeId: null,
-        announceModeWord: null,
-        announceReturn: false,
-        pendingReturnChoice: {
-          askedAtIso: this.realNow().toISOString(),
-          fromCityId: here.id,
-          reason: String(reason),
-        },
-      };
-      this.persist();
-    } else if (opts.mode === 'travel' || opts.mode === 'instant') {
+    // 工具发起的待选沿用原公告清理规则，面板取消要保留原预告。
+    if (effectiveMode === 'ask') {
+      if (!pending) {
+        this.st = {
+          ...this.st,
+          ...(panelAsk ? {} : {
+            announceDepartOn: null, announceCityId: null, announceModeId: null,
+            announceModeWord: null, announceReturn: false,
+          }),
+          pendingReturnChoice: {
+            id: randomBytes(12).toString('hex'),
+            tripId: this.st.tripId ?? undefined,
+            legId: this.st.leg?.id,
+            homeId: home.id,
+            toCurrentHome,
+            askedAtIso: this.realNow().toISOString(),
+            fromCityId: here.id,
+            reason,
+          },
+        };
+        this.persist();
+      }
+      if (panelAsk) return { ok: true, text: '请选择回家方式。' };
+    } else if (this.st.pendingReturnChoice) {
       // 用户明确选了走法 —— 悬着的问答到此结束。
       this.st = { ...this.st, pendingReturnChoice: null };
       this.persist();
@@ -4656,7 +4703,7 @@ export class JourneyWorld implements World {
    */
   private async announceDepart(now: Date, here: City): Promise<void> {
     // 单 41：还在等用户选回家方式，或默认由鱼自主决定时，绝不写随机公告位。
-    if (this.st.pendingReturnChoice || resolveDepartMode(this.cfg) === 'pet_decide') return;
+    if (this.currentReturnChoice() || resolveDepartMode(this.cfg) === 'pet_decide') return;
     const picked = this.pickNextLeg(here);
     if (!picked) {
       /*
@@ -5080,6 +5127,7 @@ export class JourneyWorld implements World {
     this.st = {
       ...this.st,
       phase: 'traveling',
+      pendingReturnChoice: null,
       leg,
       car: nextCar,
       tripVisited: this.st.tripVisited.includes(to.id) ? this.st.tripVisited : [...this.st.tripVisited, to.id],      lastBeatKey: null, sentBeatKeys: [],
@@ -5853,6 +5901,7 @@ export class JourneyWorld implements World {
     this.st = {
       ...this.st,
       phase: 'staying',
+      pendingReturnChoice: null,
       hereId: from.id,
       leg: null,
       car: builtinCarForThisLeg ? null : this.st.car,

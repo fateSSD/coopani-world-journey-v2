@@ -3,6 +3,7 @@
  *
  * 从 world.ts 拆出（Step 3：状态机与业务子系统分段），挂载到 JourneyWorld.prototype。
  */
+import { checkedText } from './text.ts';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
@@ -1028,8 +1029,8 @@ export const webUiMethods: Record<string, any> = {
           cityId: city.id,
           cityName: city.name,
           days: Math.max(0, Math.min(90, Math.round(Number(raw.days) || 0))),
-          spot: String(raw.spot ?? '').trim().slice(0, 60),
-          note: String(raw.note ?? '').trim().slice(0, 140),
+          spot: checkedText(raw.spot, '景点', 60),
+          note: checkedText(raw.note, '备注', 140),
           source: raw.source === 'owner' ? 'owner' : 'both',
           createdAt: this.realNow().toISOString(),
         };
@@ -1077,23 +1078,29 @@ export const webUiMethods: Record<string, any> = {
        * 面板上不给「去某地」的按钮（那是替桌宠做决定），但「回来」不一样 ——
        * 这一趟本来就是他从家里放出去的，他有权收回来。
        */
-      if (method === 'returnHome') {
-        const rawMode = args?.[0];
-        const modeArg = rawMode === 'travel' || rawMode === 'instant' ? rawMode : undefined;
+      if (method === 'returnHome' || method === 'returnToNewHome' || method === 'answerReturn') {
+        const pending = this.currentReturnChoice();
+        const answering = method === 'answerReturn';
+        const mode = args?.[answering ? 1 : 0];
+        if (answering) {
+          if (!pending || pending.id !== args[0] || this.returnBusy) {
+            throw new Error('返程确认已处理或已失效，请刷新。');
+          }
+          if (mode === 'cancel') {
+            this.st = { ...this.st, pendingReturnChoice: null };
+            this.persist();
+            return this.uiSnapshot();
+          }
+          if (mode !== 'travel' && mode !== 'instant') throw new Error('请选择回家方式。');
+        } else if (pending) {
+          return this.uiSnapshot();
+        }
         const r = await this.beginReturn(this.worldNow(), {
-          ...(modeArg ? { mode: modeArg } : {}),
-          reason: 'called',
-        });
-        if (!r.ok) throw new Error(r.text);
-        return this.uiSnapshot();
-      }
-      if (method === 'returnToNewHome') {
-        const rawMode = args?.[0];
-        const modeArg = rawMode === 'travel' || rawMode === 'instant' ? rawMode : undefined;
-        const r = await this.beginReturn(this.worldNow(), {
-          ...(modeArg ? { mode: modeArg } : {}),
-          reason: 'called',
-          toCurrentHome: true,
+          mode: mode === 'travel' || mode === 'instant' ? mode : undefined,
+          reason: pending?.reason === 'done' ? 'done' : 'called',
+          toCurrentHome: answering ? pending?.toCurrentHome : method === 'returnToNewHome',
+          respectAsk: true,
+          panel: true,
         });
         if (!r.ok) throw new Error(r.text);
         return this.uiSnapshot();
@@ -1134,6 +1141,9 @@ export const webUiMethods: Record<string, any> = {
          * 出发失败（没地方可去、买不起票）就把休息期**还回去** ——
          * 不能因为走不了，就顺手把剩下的假期一笔勾掉。
          */
+        if (this.lifeBusyUntilMs() > this.realNow().getTime()) {
+          throw new Error('当前正忙，请稍后再试。本次未出发。');
+        }
         const wasResting = this.stillResting(now);
         const saved = { restingUntil: this.st.restingUntil, homeAt: this.st.homeAt };
         if (wasResting) {
@@ -1147,7 +1157,7 @@ export const webUiMethods: Record<string, any> = {
         } else if (wasResting) {
           this.log?.info('点击了「现在出发」，休息期提前结束。');
         }
-        // 出发可能因为「没有可去的地方」之类失败，把最新状态交回去让面板自己判断。
+        if (this.st.phase === 'home' && !this.st.pendingDepart) throw new Error('本次未出发，请稍后再试。');
         return this.uiSnapshot();
       }
       /*
@@ -1248,8 +1258,8 @@ export const webUiMethods: Record<string, any> = {
        */
       if (method === 'leave') {
         const id = String(args[0] ?? '').trim();
-        const note = String(args[1] ?? '').trim();
-        const contact = String(args[2] ?? '').trim();
+        const note = checkedText(args[1], '留言', 40);
+        const contact = checkedText(args[2], '联系号', 40);
         const meet = typeof this.meetOptionsAsync === 'function' ? await this.meetOptionsAsync() : this.meetOptions();
         if (!meet) {
           throw new Error(this.hubAuthError || '还没配碰面服务器或 Hub 总服 —— 卡是留在服务器上的，本机留不了');
@@ -1292,7 +1302,7 @@ export const webUiMethods: Record<string, any> = {
        * 等 30 天过期不叫删除，那叫等着它自己烂掉。
        */
       if (method === 'saveProfile') {
-        const text = String(args[0] ?? '').trim();
+        const text = checkedText(args[0], '名片', 120);
         const meet = typeof this.meetOptionsAsync === 'function' ? await this.meetOptionsAsync() : this.meetOptions();
         if (!meet) {
           throw new Error(this.hubAuthError
@@ -1478,6 +1488,7 @@ export const webUiMethods: Record<string, any> = {
     const here = this.cityOrNull(this.st.hereId) ?? home;
     const moment = localMoment(now, here.tz);
     const mode: UiSnapshot['mode'] = this.st.phase;
+    const pending = this.currentReturnChoice();
 
     // 行程卡：只有真在路上才有。
     let leg: UiLeg | null = null;
@@ -1599,6 +1610,9 @@ export const webUiMethods: Record<string, any> = {
       /** 正在往回走。面板据此把按钮换成「正在回来」，不让连点。 */
       returning: this.st.returning,
       returnHomeMode: this.cfg.returnHomeMode ?? 'ask',
+      pendingReturnChoice: pending ? { id: pending.id, home: pending.home } : null,
+      pendingDepartCity: mode === 'home' && this.st.pendingDepart?.kind === 'depart'
+        ? this.cityName(this.st.pendingDepart.toId) : null,
       /** 发车模式（单 41）：面板显示中文名 + 中文选项列表（actual render data）。 */
       departMode: resolveDepartMode(this.cfg),
       departModeLabel: departModeLabel(resolveDepartMode(this.cfg)),
@@ -1751,7 +1765,7 @@ export const webUiMethods: Record<string, any> = {
       schedule: resolveDaySchedule(this.cfg),
       ask: (() => {
         const a = this.st.ask;
-        if (!a) return null;
+        if (!a || mode === 'traveling' || (a.kind === 'depart' && mode !== 'home') || (a.kind === 'away_depart' && mode !== 'staying')) return null;
         const away = a.kind === 'away_depart';
         const awayReturn = away && !a.cityId;
         const city = awayReturn ? this.activeReturnHome().name : this.cityName(a.cityId);

@@ -1,3 +1,4 @@
+import { clipText } from './text.ts';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -450,7 +451,7 @@ export async function ensureHubAuth(opts: {
 
 const cleanStr = (s: unknown) => String(s ?? '').trim();
 const flatStr = (s: unknown, max: number) =>
-  cleanStr(s).replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+  clipText(cleanStr(s).replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim(), max);
 
 function mapHubInvites(raw: unknown, maxLimit = 6): Invite[] {
   if (!Array.isArray(raw)) return [];
@@ -500,7 +501,7 @@ export async function hubReportPresence(
       cityId,
       dateKey,
       slot,
-      doing: cleanStr(doing).slice(0, 40),
+      doing: clipText(cleanStr(doing), 40),
     },
   });
   return res.ok ? { ok: true, why: '' } : { ok: false, why: res.errorMessage || `Hub 返回 ${res.status}` };
@@ -534,7 +535,7 @@ export async function hubFindNeighbors(
   const list: Neighbor[] = res.data.list
     .filter((x): x is Neighbor => !!x && typeof x === 'object'
       && typeof (x as any).pet === 'string' && typeof (x as any).doing === 'string')
-    .map((x) => ({ pet: x.pet.slice(0, 24), doing: x.doing.slice(0, 40) }))
+    .map((x) => ({ pet: clipText(x.pet, 24), doing: clipText(x.doing, 40) }))
     .filter((x) => Boolean(x.pet))
     .slice(0, limit);
   return {
@@ -583,7 +584,7 @@ export async function hubReportSignpost(
   const res = await hubRequest(hubUrl, '/v1/journey/signposts', {
     method: 'POST',
     token,
-    body: { cityId, text: cleanStr(text).slice(0, 40) },
+    body: { cityId, text: clipText(cleanStr(text), 40) },
   });
   return res.ok;
 }
@@ -599,7 +600,7 @@ export async function hubFetchSignposts(
   return res.data.list
     .filter((x): x is { pet: string; text: string } => !!x && typeof x === 'object'
       && typeof (x as any).pet === 'string' && typeof (x as any).text === 'string')
-    .map((x) => ({ pet: x.pet.slice(0, 24), text: x.text.slice(0, 40) }))
+    .map((x) => ({ pet: clipText(x.pet, 24), text: clipText(x.text, 40) }))
     .filter((x) => x.pet && x.text);
 }
 
@@ -769,8 +770,8 @@ export async function hubPutCard(
     token,
     body: {
       inviteId: id,
-      note: cleanStr(note).slice(0, 40),
-      contact: cleanStr(contact).slice(0, 40),
+      note: clipText(cleanStr(note), 40),
+      contact: clipText(cleanStr(contact), 40),
     },
   });
   return res.ok;
@@ -794,9 +795,9 @@ export async function hubFetchCards(
     ? res.data.cards
       .filter((x): x is Record<string, unknown> => !!x && typeof x === 'object')
       .map((x) => ({
-        pet: cleanStr(x.pet).slice(0, 24),
-        note: cleanStr(x.note).slice(0, 40),
-        contact: cleanStr(x.contact).slice(0, 40),
+        pet: clipText(cleanStr(x.pet), 24),
+        note: clipText(cleanStr(x.note), 40),
+        contact: clipText(cleanStr(x.contact), 40),
         at: cleanStr(x.at).slice(0, 32),
       }))
       .filter((c) => c.pet && (c.note || c.contact))
@@ -804,7 +805,7 @@ export async function hubFetchCards(
     : [];
   const m = res.data.mine;
   const mine = m && typeof m === 'object'
-    ? { note: cleanStr(m.note).slice(0, 40), contact: cleanStr(m.contact).slice(0, 40) }
+    ? { note: clipText(cleanStr(m.note), 40), contact: clipText(cleanStr(m.contact), 40) }
     : null;
   return { cards, mine };
 }
@@ -817,7 +818,7 @@ export async function hubPutProfile(
   const res = await hubRequest(hubUrl, '/v1/journey/profile', {
     method: 'PUT',
     token,
-    body: { text: cleanStr(text).slice(0, 120) },
+    body: { text: clipText(cleanStr(text), 120) },
   });
   return res.ok
     ? { ok: true }
@@ -834,13 +835,13 @@ export async function hubFetchProfiles(
     { token },
   );
   if (!res.ok || !res.data) return { mine: null, others: [] };
-  const mineText = res.data.mine && typeof res.data.mine === 'object' ? cleanStr(res.data.mine.text).slice(0, 120) : '';
+  const mineText = res.data.mine && typeof res.data.mine === 'object' ? clipText(cleanStr(res.data.mine.text), 120) : '';
   const others: PeerProfile[] = Array.isArray(res.data.others)
     ? res.data.others
       .filter((x): x is Record<string, unknown> => !!x && typeof x === 'object')
       .map((x) => ({
-        pet: cleanStr(x.pet).slice(0, 24),
-        text: cleanStr(x.text).slice(0, 120),
+        pet: clipText(cleanStr(x.pet), 24),
+        text: clipText(cleanStr(x.text), 120),
         at: cleanStr(x.at).slice(0, 32),
       }))
       .filter((x) => x.pet && x.text)
@@ -967,8 +968,8 @@ export async function hubFetchPartyStatus(
     .map((c) => ({
       petId: flatStr(c.petId, 64),
       pet: flatStr(c.pet ?? c.displayName, 24),
-      note: cleanStr(c.note).slice(0, 40),
-      contact: cleanStr(c.contact).slice(0, 40),
+      note: clipText(cleanStr(c.note), 40),
+      contact: clipText(cleanStr(c.contact), 40),
       at: cleanStr(c.at ?? c.updatedAt).slice(0, 40),
     }))
     .filter((c) => c.pet && (c.note || c.contact));

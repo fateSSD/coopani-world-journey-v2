@@ -16,6 +16,7 @@
  * 不会看到半个 JSON。半截 JSON 的后果不是「丢了今天」，是**她突然不知道自己在哪**，
  * 然后从家里重新出发。
  */
+import { clipText } from './text.ts';
 import {
   existsSync, mkdirSync, readFileSync, renameSync, writeFileSync,
 } from 'node:fs';
@@ -1006,6 +1007,11 @@ export interface TripState {
    * 非空期间冻结全部 5 个公告字段，直到用户明确 travel/instant 或取消才清除。
    */
   pendingReturnChoice?: {
+    id?: string;
+    tripId?: string;
+    legId?: string;
+    homeId?: string;
+    toCurrentHome?: boolean;
     askedAtIso: string;
     fromCityId: string;
     reason: string;
@@ -1756,8 +1762,8 @@ export class StateStore {
           cityId: o.cityId,
           days: Number.isFinite(Number(o.days)) ? Math.min(14, Math.max(1, Math.round(Number(o.days)))) : null,
           inviteId: typeof o.inviteId === 'string' ? o.inviteId.slice(0, 64) : null,
-          withPet: typeof o.withPet === 'string' ? o.withPet.slice(0, 24) : null,
-          note: typeof o.note === 'string' ? o.note.slice(0, 60) : null,
+          withPet: typeof o.withPet === 'string' ? clipText(o.withPet, 24) : null,
+          note: typeof o.note === 'string' ? clipText(o.note, 60) : null,
           askedAt: o.askedAt,
         };
       })(),
@@ -1829,11 +1835,11 @@ export class StateStore {
         return {
           cityId: pledgeCity.id,
           days: Number.isFinite(Number(o.days)) ? Math.min(30, Math.max(1, Math.round(Number(o.days)))) : 1,
-          withPet: typeof o.withPet === 'string' ? o.withPet.slice(0, 24) : '一只鱼',
+          withPet: typeof o.withPet === 'string' ? clipText(o.withPet, 24) : '一只鱼',
           // 没有就是老数据：undefined，由 `whoOf` 退回单人口径。
           withPets: Array.isArray(o.withPets)
             ? o.withPets.filter((x): x is string => typeof x === 'string' && !!x)
-                .slice(0, 3).map((x) => x.slice(0, 24))
+                .slice(0, 3).map((x) => clipText(x, 24))
             : undefined,
           ...(withPetIds?.length ? { withPetIds } : {}),
           ...(partyCheck ? { partyCheck } : {}),
@@ -2012,8 +2018,8 @@ export class StateStore {
             cityId: o.cityId,
             cityName: typeof o.cityName === 'string' && o.cityName ? o.cityName : o.cityId,
             days: Math.max(0, Math.min(90, Math.round(Number(o.days) || 0))),
-            spot: typeof o.spot === 'string' ? o.spot.slice(0, 60) : '',
-            note: typeof o.note === 'string' ? o.note.slice(0, 140) : '',
+            spot: typeof o.spot === 'string' ? clipText(o.spot, 60) : '',
+            note: typeof o.note === 'string' ? clipText(o.note, 140) : '',
             source: o.source === 'both' ? 'both' : 'owner',
             createdAt: typeof o.createdAt === 'string' && o.createdAt ? o.createdAt : new Date(0).toISOString(),
           }))
@@ -2117,6 +2123,11 @@ export class StateStore {
         if (typeof q.askedAtIso !== 'string' || !Number.isFinite(Date.parse(q.askedAtIso))) return null;
         if (typeof q.fromCityId !== 'string' || !cityById(q.fromCityId)) return null;
         return {
+          ...(typeof q.id === 'string' ? { id: q.id } : {}),
+          ...(typeof q.tripId === 'string' ? { tripId: q.tripId } : {}),
+          ...(typeof q.legId === 'string' ? { legId: q.legId } : {}),
+          ...(typeof q.homeId === 'string' ? { homeId: q.homeId } : {}),
+          ...(q.toCurrentHome === true ? { toCurrentHome: true } : {}),
           askedAtIso: q.askedAtIso,
           fromCityId: q.fromCityId,
           reason: typeof q.reason === 'string' ? q.reason.slice(0, 32) : 'done',
@@ -2260,7 +2271,7 @@ export class StateStore {
           if (typeof o.dateKey !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(o.dateKey)) continue;
           if (typeof o.cityId !== 'string' || !o.cityId.trim()) continue;
           if (typeof o.spot !== 'string' || !o.spot.trim()) continue;
-          valid.push({ dateKey: o.dateKey, cityId: o.cityId.trim().slice(0, 64), spot: o.spot.trim().slice(0, 60) });
+          valid.push({ dateKey: o.dateKey, cityId: o.cityId.trim().slice(0, 64), spot: clipText(o.spot.trim(), 60) });
         }
         const seen = new Set<string>();
         const out: SpotVisit[] = [];

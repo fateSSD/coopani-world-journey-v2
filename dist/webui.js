@@ -19,6 +19,16 @@ const TEXT = {
     planAdd: '加一段',
     planDel: '删',
     planNeedCity: '先写个城市名。',
+    tooLong: (name, n) => `${name}最多 ${n} 个 UTF-16 码元，请缩短后再提交。`,
+    damaged: '〔字符损坏〕',
+    actionFailed: '操作失败',
+    returnChoose: '请选择回到{city}的方式，选择前不会返程或结算。',
+    returnTravel: '逐站返回',
+    returnInstant: '立即回家',
+    returnCancel: '取消',
+    returnAskTitle: '先选择回家方式，再开始返程。',
+    returnInstantTitle: '立即回家并结算本次行程。',
+    departQueued: '已有前往{city}的出发安排，正在等待。',
     planAdded: '记下了 —— 什么时候去由桌宠自主决定。',
     planFail: '没加上。',
     planDays: (n) => `${n} 天`,
@@ -360,6 +370,16 @@ const TEXT = {
     planAdd: 'Add',
     planDel: 'Remove',
     planNeedCity: 'Type a city name first.',
+    tooLong: (name, n) => `Shorten ${name} to at most ${n} UTF-16 code units and try again.`,
+    damaged: '[damaged text]',
+    actionFailed: 'Action failed',
+    returnChoose: 'Choose how to return to {city}. The trip stays open until you choose.',
+    returnTravel: 'Return by stages',
+    returnInstant: 'Go home now',
+    returnCancel: 'Cancel',
+    returnAskTitle: 'Choose how to go home before starting the return trip.',
+    returnInstantTitle: 'Go home instantly and settle this trip.',
+    departQueued: 'Departure for {city} is already queued.',
     planAdded: 'Saved — departure timing is up to your companion.',
     planFail: 'Could not add it.',
     planDays: (n) => `${n} day(s)`,
@@ -916,6 +936,10 @@ const SET = {
  *
  * 所以这一条单独认出来，直接给出动作，不把它混在「读不出来」里。
  */
+function displayText(T, text) {
+  return String(text).replace(/[\uD800-\uDFFF\uFFFD]+/gu, T.damaged);
+}
+
 function why(T, e) {
   const m = String((e && e.message) || e || '');
   if (/不认识这个动作|unknown action|not a known/i.test(m)) return T.needRestart;
@@ -1586,6 +1610,8 @@ const panels = {
          * 放在最上面 —— 这是**唯一一件需要你动手的事**，压在引导和状态下面的
          * 话，可能会在家等一整天而没人看见那张卡片。
          */
+        const returnBox = el('section', 'jr-ask jr-return-choice');
+        returnBox.hidden = true;
         const askBox = el('section', 'jr-ask');
         const homeNote = el('p', 'jr-warn', '');
         const guide = el('section', 'jr-guide');
@@ -1693,7 +1719,7 @@ const panels = {
           return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
         };
         const syncSchedSummary = () => {
-          const wakeVal = lastScheduleSnap ? schedClock(lastScheduleSnap.wakeHour) : '07:30';
+          const wakeVal = lastScheduleSnap ? schedClock(lastScheduleSnap.wakeHour) : '07:00';
           const sleepVal = lastScheduleSnap ? schedClock(lastScheduleSnap.sleepHour) : '23:00';
           const modeShort = lastSpotMode === 'auto' ? T.schedModeShortAuto : T.schedModeShortFree;
           schedSumText.textContent = fill(T.schedSummary(wakeVal, sleepVal, modeShort), {});
@@ -1707,7 +1733,7 @@ const panels = {
           inp.type = 'text';
           inp.inputMode = 'decimal';
           inp.name = key;
-          inp.placeholder = '07:30';
+          inp.placeholder = '07:00';
           inp.addEventListener('input', () => {
             schedDirtyKeys.add(key);
             syncSchedSummary();
@@ -1789,8 +1815,15 @@ const panels = {
             planCity.focus();
             return;
           }
+          const spot = planSpot.value.trim();
+          if (spot.length > 60) {
+            planMsg.dataset.tone = 'bad';
+            planMsg.textContent = T.tooLong(T === TEXT.zh ? '景点' : 'the sight', 60);
+            planSpot.focus();
+            return;
+          }
           planAdd.disabled = true;
-          ctx.invoke('ownerPlanAdd', [{ city, days: Number(planDays.value) || 0, spot: planSpot.value.trim() }])
+          ctx.invoke('ownerPlanAdd', [{ city, days: Number(planDays.value) || 0, spot }])
             .then((s) => {
               planMsg.dataset.tone = 'ok';
               planMsg.textContent = T.planAdded;
@@ -1809,9 +1842,32 @@ const panels = {
         const toolsBand = el('div', 'jr-tools');
         toolsBand.append(schedDetails, meetBox);
 
-        app.append(head, errBanner, conflictBox, alertBox, askBox, announceBox, homeBox, rideBox, commuteBox, guide, legBox, coreGrid, toolsBand, helpBox, foot, fbSlot);
+        app.append(head, errBanner, conflictBox, alertBox, returnBox, askBox, announceBox, homeBox, rideBox, commuteBox, guide, legBox, coreGrid, toolsBand, helpBox, foot, fbSlot);
 
+        const showError = (e) => {
+          errBanner.replaceChildren(el('p', 'jr-alert-title', T.actionFailed),
+            el('p', 'jr-alert-body', e?.message || why(T, e)));
+          errBanner.hidden = false;
+        };
+        const bindMode = (select, key, current) => {
+          select.addEventListener('change', async () => {
+            if (typeof ctx.setConfig !== 'function') return;
+            select.disabled = true;
+            try {
+              await ctx.setConfig('journey.pace', { [key]: select.value });
+            } catch (e) {
+              select.value = current;
+              select.disabled = false;
+              showError(e);
+              return;
+            }
+            try { render(await ctx.invoke('snapshot')); }
+            catch (e) { select.disabled = false; showError(e); }
+          }, { signal: ctx.signal });
+        };
+        let revision = 0;
         const render = (s) => {
+          ++revision;
           const prevActive = typeof document !== 'undefined' ? document.activeElement : null;
           const gapFocusTag = prevActive && gap.contains?.(prevActive) ? prevActive.className : '';
           const homeFocusTag = prevActive && homeBox.contains?.(prevActive) ? prevActive.tagName : '';
@@ -1847,16 +1903,9 @@ const panels = {
           /* title 里也有占位符，要一起替换 —— 直接塞 `T.verHint` 出来是「本机 {v}」。 */
           ver.title = hasNew ? fmt2(T.verHint, s.version, s.latestVersion) : '';
           city.textContent = s.place.name;
-          if (s.weather) {
-            cityWeather.textContent = s.weather.trim().replace(/^天气：/, '');
-            cityWeather.hidden = false;
-          } else if (s.weatherOutOfRange) {
-            cityWeather.textContent = T.weatherOut;
-            cityWeather.hidden = false;
-          } else {
-            cityWeather.textContent = '';
-            cityWeather.hidden = true;
-          }
+          const weather = (s.weather || '').trim().replace(/^天气：/, '').trim();
+          cityWeather.textContent = weather || (s.weatherOutOfRange ? T.weatherOut : '');
+          cityWeather.hidden = !cityWeather.textContent;
           // 「兰州 · 家在石家庄」是对的，「兰州 · 从石家庄出发」读起来就是矛盾 ——
           // 前者说的是「现在人在哪儿 + 家在哪」，后者听起来像「从石家庄走过来」。
           sub.textContent = [s.place.region, fmt(T.homeAt, s.home), fmt(T.speed, s.speed)]
@@ -1878,7 +1927,7 @@ const panels = {
                 p.spot || '',
                 p.note ? `「${p.note}」` : '',
               ].filter(Boolean);
-              row.append(el('span', 'jr-plan-text', bits.join(' · ')));
+              row.append(el('span', 'jr-plan-text', displayText(T, bits.join(' · '))));
               const del = el('button', 'jr-plan-del', T.planDel);
               del.type = 'button';
               del.addEventListener('click', () => {
@@ -1931,7 +1980,8 @@ const panels = {
             syncBtn.addEventListener('click', () => {
               syncBtn.disabled = true;
               syncBtn.textContent = T.syncing;
-              ctx.invoke('syncClock').then(render).catch(() => {
+              ctx.invoke('syncClock').then(render).catch((e) => {
+                showError(e);
                 syncBtn.disabled = false;
                 syncBtn.textContent = T.sync;
               });
@@ -1962,7 +2012,7 @@ const panels = {
               ctx.setConfig('journey.pace', { 'worlds.journey.speed': 1 })
                 .then(() => ctx.invoke('syncClock'))
                 .then(render)
-                .catch(() => { slowBtn.disabled = false; });
+                .catch((e) => { slowBtn.disabled = false; showError(e); });
             }, { signal: ctx.signal });
             gap.append(slowBtn);
           }
@@ -1981,26 +2031,19 @@ const panels = {
               if (val === curMode) opt.selected = true;
               modeSel.append(opt);
             }
-            modeSel.addEventListener('change', () => {
-              const nextVal = modeSel.value;
-              if (typeof ctx.setConfig === 'function') {
-                modeSel.disabled = true;
-                ctx.setConfig('journey.pace', { 'worlds.journey.returnHomeMode': nextVal })
-                  .then(() => ctx.invoke('snapshot'))
-                  .then(render)
-                  .catch(() => { modeSel.disabled = false; });
-              }
-            }, { signal: ctx.signal });
+            bindMode(modeSel, 'worlds.journey.returnHomeMode', curMode);
+            modeSel.disabled = !!s.pendingReturnChoice;
             gap.append(modeSel);
 
             const backBtn = el('button', 'jr-recall', s.returning ? T.returning : T.returnHome);
             backBtn.type = 'button';
-            backBtn.title = T.returnTitle;
-            backBtn.disabled = !!s.returning;
+            backBtn.title = curMode === 'ask' ? T.returnAskTitle : curMode === 'instant' ? T.returnInstantTitle : T.returnTitle;
+            backBtn.disabled = !!s.returning || !!s.pendingReturnChoice;
             backBtn.addEventListener('click', () => {
               backBtn.disabled = true;
               backBtn.textContent = T.returning;
-              ctx.invoke('returnHome').then(render).catch(() => {
+              ctx.invoke('returnHome').then(render).catch((e) => {
+                showError(e);
                 backBtn.disabled = false;
                 backBtn.textContent = T.returnHome;
               });
@@ -2012,6 +2055,7 @@ const panels = {
               const toNewHomeBtn = el('button', 'jr-recall jr-recall-newhome', newHomeLabel);
               toNewHomeBtn.type = 'button';
               toNewHomeBtn.title = T.returnToNewHomeTitle;
+              toNewHomeBtn.disabled = !!s.pendingReturnChoice;
               toNewHomeBtn.addEventListener('click', () => {
                 toNewHomeBtn.disabled = true;
                 toNewHomeBtn.textContent = T.returningToNewHome;
@@ -2019,11 +2063,7 @@ const panels = {
                 ctx.invoke('returnToNewHome', modeArg ? [modeArg] : []).then(render).catch((e) => {
                   toNewHomeBtn.disabled = false;
                   toNewHomeBtn.textContent = newHomeLabel;
-                  errBanner.replaceChildren(
-                    el('p', 'jr-alert-title', T.err),
-                    el('p', 'jr-alert-body', (e && e.message) ? String(e.message) : why(T, e)),
-                  );
-                  errBanner.hidden = false;
+                  showError(e);
                 });
               }, { signal: ctx.signal });
               gap.append(toNewHomeBtn);
@@ -2090,13 +2130,35 @@ const panels = {
             delete conflictBox.dataset.kind;
           }
 
+          returnBox.replaceChildren();
+          const choice = s.pendingReturnChoice;
+          returnBox.hidden = !choice;
+          if (choice) {
+            returnBox.append(el('p', 'jr-ask-line', fill(T.returnChoose, { city: choice.home })));
+            const row = el('div', 'jr-ask-row');
+            for (const [value, label] of [['travel', T.returnTravel], ['instant', T.returnInstant], ['cancel', T.returnCancel]]) {
+              const button = el('button', 'jr-btn', label);
+              button.type = 'button';
+              button.addEventListener('click', async () => {
+                for (const b of row.children) b.disabled = true;
+                try { render(await ctx.invoke('answerReturn', [choice.id, value])); }
+                catch (e) {
+                  for (const b of row.children) b.disabled = false;
+                  showError(e);
+                }
+              }, { signal: ctx.signal });
+              row.append(button);
+            }
+            returnBox.append(row);
+          }
+
           /* ---- 等待确认 ---- */
           askBox.replaceChildren();
           askBox.hidden = !s.ask;
           if (s.ask) {
             // 原话直接贴出 —— 面板不该另写一套口径，那是另一张嘴。
             askBox.append(el('p', 'jr-ask-eyebrow', T.askTitle));
-            askBox.append(el('p', 'jr-ask-line', s.ask.line));
+            askBox.append(el('p', 'jr-ask-line', displayText(T, s.ask.line)));
             const row = el('div', 'jr-ask-row');
             const yes = el('button', 'jr-btn jr-btn-primary', T.askGo);
             const no = el('button', 'jr-btn', T.askNo);
@@ -2106,7 +2168,8 @@ const panels = {
               // 两个一起锁：连点两下会在服务端产生「又去又不去」的两次调用。
               yes.disabled = true;
               no.disabled = true;
-              ctx.invoke('answerAsk', [ok]).then(render).catch(() => {
+              ctx.invoke('answerAsk', [ok]).then(render).catch((e) => {
+                showError(e);
                 yes.disabled = false;
                 no.disabled = false;
               });
@@ -2149,14 +2212,14 @@ const panels = {
             done.type = 'button';
             done.addEventListener('click', () => {
               done.disabled = true;
-              ctx.invoke('dismissGuide').then(render).catch(() => { done.disabled = false; });
+              ctx.invoke('dismissGuide').then(render).catch((e) => { done.disabled = false; showError(e); });
             }, { signal: ctx.signal });
             guide.append(title, steps, done);
           }
 
           /* ---- 当前在家：开关 + 出发按钮 ---- */
           homeBox.replaceChildren();
-          homeNote.textContent = '';
+          homeNote.textContent = s.pendingDepartCity ? fill(T.departQueued, { city: s.pendingDepartCity }) : '';
           homeBox.hidden = s.mode !== 'home';
           if (s.mode === 'home') {
             const fallbackModeOptions = [
@@ -2190,16 +2253,7 @@ const panels = {
               if (opt.value === currentMode) o.selected = true;
               modeSel.append(o);
             }
-            modeSel.addEventListener('change', () => {
-              const nextVal = modeSel.value;
-              if (typeof ctx.setConfig !== 'function') return;
-              modeSel.disabled = true;
-              // 只写这一个字段：配置面接受部分提交（未提交的字段保持不变）。
-              ctx.setConfig('journey.pace', { 'worlds.journey.departMode': nextVal })
-                .then(() => (typeof ctx.invoke === 'function' ? ctx.invoke('snapshot') : null))
-                .then(render)
-                .catch(() => { modeSel.disabled = false; });
-            }, { signal: ctx.signal });
+            bindMode(modeSel, 'worlds.journey.departMode', currentMode);
             modeRow.append(modeSel);
             homeBox.append(modeRow);
             homeBox.append(el('p', 'jr-hint', modeHint));
@@ -2239,7 +2293,7 @@ const panels = {
                 go.disabled = true;
                 ctx.invoke('depart')
                   .then(render)
-                  .catch((e) => { homeNote.textContent = `${T.departErr}${e && e.message ? `：${e.message}` : ''}`; })
+                  .catch((e) => { homeNote.textContent = `${T.departErr}${e && e.message ? `：${e.message}` : ''}${s.pendingDepartCity ? fill(T.departQueued, { city: s.pendingDepartCity }) : ''}`; })
                   .finally(() => { go.textContent = T.departBtn; go.disabled = !s.canDepart; });
               }, { signal: ctx.signal });
               const hint = el('p', 'jr-hint', '');
@@ -2626,7 +2680,7 @@ const panels = {
           const replay = el('button', 'jr-linkbtn', T.guideReplay);
           replay.type = 'button';
           replay.addEventListener('click', () => {
-            ctx.invoke('replayGuide').then(render).catch(() => {});
+            ctx.invoke('replayGuide').then(render).catch(showError);
           }, { signal: ctx.signal });
           foot.append(replay);
 
@@ -2636,10 +2690,15 @@ const panels = {
           if (fb) fbSlot.append(fb);
         };
 
-        const load = () => ctx.invoke('snapshot').then(render).catch((e) => {
-          errBanner.replaceChildren(el('p', 'jr-alert-title', T.err), el('p', 'jr-alert-body', `${why(T, e)}`));
-          errBanner.hidden = false;
-        });
+        const load = async () => {
+          const id = ++revision;
+          try {
+            const snap = await ctx.invoke('snapshot');
+            if (id === revision) render(snap);
+          } catch (e) {
+            if (id === revision) showError(e);
+          }
+        };
 
         await load();
         // 一分钟一次：时间在走，面板该跟着走。不轮询的话，停在「在路上」两小时。
@@ -3064,6 +3123,10 @@ const panels = {
         left.append(el('h1', 'jr-city', T.diaryTitle));
         left.append(el('p', 'jr-sub', T.diaryHint));
         const right = el('div', 'jr-head-right');
+        const diaryProblem = el('p', 'jr-warn');
+        diaryProblem.setAttribute('role', 'alert');
+        diaryProblem.hidden = true;
+        left.append(diaryProblem);
         const toggleBtn = el('button', 'jr-btn jr-btn-ghost', T.diaryOn);
         toggleBtn.type = 'button';
         let diaryOn = true;
@@ -3074,10 +3137,15 @@ const panels = {
           if (!ctx.setConfig) return;
           toggleBtn.disabled = true;
           const next = !diaryOn;
+          toggleError.textContent = '';
           ctx.setConfig('journey.life', { 'worlds.journey.diaryEnabled': next })
             .then(() => { diaryOn = next; paintToggle(); })
+            .catch((e) => { toggleError.textContent = e?.message || why(T, e); })
             .finally(() => { toggleBtn.disabled = false; });
-        });
+        }, { signal: ctx.signal });
+        const toggleError = el('span', 'jr-warn');
+        toggleError.setAttribute('role', 'alert');
+        right.append(toggleError);
         right.append(toggleBtn);
         head.append(left, right);
         app.append(head);
@@ -3096,12 +3164,14 @@ const panels = {
           // 正文按空行分段 —— 原先写的换行要保留，但连续的空行不该撑开一大块空白。
           for (const para of String(d.body || '').split(/\n{2,}/)) {
             const t = para.trim();
-            if (t) viewBox.append(el('p', 'jr-dview-p', t));
+            if (t) viewBox.append(el('p', 'jr-dview-p', displayText(T, t)));
           }
         };
 
         try {
           const r = await ctx.invoke('list');
+          diaryProblem.textContent = r?.problem || '';
+          diaryProblem.hidden = !diaryProblem.textContent;
           diaryOn = !(r && r.diaryEnabled === false);
           paintToggle();
           const days = (r && r.days) || [];
@@ -3232,6 +3302,10 @@ const panels = {
 
         profGo.onclick = async () => {
           const wrote = profTa.value.trim();
+          if (wrote.length > 120) {
+            profTip.textContent = T.tooLong(T === TEXT.zh ? '名片' : 'the profile', 120);
+            return;
+          }
           profGo.disabled = true;
           const was = profGo.textContent;
           profGo.textContent = T.profileSaveBusy;
@@ -3270,8 +3344,8 @@ const panels = {
           profOthers.append(el('h2', 'jr-parties-title', T.profileOthers));
           for (const p of rows) {
             const box = el('div', 'jr-card');
-            box.append(el('p', 'jr-card-who', p.pet));
-            box.append(el('p', 'jr-card-note', p.text));
+            box.append(el('p', 'jr-card-who', displayText(T, p.pet)));
+            box.append(el('p', 'jr-card-note', displayText(T, p.text)));
             profOthers.append(box);
           }
         };
@@ -3334,9 +3408,9 @@ const panels = {
             // 别人留的
             for (const c of (pt.others || [])) {
               const box = el('div', 'jr-card');
-              box.append(el('p', 'jr-card-who', `${c.pet} · ${T.cardTheirs}`));
-              if (c.note) box.append(el('p', 'jr-card-note', `「${c.note}」`));
-              if (c.contact) box.append(el('p', 'jr-card-contact', c.contact));
+              box.append(el('p', 'jr-card-who', `${displayText(T, c.pet)} · ${T.cardTheirs}`));
+              if (c.note) box.append(el('p', 'jr-card-note', `「${displayText(T, c.note)}」`));
+              if (c.contact) box.append(el('p', 'jr-card-contact', displayText(T, c.contact)));
               card.append(box);
             }
 
@@ -3345,8 +3419,8 @@ const panels = {
             const form = el('div', 'jr-card jr-card-mine');
             if (mine) {
               form.append(el('p', 'jr-card-who', T.cardMine));
-              if (mine.note) form.append(el('p', 'jr-card-note', `「${mine.note}」`));
-              if (mine.contact) form.append(el('p', 'jr-card-contact', mine.contact));
+              if (mine.note) form.append(el('p', 'jr-card-note', `「${displayText(T, mine.note)}」`));
+              if (mine.contact) form.append(el('p', 'jr-card-contact', displayText(T, mine.contact)));
             }
 
             const note = el('textarea', 'jr-card-txt');
@@ -3366,6 +3440,11 @@ const panels = {
               const n = note.value.trim();
               const c = contact.value.trim();
               if (!n && !c) { note.focus(); return; }
+              if (n.length > 40 || c.length > 40) {
+                const field = n.length > 40 ? (T === TEXT.zh ? '留言' : 'the note') : (T === TEXT.zh ? '联系号' : 'the contact');
+                tip.textContent = T.tooLong(field, 40);
+                return;
+              }
               go.disabled = true;
               const was = go.textContent;
               go.textContent = T.cardLeaveBusy;
@@ -3444,7 +3523,6 @@ const panels = {
         meetInput.placeholder = T.inviteMeetHint;
         const noteInput = el('input', 'jr-set-v jr-inv-txt');
         noteInput.type = 'text';
-        noteInput.maxLength = 60;
         noteInput.placeholder = T.inviteNoteHint;
 
         let days = 2;
@@ -3629,6 +3707,11 @@ const panels = {
           .catch((e) => drawBoard({ ready: false, reason: why(T, e) }));
 
         const post = async () => {
+          if (val(noteInput).trim().length > 60) {
+            status.dataset.tone = 'bad';
+            status.textContent = T.tooLong(T === TEXT.zh ? '邀约留言' : 'the message', 60);
+            return;
+          }
           const was = go.textContent;
           go.disabled = true;
           go.textContent = T.invitePosting;

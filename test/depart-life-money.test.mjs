@@ -108,6 +108,8 @@ test('life 还在吃饭：不走，记进 pendingDepart，回执说清在等什�
   const w = makeWorld(dir);
   try {
     writeLife(dir, NOW, { activityMin: 30 });
+    await assert.rejects(w.panelInvoke('now', 'depart', []), /当前正忙，请稍后再试。本次未出发/);
+    assert.equal(w.st.pendingDepart, null);
     // 单 25：默认 5000 元属 short 档（≤600km），用西安（约 502km）验证忙时排 pending；
     // 兰州→成都 611km 会被档位拒绝（见 travel-willingness-tiers.test.mjs R1 用例）。
     const r = await goTo(w)({ city: '西安' });
