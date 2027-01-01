@@ -12,7 +12,7 @@ const TEXT = {
   zh: {
     eyebrow: '此刻概览',
     planTitle: '我们一起定的行程',
-    planEmpty: '还没有一起商量好的行程。写一段，出发时机由桌宠自主决定。',
+    planEmpty: '还没有一起商量好的行程，先写一段留作备选。',
     planCityPh: '城市名（要真实存在）',
     planDaysPh: '待几天',
     planSpotPh: '想做什么（选填）',
@@ -38,7 +38,7 @@ const TEXT = {
     lodging: '今晚',
     sunrise: '日出',
     nextNone: '今天的点都过完了，该睡了。',
-    nextNoneHome: '今天在家歇着，暂无日程安排。想出门时随时商量，或在「我们一起定的行程」里加一段计划。',
+    nextNoneHome: '今天暂无日程安排。想出门时随时商量，或加一段共同计划。',
     nextNoneTravel: '此刻在途中，暂无更多日程节点。',
     legLeft: '还有',
     legEta: '到站当地',
@@ -143,7 +143,7 @@ const TEXT = {
     pledgeHere: '{who} · 还剩 {n} 天',
     pledgeAway: '{who} · 说好去 {city}',
     partyStatus: '同行动态',
-    homeTitle: '当前在家',
+    homeTitle: '出发安排',
     departModeLabel: '发车模式',
     departModeHintPet: '休整期满只温和提醒，出发时机由桌宠自主决定，绝不私自买票发车。',
     departModeHintAsk: '离家、异地换城和返程都会先在这里等你确认。',
@@ -353,7 +353,7 @@ const TEXT = {
   en: {
     eyebrow: 'Right now',
     planTitle: 'The trip you planned together',
-    planEmpty: 'No shared plan yet. Add one — timing is up to your companion.',
+    planEmpty: 'No shared plan yet. Add one anytime.',
     planCityPh: 'City name (must be a real one)',
     planDaysPh: 'Days',
     planSpotPh: 'What to do (optional)',
@@ -379,7 +379,7 @@ const TEXT = {
     lodging: 'Tonight',
     sunrise: 'Sunrise',
     nextNone: 'Nothing left today. Resting for the night.',
-    nextNoneHome: 'Resting at home with no scheduled stops today. Add a shared plan or talk it over whenever ready.',
+    nextNoneHome: 'No scheduled stops today. Add a shared plan or talk it over whenever ready.',
     nextNoneTravel: 'On the road with no further stops today.',
     legLeft: 'left',
     legEta: 'arrival local',
@@ -479,7 +479,7 @@ const TEXT = {
     pledgeHere: '{who} · {n}d left',
     pledgeAway: '{who} · off to {city}',
     partyStatus: 'Party',
-    homeTitle: 'At home',
+    homeTitle: 'Departure',
     departModeLabel: 'Depart mode',
     departModeHintPet: 'On rest end it only nudges and decides autonomously — never buys a ticket unasked.',
     departModeHintAsk: 'Going out, changing city away from home and heading home all wait for your confirmation here.',
@@ -2182,7 +2182,7 @@ const panels = {
             modeRow.append(el('span', 'jr-toggle-text', T.departModeLabel));
             const modeSel = el('select', 'jr-recall');
             modeSel.title = modeHint;
-            modeSel.setAttribute('aria-label', `${T.departModeLabel}：${currentModeLabel}`);
+            modeSel.setAttribute('aria-label', `${T.departModeLabel}${T.departModeHelpSep}${currentModeLabel}`);
             for (const opt of modeOptions) {
               const o = document.createElement('option');
               o.value = String(opt.value);
@@ -2249,8 +2249,6 @@ const panels = {
               const row = el('div', 'jr-home-actions');
               row.append(go, hint);
               homeBox.append(row);
-            } else if (currentMode !== 'pet_decide') {
-              homeBox.append(el('p', 'jr-hint', T.departSelf));
             }
             homeBox.append(homeNote);
           }
@@ -2532,7 +2530,7 @@ const panels = {
           const h = el('h2', 'jr-next-title', T.next);
           nextHead.append(h);
           const tlItems = Array.isArray(s.timeline) ? s.timeline : [];
-          coreGrid.className = (s.mode === 'traveling' || tlItems.length <= 1)
+          coreGrid.className = (s.mode === 'traveling' || tlItems.length <= 2)
             ? 'jr-core jr-core-balanced'
             : 'jr-core';
           if (tlItems.length) {
