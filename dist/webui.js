@@ -22,17 +22,24 @@ const TEXT = {
     planAdded: '记下了 —— 什么时候去由桌宠自主决定。',
     planFail: '没加上。',
     planDays: (n) => `${n} 天`,
+    planCount: (n) => `${n} 段`,
     statusHome: '在家',
     statusRest: '在家歇着',
     statusTraveling: '在路上',
     statusStaying: '在目的地',
     statusUnknown: '状态不明',
     next: '接下来',
+    summaryTitle: '旅途摘要',
+    tlCount: (n) => `${n} 项安排`,
+    tlDone: (n) => `已过 ${n}`,
+    tlCurrent: '下一步',
     weather: '天气',
     feel: '体感',
     lodging: '今晚',
     sunrise: '日出',
     nextNone: '今天的点都过完了，该睡了。',
+    nextNoneHome: '今天在家歇着，暂无日程安排。想出门时随时商量，或在「我们一起定的行程」里加一段计划。',
+    nextNoneTravel: '此刻在途中，暂无更多日程节点。',
     legLeft: '还有',
     legEta: '到站当地',
     legKm: '公里',
@@ -328,6 +335,14 @@ const TEXT = {
     scheduleSaving: '保存中…',
     scheduleSaved: '已保存并生效',
     scheduleFail: '没保存上：',
+    schedSummary: (w, sl, m) => `${w} 起 · ${sl} 睡 · ${m}`,
+    schedModeShortFree: '自主排布',
+    schedModeShortAuto: '自动排满',
+    schedDirty: '未保存草稿',
+    drawerOpen: '展开',
+    drawerClose: '收起',
+    meetSummaryTitle: '碰面 · 总服地址',
+    meetStatusOff: '未连接 · 可选',
     spotSchedulingMode: '景点排布模式',
     spotModeFree: '由鱼自行排布（默认）',
     spotModeAuto: '自动排满',
@@ -345,17 +360,24 @@ const TEXT = {
     planAdded: 'Saved — departure timing is up to your companion.',
     planFail: 'Could not add it.',
     planDays: (n) => `${n} day(s)`,
+    planCount: (n) => `${n} planned`,
     statusHome: 'Home',
     statusRest: 'Resting at home',
     statusTraveling: 'On the road',
     statusStaying: 'At the destination',
     statusUnknown: 'Unknown',
     next: 'Next',
+    summaryTitle: 'Trip notes',
+    tlCount: (n) => `${n} items`,
+    tlDone: (n) => `${n} done`,
+    tlCurrent: 'Up next',
     weather: 'Weather',
     feel: 'Feels',
     lodging: 'Tonight',
     sunrise: 'Sunrise',
     nextNone: 'Nothing left today. Resting for the night.',
+    nextNoneHome: 'Resting at home with no scheduled stops today. Add a shared plan or talk it over whenever ready.',
+    nextNoneTravel: 'On the road with no further stops today.',
     legLeft: 'left',
     legEta: 'arrival local',
     legKm: 'km',
@@ -630,6 +652,14 @@ const TEXT = {
     scheduleSaving: 'Saving…',
     scheduleSaved: 'Saved and applied',
     scheduleFail: 'Could not save: ',
+    schedSummary: (w, sl, m) => `Wake ${w} · Sleep ${sl} · ${m}`,
+    schedModeShortFree: 'Free spots',
+    schedModeShortAuto: 'Auto-fill',
+    schedDirty: 'Unsaved draft',
+    drawerOpen: 'Expand',
+    drawerClose: 'Collapse',
+    meetSummaryTitle: 'Meet-up · Hub URL',
+    meetStatusOff: 'Not connected · Optional',
     spotSchedulingMode: 'Sightseeing mode',
     spotModeFree: 'Companion picks spots (default)',
     spotModeAuto: 'Auto-fill',
@@ -1494,7 +1524,7 @@ const panels = {
     now: {
       async mount(ctx) {
         const T = text(ctx.language);
-        const app = el('div', 'jr-app');
+        const app = el('div', 'jr-app jr-now');
         ctx.root.append(app);
 
         const head = el('header', 'jr-head');
@@ -1526,7 +1556,7 @@ const panels = {
         const clock = el('div', 'jr-clock', '--:--');
         // 旅途那边的钟和你的钟差多少。倍速一开就必然不一样，
         // 只写「24× 速度」等于让用户自己心算 —— 而他要的正是「差多少」。
-        const gap = el('p', 'jr-gap', '');
+        const gap = el('div', 'jr-gap', '');
         right.append(status, clock, gap);
         head.append(left, right);
 
@@ -1535,6 +1565,12 @@ const panels = {
         conflictBox.setAttribute('role', 'status');
         conflictBox.hidden = true;
         let followNotice = '';
+        let homeHelpOpen = false;
+        let meetOpen = false;
+        let meetUrlRendered = '';
+        let lastScheduleSnap = null;
+        let lastSpotMode = 'free';
+        const schedDirtyKeys = new Set();
         const alertBox = el('section', 'jr-alert');
         alertBox.setAttribute('role', 'alert');
         alertBox.hidden = true;
@@ -1561,9 +1597,13 @@ const panels = {
         announceBox.hidden = true;
         const rideBox = el('section', 'jr-ride');
         const commuteBox = el('section', 'jr-commute jr-ride');
-        const facts = el('section', 'jr-facts');
+        const factsCard = el('section', 'jr-summary');
+        const factsHead = el('div', 'jr-sec-head');
+        factsHead.append(el('h2', 'jr-next-title', T.summaryTitle));
+        const facts = el('div', 'jr-facts');
+        factsCard.append(factsHead, facts);
         const nextBox = el('section', 'jr-next');
-        // 碰面：没配服务器时才出现的引导块。配了就只剩上面那排事实，不再解释功能。
+        // 碰面：没配服务器时才出现的折叠引导块。配了就只剩摘要那排事实，不再解释功能。
         const meetBox = el('section', 'jr-meet');
         const foot = el('footer', 'jr-foot');
         // 反馈那一栏单独一个插槽：配了邮箱才有内容，没配就是空的，
@@ -1578,28 +1618,57 @@ const panels = {
          * 只写意向，不给「立刻送去」—— 那条判据在后端 panelInvoke 的注释里：
          * 没人在设置页点一下就能替桌宠决定去哪。城市名交给后端按城市表校验。
          */
-        const planBox = el('div', 'jr-plan');
+        const planBox = el('section', 'jr-plan');
+        const planHead = el('div', 'jr-sec-head');
+        const planCount = el('span', 'jr-sec-meta', '');
+        planHead.append(el('h2', 'jr-plan-title', T.planTitle), planCount);
         const planList = el('div', 'jr-plan-list');
         const planForm = el('div', 'jr-plan-form');
-        const planCity = el('input', 'jr-plan-in');
+        const planCity = el('input', 'jr-plan-in jr-plan-city');
         planCity.type = 'text';
         planCity.placeholder = T.planCityPh;
+        planCity.setAttribute('aria-label', T.planCityPh);
         const planDays = el('input', 'jr-plan-in jr-plan-num');
         planDays.type = 'number';
         planDays.min = '0';
         planDays.max = '90';
         planDays.placeholder = T.planDaysPh;
-        const planSpot = el('input', 'jr-plan-in');
+        planDays.setAttribute('aria-label', T.planDaysPh);
+        const planSpot = el('input', 'jr-plan-in jr-plan-spot');
         planSpot.type = 'text';
         planSpot.placeholder = T.planSpotPh;
+        planSpot.setAttribute('aria-label', T.planSpotPh);
         const planAdd = el('button', 'jr-plan-add', T.planAdd);
         planAdd.type = 'button';
         const planMsg = el('p', 'jr-plan-msg', '');
+        planMsg.setAttribute('role', 'status');
         planForm.append(planCity, planDays, planSpot, planAdd);
-        planBox.append(el('h3', 'jr-plan-title', T.planTitle), planList, planForm, planMsg);
+        planBox.append(planHead, planList, planForm, planMsg);
 
-        /* ---- 作息与三餐时间（单 30）：五项时间，保存即生效并显示校验提示 ---- */
-        const schedBox = el('section', 'jr-schedule');
+        /* ---- 宽屏双栏核心区：主栏时间线在前，侧栏共同行程与旅途摘要在右 ---- */
+        const coreGrid = el('div', 'jr-core');
+        const coreMain = el('div', 'jr-core-main');
+        const coreSide = el('div', 'jr-core-side');
+        coreMain.append(nextBox);
+        coreSide.append(planBox, factsCard);
+        coreGrid.append(coreMain, coreSide);
+
+        /* ---- 作息与三餐时间（单 30）：下移至核心双栏下方，默认收起为紧凑抽屉，不丢草稿/焦点/滚动 ---- */
+        const schedDetails = el('details', 'jr-drawer jr-sched-drawer');
+        const schedSummary = el('summary', 'jr-drawer-sum');
+        const schedSumTitle = el('span', 'jr-drawer-title', T.scheduleTitle);
+        const schedSumMeta = el('span', 'jr-drawer-meta');
+        const schedSumText = el('span', 'jr-drawer-val', '');
+        const schedDirtyTag = el('span', 'jr-drawer-dirty', T.schedDirty);
+        schedDirtyTag.hidden = true;
+        const schedChev = el('span', 'jr-drawer-chev', T.drawerOpen);
+        schedSumMeta.append(schedDirtyTag, schedSumText, schedChev);
+        schedSummary.append(schedSumTitle, schedSumMeta);
+        schedDetails.addEventListener('toggle', () => {
+          schedChev.textContent = schedDetails.open ? T.drawerClose : T.drawerOpen;
+        }, { signal: ctx.signal });
+
+        const schedBox = el('div', 'jr-schedule');
         const schedFields = [
           ['wakeHour', T.scheduleWake],
           ['sleepHour', T.scheduleSleep],
@@ -1609,6 +1678,23 @@ const panels = {
         ];
         const schedInputs = {};
         const schedGrid = el('div', 'jr-schedule-grid');
+        const schedClock = (h) => {
+          const norm = ((Number(h) % 24) + 24) % 24;
+          const whole = Math.floor(norm);
+          const mins = Math.round((norm - whole) * 60);
+          const hh = mins === 60 ? (whole + 1) % 24 : whole;
+          const mm = mins === 60 ? 0 : mins;
+          return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+        };
+        const syncSchedSummary = () => {
+          const wakeVal = lastScheduleSnap ? schedClock(lastScheduleSnap.wakeHour) : '07:30';
+          const sleepVal = lastScheduleSnap ? schedClock(lastScheduleSnap.sleepHour) : '23:00';
+          const modeShort = lastSpotMode === 'auto' ? T.schedModeShortAuto : T.schedModeShortFree;
+          schedSumText.textContent = fill(T.schedSummary(wakeVal, sleepVal, modeShort), {});
+          const dirty = schedDirtyKeys.size > 0;
+          schedDirtyTag.hidden = !dirty;
+          schedDetails.dataset.dirty = dirty ? '1' : '0';
+        };
         for (const [key, label] of schedFields) {
           const item = el('label', 'jr-schedule-item');
           const inp = el('input', 'jr-schedule-in');
@@ -1616,6 +1702,10 @@ const panels = {
           inp.inputMode = 'decimal';
           inp.name = key;
           inp.placeholder = '07:30';
+          inp.addEventListener('input', () => {
+            schedDirtyKeys.add(key);
+            syncSchedSummary();
+          }, { signal: ctx.signal });
           item.append(el('span', 'jr-schedule-label', label), inp);
           schedGrid.append(item);
           schedInputs[key] = inp;
@@ -1629,26 +1719,25 @@ const panels = {
         const spotModeAutoOpt = el('option', '', T.spotModeAuto);
         spotModeAutoOpt.value = 'auto';
         spotModeSel.append(spotModeFreeOpt, spotModeAutoOpt);
+        spotModeSel.addEventListener('change', () => {
+          schedDirtyKeys.add('spotSchedulingMode');
+          syncSchedSummary();
+        }, { signal: ctx.signal });
         spotModeItem.append(el('span', 'jr-schedule-label', T.spotSchedulingMode), spotModeSel);
         schedGrid.append(spotModeItem);
+        const schedActions = el('div', 'jr-schedule-actions');
         const schedSave = el('button', 'jr-btn jr-btn-primary', T.scheduleSave);
         schedSave.type = 'button';
         const schedMsg = el('p', 'jr-schedule-msg', '');
+        schedMsg.setAttribute('role', 'status');
+        schedActions.append(schedSave, schedMsg);
         schedBox.append(
-          el('h3', 'jr-plan-title', T.scheduleTitle),
           el('p', 'jr-meet-lead', T.scheduleHint),
           schedGrid,
-          schedSave,
-          schedMsg,
+          schedActions,
         );
-        const schedClock = (h) => {
-          const norm = ((Number(h) % 24) + 24) % 24;
-          const whole = Math.floor(norm);
-          const mins = Math.round((norm - whole) * 60);
-          const hh = mins === 60 ? (whole + 1) % 24 : whole;
-          const mm = mins === 60 ? 0 : mins;
-          return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
-        };
+        schedDetails.append(schedSummary, schedBox);
+
         schedSave.addEventListener('click', () => {
           const patch = { spotSchedulingMode: spotModeSel.value === 'auto' ? 'auto' : 'free' };
           for (const [key] of schedFields) {
@@ -1659,10 +1748,12 @@ const panels = {
               const h = Number(hm[1]);
               const m = Number(hm[2]);
               if (!(h >= 0 && h <= 26 && m >= 0 && m < 60)) {
+                schedMsg.dataset.tone = 'bad';
                 schedMsg.textContent = `${T.scheduleFail}${raw}`;
                 return;
               }
             } else if (!Number.isFinite(Number(raw))) {
+              schedMsg.dataset.tone = 'bad';
               schedMsg.textContent = `${T.scheduleFail}${raw}`;
               return;
             }
@@ -1672,47 +1763,68 @@ const panels = {
           schedSave.textContent = T.scheduleSaving;
           ctx.invoke('saveSchedule', [patch])
             .then((res) => {
+              schedDirtyKeys.clear();
+              schedMsg.dataset.tone = 'ok';
               schedMsg.textContent = (res && res.message) || T.scheduleSaved;
               return load();
             })
-            .catch((e) => { schedMsg.textContent = `${T.scheduleFail}${why(T, e)}`; })
+            .catch((e) => {
+              schedMsg.dataset.tone = 'bad';
+              schedMsg.textContent = `${T.scheduleFail}${why(T, e)}`;
+            })
             .finally(() => { schedSave.disabled = false; schedSave.textContent = T.scheduleSave; });
         }, { signal: ctx.signal });
 
         planAdd.addEventListener('click', () => {
           const city = planCity.value.trim();
           if (!city) {
+            planMsg.dataset.tone = 'bad';
             planMsg.textContent = T.planNeedCity;
+            planCity.focus();
             return;
           }
           planAdd.disabled = true;
           ctx.invoke('ownerPlanAdd', [{ city, days: Number(planDays.value) || 0, spot: planSpot.value.trim() }])
             .then((s) => {
+              planMsg.dataset.tone = 'ok';
               planMsg.textContent = T.planAdded;
               planCity.value = '';
               planSpot.value = '';
               planDays.value = '';
               render(s);
             })
-            .catch((e) => { planMsg.textContent = (e && e.message) || T.planFail; })
+            .catch((e) => {
+              planMsg.dataset.tone = 'bad';
+              planMsg.textContent = (e && e.message) || T.planFail;
+            })
             .finally(() => { planAdd.disabled = false; });
-        });
+        }, { signal: ctx.signal });
 
-        app.append(head, errBanner, conflictBox, alertBox, askBox, announceBox, homeBox, rideBox, commuteBox, guide, legBox, facts, planBox, schedBox, meetBox, nextBox, helpBox, foot, fbSlot);
+        const toolsBand = el('div', 'jr-tools');
+        toolsBand.append(schedDetails, meetBox);
+
+        app.append(head, errBanner, conflictBox, alertBox, askBox, announceBox, homeBox, rideBox, commuteBox, guide, legBox, coreGrid, toolsBand, helpBox, foot, fbSlot);
 
         const render = (s) => {
+          const prevActive = typeof document !== 'undefined' ? document.activeElement : null;
+          const gapFocusTag = prevActive && gap.contains?.(prevActive) ? prevActive.className : '';
+          const homeFocusTag = prevActive && homeBox.contains?.(prevActive) ? prevActive.tagName : '';
+          const homeFocusCls = prevActive && homeBox.contains?.(prevActive) ? prevActive.className : '';
           errBanner.hidden = true;
           errBanner.replaceChildren();
           app.dataset.mode = s.mode;
           if (s.schedule) {
+            lastScheduleSnap = s.schedule;
             for (const [key] of schedFields) {
               const inp = schedInputs[key];
-              if (document.activeElement !== inp) inp.value = schedClock(s.schedule[key]);
+              if (!schedDirtyKeys.has(key) && document.activeElement !== inp) inp.value = schedClock(s.schedule[key]);
             }
           }
-          if (document.activeElement !== spotModeSel) {
-            spotModeSel.value = s.spotSchedulingMode === 'auto' ? 'auto' : 'free';
+          lastSpotMode = s.spotSchedulingMode === 'auto' ? 'auto' : 'free';
+          if (!schedDirtyKeys.has('spotSchedulingMode') && document.activeElement !== spotModeSel) {
+            spotModeSel.value = lastSpotMode;
           }
+          syncSchedSummary();
           /*
            * 版本徽章。`dataset.new` 同时是样式开关和可测标记 ——
            * CSS 里 `[data-new="1"]` 换成实心胶囊。
@@ -1746,8 +1858,9 @@ const panels = {
           clock.textContent = s.clock;
 
           /* 共同行程：只读展示 + 删除；「加」在上面那张表单里。 */
-          planList.innerHTML = '';
+          planList.replaceChildren();
           const plans = Array.isArray(s.ownerPlans) ? s.ownerPlans : [];
+          planCount.textContent = plans.length ? T.planCount(plans.length) : '';
           if (!plans.length) {
             planList.append(el('p', 'jr-plan-empty', T.planEmpty));
           } else {
@@ -1765,7 +1878,10 @@ const panels = {
               del.addEventListener('click', () => {
                 ctx.invoke('ownerPlanRemove', [{ id: p.id }])
                   .then(render)
-                  .catch((e) => { planMsg.textContent = (e && e.message) || T.planFail; });
+                  .catch((e) => {
+                    planMsg.dataset.tone = 'bad';
+                    planMsg.textContent = (e && e.message) || T.planFail;
+                  });
               });
               row.append(del);
               planList.append(row);
@@ -2083,6 +2199,8 @@ const panels = {
             homeBox.append(el('p', 'jr-hint', modeHint));
 
             const modeHelp = el('details', 'jr-help');
+            modeHelp.open = homeHelpOpen;
+            modeHelp.addEventListener('toggle', () => { homeHelpOpen = modeHelp.open; }, { signal: ctx.signal });
             modeHelp.append(el('summary', null, T.departModeHelpMark));
             modeHelp.append(el('p', 'jr-help-which', T.departModeHelpTitle));
             const helpList = el('ul');
@@ -2121,7 +2239,7 @@ const panels = {
               const row = el('div', 'jr-home-actions');
               row.append(go, hint);
               homeBox.append(row);
-            } else {
+            } else if (currentMode !== 'pet_decide') {
               homeBox.append(el('p', 'jr-hint', T.departSelf));
             }
             homeBox.append(homeNote);
@@ -2247,15 +2365,9 @@ const panels = {
           chips.push([T.wishList, (s.wishes && s.wishes.length) ? s.wishes.join('、') : T.wishNone]);
           if (s.homeChanged) chips.push([T.tripFrom, s.tripHome]);
           /*
-           * `weatherLine()` 给事件正文用的，前面故意带一个换行当段落分隔。
-           * 面板是把它塞进一个小 chip 里，所以**先 trim 再摘「天气：」**——
-           * 2026-11-02 排查时发现：原来直接 `replace(/^天气：/)`，
-           * 因为开头是 `\n`，这个锚点永远匹配不到，chip 里就多带一个空行。
+           * 天气只在 Hero 城市名旁保留 1 处（.jr-city-weather），这里不再重复渲染，
+           * 包括 weatherOutOfRange 也统一在 Hero 胶囊内说明。
            */
-          if (s.weather) chips.push([T.weather, s.weather.trim().replace(/^天气：/, '')]);
-          // 没有天气时要说清是「超窗」还是「没网」—— 后者等一会儿就好，
-          // 前者只能把时间拉回来。两件事在界面上长得一样，用户就只能瞎猜。
-          else if (s.weatherOutOfRange) chips.push([T.weather, T.weatherOut]);
           /*
            * 钱见底了在当地打工：这一条必须显眼。
            * 不带它的话，面板上只有「三天没动」—— 那读起来像坏了，不像在攒路费。
@@ -2331,24 +2443,41 @@ const panels = {
             item.append(el('span', 'jr-fact-v', v));
             facts.append(item);
           }
+          factsCard.hidden = chips.length === 0;
           facts.hidden = chips.length === 0;
 
           /*
            * 碰面：**只在没配服务器时出现。**
            *
            * 2026-11-06 Mr.Q：「好多人都不知道碰面这功能，不看更新日志和介绍」。
-           * 之前这里只有一排数字（池子多少只、同城几只），没配服务器的人根本看不到那一排 ——
-           * 于是整个功能对他们等于不存在。这块就是那个入口：一句说明 + 一个能直接复制的地址。
-           *
-           * 配过之后就不显示了：那时想看的是「现在有几只」，不是再读一遍说明书。
+           * 现在收在核心双栏下方的折叠抽屉里，不抢首屏；打开即可复制或一键填入总服。
            */
+          const wantMeet = !s.hubConfigured && !s.social;
+          const nextMeetUrl = s.hubRecommendedUrl || 'https://hub.cooppetsjourney.top';
+          if (wantMeet && meetUrlRendered === nextMeetUrl && meetBox.children.length > 0) {
+            /* 原地保留节点与焦点，不随 60 秒轮询重建 */
+          } else {
           meetBox.replaceChildren();
+          meetUrlRendered = '';
           if (!s.hubConfigured && !s.social) {
-            meetBox.append(el('h2', 'jr-next-title', T.meetTitle));
-            meetBox.append(el('p', 'jr-meet-lead', T.meetLead));
-            meetBox.append(el('p', 'jr-meet-hint', T.meetHint));
+            meetUrlRendered = nextMeetUrl;
+            const meetDetails = el('details', 'jr-drawer jr-meet-drawer');
+            meetDetails.open = meetOpen;
+            const meetSum = el('summary', 'jr-drawer-sum');
+            const meetMeta = el('span', 'jr-drawer-meta');
+            const meetChev = el('span', 'jr-drawer-chev', meetOpen ? T.drawerClose : T.drawerOpen);
+            meetMeta.append(el('span', 'jr-drawer-val', T.meetStatusOff), meetChev);
+            meetSum.append(el('span', 'jr-drawer-title', T.meetSummaryTitle), meetMeta);
+            meetDetails.addEventListener('toggle', () => {
+              meetOpen = meetDetails.open;
+              meetChev.textContent = meetOpen ? T.drawerClose : T.drawerOpen;
+            }, { signal: ctx.signal });
+
+            const meetBody = el('div', 'jr-meet-body');
+            meetBody.append(el('p', 'jr-meet-lead', T.meetLead));
+            meetBody.append(el('p', 'jr-meet-hint', T.meetHint));
             const addr = el('div', 'jr-meet-addr');
-            const url = s.hubRecommendedUrl || 'https://hub.cooppetsjourney.top';
+            const url = nextMeetUrl;
             addr.append(el('span', 'jr-meet-url', url));
             const copy = el('button', 'jr-linkbtn', T.meetCopy);
             copy.type = 'button';
@@ -2359,50 +2488,89 @@ const panels = {
               });
             }, { signal: ctx.signal });
             addr.append(copy);
-            const fill = el('button', 'jr-btn jr-btn-primary', T.meetFill);
-            fill.type = 'button';
-            fill.style.marginLeft = '6px';
+            const fillBtn = el('button', 'jr-btn jr-btn-primary', T.meetFill);
+            fillBtn.type = 'button';
             const fillNote = el('span', 'jr-hint', '');
-            fillNote.style.marginLeft = '6px';
-            fill.addEventListener('click', () => {
+            fillBtn.addEventListener('click', () => {
               if (!ctx.setConfig) {
                 fillNote.textContent = T.meetFillErr;
                 return;
               }
-              fill.disabled = true;
-              fill.textContent = T.meetFilling;
+              fillBtn.disabled = true;
+              fillBtn.textContent = T.meetFilling;
               ctx.setConfig('journey.life', { 'worlds.journey.hubUrl': url })
                 .then(() => {
-                  fill.textContent = T.meetFilled;
+                  fillBtn.textContent = T.meetFilled;
                   return load();
                 })
                 .catch((e) => {
-                  fill.disabled = false;
-                  fill.textContent = T.meetFill;
+                  fillBtn.disabled = false;
+                  fillBtn.textContent = T.meetFill;
                   fillNote.textContent = (e && e.message) || T.meetFillErr;
                 });
             }, { signal: ctx.signal });
-            addr.append(fill, fillNote);
-            meetBox.append(addr);
+            addr.append(fillBtn, fillNote);
+            meetBody.append(addr);
+            meetDetails.append(meetSum, meetBody);
+            meetBox.append(meetDetails);
+          }
           }
 
           /* ---- 接下来 ---- */
           nextBox.replaceChildren();
+          const nextHead = el('div', 'jr-sec-head');
           const h = el('h2', 'jr-next-title', T.next);
-          nextBox.append(h);
-          if (!s.timeline.length) {
-            nextBox.append(el('p', 'jr-next-empty', s.mode === 'traveling' ? T.nextNone : T.nextNone));
+          nextHead.append(h);
+          const tlItems = Array.isArray(s.timeline) ? s.timeline : [];
+          if (tlItems.length) {
+            const doneCount = tlItems.filter((x) => x.past).length;
+            const metaText = doneCount > 0
+              ? `${T.tlCount(tlItems.length)} · ${T.tlDone(doneCount)}`
+              : T.tlCount(tlItems.length);
+            nextHead.append(el('span', 'jr-sec-meta', metaText));
+          }
+          nextBox.append(nextHead);
+          if (!tlItems.length) {
+            const emptyMsg = s.mode === 'home'
+              ? T.nextNoneHome
+              : s.mode === 'traveling'
+                ? T.nextNoneTravel
+                : T.nextNone;
+            nextBox.append(el('p', 'jr-next-empty', emptyMsg));
           } else {
             const list = el('ol', 'jr-tl');
-            for (const item of s.timeline) {
+            let currentMarked = false;
+            for (const item of tlItems) {
               const li = el('li', 'jr-tl-item');
               li.dataset.kind = item.kind;
-              if (item.past) li.dataset.past = 'true';
+              if (item.past) {
+                li.dataset.past = 'true';
+              } else if (!currentMarked) {
+                currentMarked = true;
+                li.dataset.current = 'true';
+              }
               li.append(el('time', 'jr-tl-at', item.at));
-              li.append(el('span', 'jr-tl-what', item.what));
+              const whatWrap = el('span', 'jr-tl-what-wrap');
+              whatWrap.append(el('span', 'jr-tl-what', item.what));
+              if (li.dataset.current === 'true') {
+                whatWrap.append(el('span', 'jr-tl-tag', T.tlCurrent));
+              }
+              li.append(whatWrap);
               list.append(li);
             }
             nextBox.append(list);
+          }
+
+          /* 轮询刷新不丢顶栏/回家区键盘焦点 */
+          if (gapFocusTag && typeof gap.find === 'undefined' && typeof gap.querySelector === 'function') {
+            const sel = gapFocusTag.split(/\s+/).filter(Boolean).map((c) => `.${c}`).join('');
+            const target = sel ? gap.querySelector(sel) : null;
+            if (target && !target.disabled) target.focus?.({ preventScroll: true });
+          }
+          if (homeFocusTag && !homeBox.hidden && typeof homeBox.querySelector === 'function') {
+            const q = homeFocusTag.toLowerCase() + (homeFocusCls ? `.${homeFocusCls.trim().split(/\s+/).join('.')}` : '');
+            const target = homeBox.querySelector(q);
+            if (target && !target.disabled) target.focus?.({ preventScroll: true });
           }
 
           /* ---- 脚注 ---- */
@@ -2928,10 +3096,14 @@ const panels = {
           const days = (r && r.days) || [];
           listBox.replaceChildren();
           if (!days.length) {
-            listBox.append(el('p', 'jr-empty', T.diaryEmpty));
+            app.dataset.empty = '1';
+            listBox.append(el('p', 'jr-empty jr-diary-empty', T.diaryEmpty));
             if (r && r.dir) listBox.append(el('p', 'jr-dview-meta', r.dir));
+            viewBox.hidden = true;
             return;
           }
+          delete app.dataset.empty;
+          viewBox.hidden = false;
           days.forEach((d, i) => {
             const b = el('button', 'jr-ditem', '');
             b.type = 'button';
