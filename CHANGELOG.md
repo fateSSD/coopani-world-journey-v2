@@ -1,5 +1,18 @@
 # 更新日志
 
+## [2.24.1] - 2027-01-01
+
+- **合规：调整环境摘要与 `journey_now` 分工，防止第三方自由文本直入系统前缀**（`src/world-purse.ts`、`src/mail-trip.ts`、`src/world.ts`）：`envPromptVars()['journey.now']` 仅输出内置城市与固定安全表达，屏蔽远端旅伴昵称、会合点、外部酒店/餐厅原文与约定号；详细内容按需通过 `journey_now` 工具回执与宿主外部事件（`origin: 'external'`）提供。
+- **合规：移除直读部署 `config.json` 与向上跨出 `<dataDir>` 的旧音乐路径探测**（`src/definition.ts`、`src/music-peer.ts`、`src/world.ts`、`src/config.ts`）：彻底断绝对 `botDir/config.json` 的直接文件访问；冷启动优先尊重宿主显式传入的 `payFromLife` 布尔开关（不再把显式关闭的 `false` 覆写回 `true`）；音乐联动严格收窄在 `<dataDir>` 内部约定快照文件（`coopani-nowplaying.json` / `music-nowplaying.json`），不再向上爬升父目录或探测 `%TEMP%`。
+- **合规：`<dataDir>` 十项自用数据迁至 `journey-` 前缀并加固三态迁移账本**（`src/data-migration.ts`、`src/state.ts`、`src/diary.ts`、`src/photo-book.ts`、`src/travel-memory.ts`、`src/ui.ts`、`src/party-log.ts`、`src/world-social.ts`、`src/world-webui.ts`）：
+  - `state.json`、`photos.json`、`ui.json`、`diary/`、`poi-cache.json`、`eatery-cache.json`、`weather-cache.json`、`travel-memory.json`、`party-log.json` 统一迁至 `journey-*` 前缀并支持平滑迁移；旧 `state.json` 被临时占用不可读时启用写保护，绝不落空新档遮盖老存档；旧 `diary/` 支持逐月增量补齐并对同名异容文件双保留加告警。
+  - 引入三态迁移账本 `journey-migration.json`（`missing` / `ok` / `unreadable`）：账本不可读时 fail-closed 暂停旧档自动导入且绝不以空对象覆写已有记录；WebUI 清除相册/日记/记忆/状态改为「先可靠落盘清空意图 `clearedAt`，失败立即中止并报错、确认落盘后再删现数据」，杜绝清空后重启旧档复活。
+  - 共享碰面标识 `journey-meet-uid.txt` ↔ `meet-uid.txt` 兼容期内单边有值尽量补齐、旧名临时占用时保持未就绪绝不另立永久新号、双边不同时双保留并显式告警；Hub 令牌写入显式使用 POSIX `0600` 权限模式。
+- **打包与市场资产升级**（`package.json`、`.gitattributes`、`describe.json`、`README.md`、`assets/screenshots/*.webp`）：
+  - 清理 `package.json#files`，剔除非运行内部草稿与运维页（`site/`、内部 `docs/`），仅保留公开桥接协议文档，发包体精简至 87 文件；
+  - 新增 `.gitattributes` 锁定全仓文本为纯 LF 换行并重导纯 LF `describe.json`（`ENV_PROMPT.md` 与 `describe.json` 均 0 CR），清零模型可见文案中 6 处硬编码「主人」称呼；
+  - 更新 `cortico.tags` 为 `["internet", "companion", "memory", "creative", "high-cost"]`（移除误标 `apps`、补齐 `internet` 并主动声明 `high-cost`），精修中英双语简介与 `README.md`，新增 5 张 `1280×720` WebP 市场功能示意宣传图。
+
 ## 2.24.0 — 2026-12-31（关西三城全补齐与第 268 城奈良、12 城住宿治本、18 城坐标校准与高德/单 37 自愈加固）
 
 - **新增/补齐：关西三城全补齐与第 268 城奈良**（`src/geo/cities.ts`、`src/geo/pilgrim.ts`、`src/geo/season.ts`、`data/city-play.json`、`data-research/foreign-enrich.json`、`site/pets.html`、`cloud/sight-cf/src/pets-page.js`、`package.json`）：总城市数由 267 增至 268，新增奈良（`nara`）完整城市、景点、食单、节庆与四档住宿数据；大阪架构修正为大都市，补齐大阪与京都景点外观（`SPOT_LOOK`）、元数据（`SPOT_META`）、食单与节庆，完整保留京都无民航无港口设定与大阪樱花句；同步更新 `site/pets.html` 与 `cloud/sight-cf/src/pets-page.js` 为 268 城双向 1:1。

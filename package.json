@@ -1,6 +1,6 @@
 {
   "name": "coopani-world-journey",
-  "version": "2.24.0",
+  "version": "2.24.1",
   "type": "module",
   "description": "大肥鱼环游世界（需 Coopani 0.2.22+）· 268 个城市与旅行目的地实时旅行 World，内置本地时区、日出日落与天气节律、特色出行与旅拍提示词中心，核心旅行可断网运行、联机默认关闭。（QQ 群 284525159）",
   "author": {
