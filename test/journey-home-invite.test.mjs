@@ -156,8 +156,10 @@ function toolOf(world, name) {
 
 test('R1: 七项统一前置门禁顺序、文案及双入口同口径拦截，且同城先于自家', async () => {
   const origFetch = globalThis.fetch;
-  globalThis.fetch = async (url) => {
+  let postCalls = 0;
+  globalThis.fetch = async (url, init) => {
     const u = String(url);
+    if (init?.method === 'POST' && u.includes('/invite')) { postCalls++; return jsonRes({ ok: true, id: '1111111111111111' }); }
     if (u.includes('/status')) return jsonRes({ ok: true, pool: 3, mineTaken: 0, list: [] });
     if (u.includes('/invite')) return jsonRes({ ok: true, id: '1111111111111111' });
     return jsonRes({ ok: true });
@@ -170,21 +172,26 @@ test('R1: 七项统一前置门禁顺序、文案及双入口同口径拦截，�
       nowRef,
       statePatch: { phase: 'home', hereId: 'lanzhou', homeId: 'lanzhou' },
     });
-    const checkBoth = async (re, label) => {
+    const checkAll = async (re, label) => {
+      const beforePosts = postCalls;
       const b = await world.inviteBoard();
-      const r = await world.inviteSomeone('西安', 2, '');
+      const rTool = await toolOf(world, 'journey_invite').handler({ to: '西安', days: 2, note: '' });
+      const rPanel = await world.inviteFromPanel(['西安', '', 2, '', '']);
       assert.match(b.canPost, re, `${label} board.canPost`);
-      assert.equal(r.isError, true, `${label} inviteSomeone isError`);
-      assert.match(r.text, re, `${label} inviteSomeone text`);
+      assert.equal(rTool.isError, true, `${label} journey_invite isError`);
+      assert.equal(rPanel.ok, false, `${label} inviteFromPanel ok`);
+      assert.equal(rTool.text, b.canPost, `${label} 工具与 board.canPost 理由须逐字一致`);
+      assert.equal(rPanel.text, b.canPost, `${label} 面板与 board.canPost 理由须逐字一致`);
+      assert.equal(postCalls, beforePosts, `${label} 受阻态 POST 必须为 0`);
     };
 
     // 1. traveling
     world.st = { ...world.st, phase: 'traveling', returning: true, work: { cityId: 'lanzhou', gig: '端盘子', until: '2026-12-22T04:00:00Z', pay: 100 } };
-    await checkBoth(/在路上/, 'traveling 优先');
+    await checkAll(/在路上/, 'traveling 优先');
 
     // 2. returning (called vs non-called)
     world.st = { ...world.st, phase: 'staying', hereId: 'xian', returning: true, returnReason: 'called' };
-    await checkBoth(/往回走（他叫回来的）/, 'returning called');
+    await checkAll(/往回走（他叫回来的）/, 'returning called');
     world.st = { ...world.st, returnReason: 'limit' };
     const rLimit = await world.inviteSomeone('成都', 2, '');
     assert.match(rLimit.text, /往回走，/);
@@ -192,17 +199,17 @@ test('R1: 七项统一前置门禁顺序、文案及双入口同口径拦截，�
 
     // 3. work
     world.st = { ...world.st, returning: false, work: { cityId: 'xian', gig: '整理书店', until: '2026-12-22T04:00:00Z', pay: 120 } };
-    await checkBoth(/打短工（整理书店），还有 2 天/, 'work');
+    await checkAll(/打短工（整理书店），还有 2 天/, 'work');
 
     // 4. home && sickUntil
     world.st = { ...world.st, phase: 'home', hereId: 'lanzhou', work: null };
     writeLifeState(dir, { sickUntil: '2026-12-21T04:00:00Z', sickReason: '受凉发热' });
-    await checkBoth(/生病静养（受凉发热）/, 'home sick');
+    await checkAll(/生病静养（受凉发热）/, 'home sick');
 
     // 5. home && stillResting (no sick)
     writeLifeState(dir, { sickUntil: null, sickReason: '' });
     world.st = { ...world.st, restingUntil: '2026-12-22T04:00:00Z' };
-    await checkBoth(/还在家歇着/, 'home resting');
+    await checkAll(/还在家歇着/, 'home resting');
 
     // 6. activePledge (does not clear pledge)
     world.st = {
@@ -213,7 +220,7 @@ test('R1: 七项统一前置门禁顺序、文案及双入口同口径拦截，�
         inviteId: 'aaaaaaaaaaaaaaaa', acceptedAt: '2026-12-20T03:00:00Z', arrivedAt: null,
       },
     };
-    await checkBoth(/已经答应过小满了（去西安）/, 'activePledge');
+    await checkAll(/已经答应过小满了（去西安）/, 'activePledge');
     assert.equal(world.st.pledge?.inviteId, 'aaaaaaaaaaaaaaaa', '门禁不得清除现有约定');
 
     // 7. 目的地为自家城（home 同城校验先于自家）
@@ -4869,89 +4876,230 @@ test('R5-K5-5: 重建路⑤ 普通 A 21h 过期夜间清→次晨建 + 同/异�
   } finally { Math.random = origRand; }
 });
 
-test('R5-K1-K2: POST 提交后冲突持久化 autoPaused + willingModeId 保留显式飞机附注（重启不随机购票，恢复后一次出发且不强买机票）', async () => {
+test('R5-K1-K2: POST 提交后冲突持久化 autoPaused + 阻塞1/2 + 双入口 + willingModeId 保留显式飞机附注（重启不随机购票，恢复后一次出发且不强买机票）', async () => {
   const origFetch = globalThis.fetch;
   try {
-    // K1：福州 5000 接厦门会合台北，POST 等待期迁武夷山 → 持久化 autoPaused=true，重启仍停零随机零 leave，恢复 8000 去厦门
+    // K1：福州 5000 接厦门会合台北，双入口（journey_accept & 面板 answerAsk）POST 等待期迁武夷山 → 持久化 autoPaused=true，零补拍，重启后 pickNextLeg=0，恢复 8000 去厦门
     for (const proto of ['sight', 'hub']) {
-      const dir = mkdtempSync(join(tmpdir(), `jr-358-r5k1-${proto}-`));
-      const invId = '9a00000000000001';
-      const postEntered = makeGate();
-      const postRelease = makeGate();
-      let postCalls = 0;
-      let leaves = 0;
-      globalThis.fetch = async (url, init) => {
-        const u = String(url);
-        if (u.includes('/leave')) { leaves++; return jsonRes({ ok: true, data: {} }); }
-        if (init?.method === 'POST' && u.includes('/accept')) {
-          postCalls++;
-          postEntered.resolve();
-          await postRelease.promise;
-          return proto === 'hub'
-            ? jsonRes({ ok: true, data: { with: '小厦', petId: 'pet_xia', to: 'taibei', meet: 'xiamen', days: 2, note: '', mode: '' } })
-            : jsonRes({ ok: true, with: '小厦', to: 'taibei', meet: 'xiamen', days: 2, note: '', mode: '' });
-        }
-        if ((u.includes('/invite?') || u.includes('/v1/journey/invites?')) && !u.includes('mine=1')) {
-          const list = [{ id: invId, pet: '小厦', petId: 'pet_xia', from: 'xiamen', to: 'taibei', meet: 'xiamen', days: 2, note: '', pace: 1, mode: '' }];
-          return proto === 'hub' ? jsonRes({ ok: true, data: { list } }) : jsonRes({ ok: true, list });
-        }
-        return proto === 'hub' ? jsonRes({ ok: true, data: { pool: 1, mineTaken: 0, list: [] } }) : jsonRes({ ok: true, pool: 1, mineTaken: 0, list: [] });
-      };
-      try {
-        const nowRef = { cur: new Date('2026-12-20T02:00:00Z') };
-        const { world } = await bootWorld(dir, {
-          ...(proto === 'hub' ? { hubUrl: 'https://hub.test' } : { meetUrl: 'https://sight.test' }),
-          cfgPatch: { homeCity: '福州', departMode: 'auto', moneyEnabled: true, budget: 0 },
-          nowRef,
-          statePatch: { phase: 'home', hereId: 'fuzhou', homeId: 'fuzhou', tripHomeId: 'fuzhou', spent: 0 },
-        });
-        world.bootedAt = nowRef.cur.getTime() - 10 * 60_000;
-        writeLifeAllowance(dir, nowRef.cur.getTime(), 5000);
-        const takeP = world.takeInvite(invId, true);
-        await postEntered.promise;
-        world.cfg.homeCity = '武夷山';
-        postRelease.resolve();
-        const res = await takeP;
-        assert.equal(postCalls, 1);
-        assert.equal(res.outcome, 'accepted_conflict');
-        assert.equal(world.st.pledge?.inviteId, invId, `${proto}: POST 后冲突须持久化保约`);
-        assert.equal(world.st.pledge?.autoPaused, true);
-        assert.equal(world.st.pledge?.arrivedAt, null);
-        assert.equal(world.st.pledge?.meetArrivedAt, null);
-        assert.equal(world.st.spent, 0);
-        assert.equal(leaves, 0);
-        world.stop();
+      for (const entry of ['tool', 'panel']) {
+        const dir = mkdtempSync(join(tmpdir(), `jr-358-r5k1-${proto}-${entry}-`));
+        const invId = '9a00000000000001';
+        const postEntered = makeGate();
+        const postRelease = makeGate();
+        let postCalls = 0;
+        let leaves = 0;
+        globalThis.fetch = async (url, init) => {
+          const u = String(url);
+          if (u.includes('/leave')) { leaves++; return jsonRes({ ok: true, data: {} }); }
+          if (init?.method === 'POST' && u.includes('/accept')) {
+            postCalls++;
+            postEntered.resolve();
+            await postRelease.promise;
+            return proto === 'hub'
+              ? jsonRes({ ok: true, data: { with: '小厦', petId: 'pet_xia', to: 'taibei', meet: 'xiamen', days: 2, note: '', mode: '' } })
+              : jsonRes({ ok: true, with: '小厦', to: 'taibei', meet: 'xiamen', days: 2, note: '', mode: '' });
+          }
+          if ((u.includes('/invite?') || u.includes('/v1/journey/invites?')) && !u.includes('mine=1')) {
+            const list = [{ id: invId, pet: '小厦', petId: 'pet_xia', from: 'xiamen', to: 'taibei', meet: 'xiamen', days: 2, note: '', pace: 1, mode: '' }];
+            return proto === 'hub' ? jsonRes({ ok: true, data: { list } }) : jsonRes({ ok: true, list });
+          }
+          return proto === 'hub' ? jsonRes({ ok: true, data: { pool: 1, mineTaken: 0, list: [] } }) : jsonRes({ ok: true, pool: 1, mineTaken: 0, list: [] });
+        };
+        try {
+          const nowRef = { cur: new Date('2026-12-20T02:00:00Z') };
+          const askPatch = entry === 'panel'
+            ? {
+                askSeq: 1,
+                ask: { askId: 'ask-k1', kind: 'accept', cityId: 'taibei', days: 2, inviteId: invId, withPet: '小厦', note: '', askedAt: nowRef.cur.toISOString(), pledgeInviteId: null, originPhase: 'home', originCityId: 'fuzhou', requireAskId: true },
+              }
+            : {};
+          const { world } = await bootWorld(dir, {
+            ...(proto === 'hub' ? { hubUrl: 'https://hub.test' } : { meetUrl: 'https://sight.test' }),
+            cfgPatch: { homeCity: '福州', departMode: 'auto', askBeforeDepart: entry === 'panel', moneyEnabled: true, budget: 0 },
+            nowRef,
+            statePatch: { phase: 'home', hereId: 'fuzhou', homeId: 'fuzhou', tripHomeId: 'fuzhou', spent: 0, ...askPatch },
+          });
+          world.bootedAt = nowRef.cur.getTime() - 10 * 60_000;
+          writeLifeAllowance(dir, nowRef.cur.getTime(), 5000);
+          let tickCallsOnConflict = 0;
+          const origTick = world.tick.bind(world);
+          world.tick = async (...a) => { tickCallsOnConflict++; return origTick(...a); };
+          const takeP = entry === 'tool'
+            ? toolOf(world, 'journey_accept').handler({ id: invId })
+            : world.webUi().invoke('now', 'answerAsk', [true, { askId: 'ask-k1', kind: 'accept', cityId: 'taibei', pledgeInviteId: null }]);
+          await postEntered.promise;
+          world.cfg.homeCity = '武夷山';
+          if (entry === 'panel') writeLifeBusy(dir, nowRef.cur.getTime(), 30, 5000);
+          postRelease.resolve();
+          const res = await takeP;
+          assert.equal(postCalls, 1);
+          if (entry === 'tool') assert.equal(res.outcome, 'accepted_conflict');
+          else assert.ok(res.askError && !res.askError.includes('实情是没成'), `${proto}/${entry}: 不得追加矛盾失败提示`);
+          assert.equal(tickCallsOnConflict, 0, `${proto}/${entry}: 冲突严禁自动补拍 tick`);
+          assert.equal(world.st.pledge?.inviteId, invId, `${proto}/${entry}: POST 后冲突须持久化保约`);
+          assert.equal(world.st.pledge?.autoPaused, true);
+          assert.equal(world.st.pledge?.arrivedAt, null);
+          assert.equal(world.st.pledge?.meetArrivedAt, null);
+          assert.equal(world.st.spent, 0);
+          assert.equal(leaves, 0);
+          world.stop();
 
-        // 重启后 budgets=5000 连续两拍仍停驶保约、零随机选城
-        const { world: w2 } = await bootWorld(dir, {
-          ...(proto === 'hub' ? { hubUrl: 'https://hub.test' } : { meetUrl: 'https://sight.test' }),
-          cfgPatch: { homeCity: '武夷山', departMode: 'auto', moneyEnabled: true, budget: 0 },
-          nowRef,
-        });
-        w2.bootedAt = nowRef.cur.getTime() - 10 * 60_000;
-        assert.equal(w2.st.pledge?.autoPaused, true);
-        await w2.tick();
-        await w2.tick();
-        assert.equal(w2.st.phase, 'home', `${proto}: 重启低档严禁随机发车`);
-        assert.equal(w2.st.spent, 0);
-        assert.equal(leaves, 0);
-        writeLifeAllowance(dir, nowRef.cur.getTime(), 8000);
-        await w2.tick();
-        assert.equal(w2.st.phase, 'traveling');
-        assert.equal(w2.st.leg?.toId, 'xiamen');
-        assert.equal(Boolean(w2.st.pledge?.autoPaused), false);
-        w2.stop();
-      } finally { rmSync(dir, { recursive: true, force: true }); }
+          // 重启后 budgets=5000 连续两拍仍停驶保约、pickNextLeg === 0
+          const { world: w2 } = await bootWorld(dir, {
+            ...(proto === 'hub' ? { hubUrl: 'https://hub.test' } : { meetUrl: 'https://sight.test' }),
+            cfgPatch: { homeCity: '武夷山', departMode: 'auto', moneyEnabled: true, budget: 0 },
+            nowRef,
+          });
+          w2.bootedAt = nowRef.cur.getTime() - 10 * 60_000;
+          assert.equal(w2.st.pledge?.autoPaused, true);
+          let pickCalls = 0;
+          const origPick = w2.pickNextLeg.bind(w2);
+          w2.pickNextLeg = (...a) => { pickCalls++; return origPick(...a); };
+          await w2.tick();
+          await w2.tick();
+          assert.equal(pickCalls, 0, `${proto}/${entry}: 重启暂停态严禁调用 pickNextLeg`);
+          assert.equal(w2.st.phase, 'home', `${proto}/${entry}: 重启低档严禁随机发车`);
+          assert.equal(w2.st.spent, 0);
+          assert.equal(leaves, 0);
+          writeLifeAllowance(dir, nowRef.cur.getTime(), 8000);
+          await w2.tick();
+          assert.equal(w2.st.phase, 'traveling');
+          assert.equal(w2.st.leg?.toId, 'xiamen');
+          assert.equal(Boolean(w2.st.pledge?.autoPaused), false);
+          w2.stop();
+        } finally { rmSync(dir, { recursive: true, force: true }); }
+      }
+
+      // 阻塞 1 回归（双协议）：POST 挂起转短忙，冲突推送挂起期间解除忙碌并跑 tick()，须保持 autoPaused、0 票 0 元
+      {
+        const dir = mkdtempSync(join(tmpdir(), `jr-358-r6-b1-${proto}-`));
+        const invId = '9a00000000000011';
+        const postEntered = makeGate();
+        const postRelease = makeGate();
+        const confEntered = makeGate();
+        const confRelease = makeGate();
+        let leaves = 0;
+        globalThis.fetch = async (url, init) => {
+          const u = String(url);
+          if (u.includes('/leave')) { leaves++; return jsonRes({ ok: true, data: {} }); }
+          if (init?.method === 'POST' && u.includes('/accept')) {
+            postEntered.resolve();
+            await postRelease.promise;
+            return proto === 'hub'
+              ? jsonRes({ ok: true, data: { with: '小厦', petId: 'pet_xia', to: 'taibei', meet: 'xiamen', days: 2, note: '', mode: '' } })
+              : jsonRes({ ok: true, with: '小厦', to: 'taibei', meet: 'xiamen', days: 2, note: '', mode: '' });
+          }
+          if ((u.includes('/invite?') || u.includes('/v1/journey/invites?')) && !u.includes('mine=1')) {
+            const list = [{ id: invId, pet: '小厦', petId: 'pet_xia', from: 'xiamen', to: 'taibei', meet: 'xiamen', days: 2, note: '', pace: 1, mode: '' }];
+            return proto === 'hub' ? jsonRes({ ok: true, data: { list } }) : jsonRes({ ok: true, list });
+          }
+          return proto === 'hub' ? jsonRes({ ok: true, data: { pool: 1, mineTaken: 0, list: [] } }) : jsonRes({ ok: true, pool: 1, mineTaken: 0, list: [] });
+        };
+        try {
+          const nowRef = { cur: new Date('2026-12-20T02:00:00Z') };
+          const world = new JourneyWorld({
+            cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '福州', ...(proto === 'hub' ? { hubUrl: 'https://hub.test' } : { meetUrl: 'https://sight.test' }), departMode: 'auto', moneyEnabled: true, budget: 0 },
+            dataDir: dir, botName: '大肥鱼', now: () => new Date(nowRef.cur.getTime()),
+          });
+          seedState(dir, { phase: 'home', hereId: 'fuzhou', homeId: 'fuzhou', tripHomeId: 'fuzhou', spent: 0 });
+          if (proto === 'hub') writeHubAuth(dir, 'https://hub.test', 'pet_b1', 'tok_b1', '大肥鱼');
+          else writeMeetId(dir);
+          writeLifeAllowance(dir, nowRef.cur.getTime(), 8000);
+          await world.start({
+            log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} },
+            pushEvent: async (e) => {
+              if (e.senderKey === `invite-accept-conflict-${invId}`) { confEntered.resolve(); await confRelease.promise; }
+              return { ...e, cursor: 1, blobs: [] };
+            },
+            pushDeferred() {}, store: {}, drainPendingEvents: async () => [], modelFacts: { accepts: () => false },
+          });
+          world.bootedAt = nowRef.cur.getTime() - 10 * 60_000;
+          const takeP = toolOf(world, 'journey_accept').handler({ id: invId });
+          await postEntered.promise;
+          writeLifeBusy(dir, nowRef.cur.getTime(), 30, 8000);
+          postRelease.resolve();
+          await confEntered.promise;
+          // 冲突推送挂起期间解除忙碌 → 跑 tick() 仍须被 pendingInviteNoticeIds 挡住（0 票 0 元保持 autoPaused）
+          writeLifeAllowance(dir, nowRef.cur.getTime(), 8000);
+          await world.tick();
+          assert.equal(world.st.phase, 'home', `${proto} 阻塞1: 冲突推送期并发 tick 严禁抢跑发车`);
+          assert.equal(world.st.leg, null);
+          assert.equal(world.st.spent, 0);
+          assert.equal(world.st.pledge?.autoPaused, true);
+          assert.equal(leaves, 0);
+          confRelease.resolve();
+          const res = await takeP;
+          assert.equal(res.outcome, 'accepted_conflict');
+          world.stop();
+        } finally { rmSync(dir, { recursive: true, force: true }); }
+      }
+
+      // 阻塞 2 回归（双协议）：POST 挂起期真调 journey_go_to('泉州') 并 tick() 落地成 staying，放行 POST 后 st.pledge 与磁盘均为 null
+      {
+        const dir = mkdtempSync(join(tmpdir(), `jr-358-r6-b2-${proto}-`));
+        const invId = '9a00000000000022';
+        const postEntered = makeGate();
+        const postRelease = makeGate();
+        let leaves = 0;
+        globalThis.fetch = async (url, init) => {
+          const u = String(url);
+          if (u.includes('/leave')) { leaves++; return jsonRes({ ok: true, data: {} }); }
+          if (init?.method === 'POST' && u.includes('/accept')) {
+            postEntered.resolve();
+            await postRelease.promise;
+            return proto === 'hub'
+              ? jsonRes({ ok: true, data: { with: '小厦', petId: 'pet_xia', to: 'taibei', meet: 'xiamen', days: 2, note: '', mode: '' } })
+              : jsonRes({ ok: true, with: '小厦', to: 'taibei', meet: 'xiamen', days: 2, note: '', mode: '' });
+          }
+          if ((u.includes('/invite?') || u.includes('/v1/journey/invites?')) && !u.includes('mine=1')) {
+            const list = [{ id: invId, pet: '小厦', petId: 'pet_xia', from: 'xiamen', to: 'taibei', meet: 'xiamen', days: 2, note: '', pace: 1, mode: '' }];
+            return proto === 'hub' ? jsonRes({ ok: true, data: { list } }) : jsonRes({ ok: true, list });
+          }
+          return proto === 'hub' ? jsonRes({ ok: true, data: { pool: 1, mineTaken: 0, list: [] } }) : jsonRes({ ok: true, pool: 1, mineTaken: 0, list: [] });
+        };
+        try {
+          const nowRef = { cur: new Date('2026-12-20T02:00:00Z') };
+          const { world } = await bootWorld(dir, {
+            ...(proto === 'hub' ? { hubUrl: 'https://hub.test' } : { meetUrl: 'https://sight.test' }),
+            cfgPatch: { homeCity: '福州', departMode: 'auto', moneyEnabled: true, budget: 0 },
+            nowRef,
+            statePatch: { phase: 'home', hereId: 'fuzhou', homeId: 'fuzhou', tripHomeId: 'fuzhou', spent: 0 },
+          });
+          world.bootedAt = nowRef.cur.getTime() - 10 * 60_000;
+          writeLifeAllowance(dir, nowRef.cur.getTime(), 8000);
+          const takeP = toolOf(world, 'journey_accept').handler({ id: invId });
+          await postEntered.promise;
+          const goRes = await toolOf(world, 'journey_go_to').handler({ city: '泉州' });
+          assert.ok(!goRes.isError, `${proto} 阻塞2: go_to 泉州应成功: ${goRes.text}`);
+          assert.equal(world.st.phase, 'traveling');
+          assert.equal(world.st.leg?.toId, 'quanzhou');
+          nowRef.cur = new Date(Date.parse(world.st.leg.arriveAt) + 60_000);
+          await world.tick();
+          assert.equal(world.st.phase, 'staying');
+          assert.equal(world.st.hereId, 'quanzhou');
+          postRelease.resolve();
+          const res = await takeP;
+          assert.equal(res.outcome, 'accepted_conflict');
+          assert.equal(world.st.pledge, null, `${proto} 阻塞2: 阶段已切换 staying，内存 pledge 必须为 null`);
+          assert.equal(new StateStore(dir).load('fuzhou').state.pledge, null, `${proto} 阻塞2: 磁盘 pledge 必须为 null`);
+          assert.equal(world.st.phase, 'staying');
+          assert.equal(world.st.hereId, 'quanzhou');
+          assert.equal(leaves, 0);
+          world.stop();
+        } finally { rmSync(dir, { recursive: true, force: true }); }
+      }
     }
 
-    // K2：兰州 8000 接显式「飞机」去西安 2 天，通知期降 5000 → 持久化 willingModeId='plane'、modeId=undefined，下拍仍 NO_FLY 停驶零扣款
+    // K2：兰州 8000 接显式「飞机」去西安 2 天，通知期降 5000 → 先拍再放（未决期 0 票 0 元）、leaves=0、willingModeId='plane'、modeId=undefined，恢复 8000 不强订飞机
     for (const proto of ['sight', 'hub']) {
       const dir = mkdtempSync(join(tmpdir(), `jr-358-r5k2-${proto}-`));
       const invId = '9b00000000000002';
       const noticeEntered = makeGate();
       const noticeRelease = makeGate();
+      let leaves = 0;
       globalThis.fetch = async (url, init) => {
         const u = String(url);
+        if (u.includes('/leave')) { leaves++; return jsonRes({ ok: true, data: {} }); }
         if (init?.method === 'POST' && u.includes('/accept')) {
           return proto === 'hub'
             ? jsonRes({ ok: true, data: { with: '小飞', petId: 'pet_f', to: 'xian', days: 2, note: '', mode: '飞机' } })
@@ -4984,13 +5132,19 @@ test('R5-K1-K2: POST 提交后冲突持久化 autoPaused + willingModeId 保留�
         world.bootedAt = nowRef.cur.getTime() - 10 * 60_000;
         const takeP = world.takeInvite(invId, true);
         await noticeEntered.promise;
+        // 先拍再放：通知未决期先跑 tick() 验 0 票 0 元
         writeLifeAllowance(dir, nowRef.cur.getTime(), 5000);
+        await world.tick();
+        assert.equal(world.st.phase, 'home', `${proto}: 通知未决期先拍 tick 严禁抢购票`);
+        assert.equal(world.st.leg, null);
+        assert.equal(world.st.spent, 0);
         noticeRelease.resolve();
         const res = await takeP;
         assert.equal(res.outcome, 'accepted_conflict');
         assert.equal(world.st.pledge?.autoPaused, true);
         assert.equal(world.st.pledge?.willingModeId, 'plane');
         assert.equal(world.st.pledge?.modeId, undefined, 'willingModeId 不得写入用户改签偏好 modeId');
+        assert.equal(leaves, 0);
         world.stop();
 
         // 冷启后预算仍 5000：recheckPausedPledge 必传 plane 并被 NO_FLY 拦住停驶
@@ -5014,18 +5168,33 @@ test('R5-K1-K2: POST 提交后冲突持久化 autoPaused + willingModeId 保留�
         await w2.tick();
         assert.equal(w2.st.phase, 'traveling');
         assert.equal(w2.st.leg?.toId, 'xian');
+        assert.equal(w2.st.pledge?.modeId, undefined, '恢复出发不得把 willingModeId 强写成 modeId');
         assert.equal(Boolean(w2.st.pledge?.autoPaused), false);
+        assert.equal(leaves, 0);
         w2.stop();
       } finally { rmSync(dir, { recursive: true, force: true }); }
     }
   } finally { globalThis.fetch = origFetch; }
 });
 
-test('R5-K3: 入口生病早退前 & 三类通知等待返回后补齐 syncLatestHome()，且冲突文案无「期间期间」', async () => {
+test('R5-K3: 入口生病早退前 & 全部四类通知等待返回后补齐 syncLatestHome()，只读零保存且无「期间期间」', async () => {
   const origFetch = globalThis.fetch;
   try {
+    const assertReadOnlyThree = async (world, expectedPlace, label) => {
+      const snap = await world.webUi().invoke('now', 'snapshot', []);
+      assert.equal(snap.place.id, expectedPlace, `${label}: snapshot.place.id`);
+      let roPersists = 0;
+      const origPersist = world.persist.bind(world);
+      world.persist = (...a) => { roPersists++; return origPersist(...a); };
+      try {
+        assert.equal((await world.webUi().invoke('invite', 'board', [])).here.id, expectedPlace, `${label}: board.here.id`);
+        assert.equal((await world.webUi().invoke('invite', 'plan', ['西安', ''])).here.id, expectedPlace, `${label}: plan.here.id`);
+        assert.equal(roPersists, 0, `${label}: 只读 board/plan 零保存`);
+      } finally { world.persist = origPersist; }
+    };
+
     for (const proto of ['sight', 'hub']) {
-      // 1. 入口生病 + 同时迁天水 → 零查单、rejected、三城与 now/board/plan 全为天水
+      // 1. 入口生病（走注册工具 journey_accept handler）+ 同时迁天水 → 零查单、rejected、三城与三读全为天水
       const d1 = mkdtempSync(join(tmpdir(), `jr-358-r5k3-sick-${proto}-`));
       let listCalls = 0;
       globalThis.fetch = async (url) => {
@@ -5039,22 +5208,193 @@ test('R5-K3: 入口生病早退前 & 三类通知等待返回后补齐 syncLates
           cfgPatch: { homeCity: '兰州', moneyEnabled: false }, nowRef,
           statePatch: { phase: 'home', hereId: 'lanzhou', homeId: 'lanzhou', tripHomeId: 'lanzhou' },
         });
-        writeLifeSick(dirEnsure(d1), nowRef.cur.getTime(), 30, 8000);
+        writeLifeSick(d1, nowRef.cur.getTime(), 30, 8000);
         world.cfg.homeCity = '天水';
-        const r = await world.takeInvite('9c00000000000001', true);
+        const r = await toolOf(world, 'journey_accept').handler({ id: '9c00000000000001' });
         assert.equal(r.outcome, 'rejected');
         assert.equal(listCalls, 0);
         assert.equal(world.st.homeId, 'tianshui');
         assert.equal(world.st.hereId, 'tianshui');
         assert.equal(world.st.tripHomeId, 'tianshui');
-        assert.equal((await world.webUi().invoke('now', 'snapshot', [])).place.id, 'tianshui');
-        assert.equal((await world.webUi().invoke('invite', 'board', [])).here.id, 'tianshui');
-        assert.equal((await world.webUi().invoke('invite', 'plan', ['西安', ''])).here.id, 'tianshui');
+        await assertReadOnlyThree(world, 'tianshui', `${proto}/sick`);
         world.stop();
       } finally { rmSync(d1, { recursive: true, force: true }); }
 
-      // 2. 通知后冲突提示等待期再迁天水（及 staying 迁北京）→ 返回前已同步且零「期间期间」
+      // 2. 全部四类通知等待出口迁址（ask-invite / invite-accept-conflict / invite-fail / invite-accept-push-conflict）× home & staying
       for (const phase of ['home', 'staying']) {
+        const originCity = phase === 'home' ? 'lanzhou' : 'tianshui';
+        const movedHomeCity = phase === 'home' ? '天水' : '北京';
+        const expectedPlace = 'tianshui';
+
+        // 2a. ask-invite 建卡推送等待期迁址
+        {
+          const d = mkdtempSync(join(tmpdir(), `jr-358-r6k3-ask-${proto}-${phase}-`));
+          const invId = '9d00000000000011';
+          const gIn = makeGate();
+          const gRel = makeGate();
+          globalThis.fetch = async (url) => {
+            const u = String(url);
+            if ((u.includes('/invite?') || u.includes('/v1/journey/invites?')) && !u.includes('mine=1')) {
+              const list = [{ id: invId, pet: '小周', petId: 'pet_z', from: 'xian', to: 'chengdu', days: 2, note: '', pace: 1, mode: '' }];
+              return proto === 'hub' ? jsonRes({ ok: true, data: { list } }) : jsonRes({ ok: true, list });
+            }
+            return proto === 'hub' ? jsonRes({ ok: true, data: { pool: 1, mineTaken: 0, list: [] } }) : jsonRes({ ok: true, pool: 1, mineTaken: 0, list: [] });
+          };
+          try {
+            const nowRef = { cur: new Date('2026-12-20T02:00:00Z') };
+            const world = new JourneyWorld({
+              cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '兰州', ...(proto === 'hub' ? { hubUrl: 'https://hub.test' } : { meetUrl: 'https://sight.test' }), departMode: 'ask_user', askBeforeDepart: true, moneyEnabled: false },
+              dataDir: d, botName: '大肥鱼', now: () => new Date(nowRef.cur.getTime()),
+            });
+            seedState(d, { phase, hereId: originCity, homeId: 'lanzhou', tripHomeId: 'lanzhou' });
+            if (proto === 'hub') writeHubAuth(d, 'https://hub.test', 'pet_k3a', 'tok_k3a', '大肥鱼');
+            else writeMeetId(d);
+            await world.start({
+              log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} },
+              pushEvent: async (e) => {
+                if (e.senderKey === `ask-invite-${invId}`) { gIn.resolve(); await gRel.promise; }
+                return { ...e, cursor: 1, blobs: [] };
+              },
+              pushDeferred() {}, store: {}, drainPendingEvents: async () => [], modelFacts: { accepts: () => false },
+            });
+            const p = toolOf(world, 'journey_accept').handler({ id: invId });
+            await gIn.promise;
+            world.cfg.homeCity = movedHomeCity;
+            gRel.resolve();
+            await p;
+            if (phase === 'home') {
+              assert.equal(world.st.homeId, 'tianshui');
+              assert.equal(world.st.hereId, 'tianshui');
+              assert.equal(world.st.tripHomeId, 'tianshui');
+            } else {
+              assert.equal(world.st.homeId, 'beijing');
+              assert.equal(world.st.hereId, 'tianshui');
+              assert.equal(world.st.tripHomeId, 'lanzhou');
+            }
+            await assertReadOnlyThree(world, expectedPlace, `${proto}/${phase}/ask-invite`);
+            world.stop();
+          } finally { rmSync(d, { recursive: true, force: true }); }
+        }
+
+        // 2b. invite-accept-conflict POST 冲突推送等待期迁址
+        {
+          const d = mkdtempSync(join(tmpdir(), `jr-358-r6k3-pc-${proto}-${phase}-`));
+          const invId = '9d00000000000012';
+          const postIn = makeGate();
+          const postRel = makeGate();
+          const gIn = makeGate();
+          const gRel = makeGate();
+          globalThis.fetch = async (url, init) => {
+            const u = String(url);
+            if (init?.method === 'POST' && u.includes('/accept')) {
+              postIn.resolve(); await postRel.promise;
+              return proto === 'hub'
+                ? jsonRes({ ok: true, data: { with: '小周', petId: 'pet_z', to: 'chengdu', days: 2, note: '', mode: '' } })
+                : jsonRes({ ok: true, with: '小周', to: 'chengdu', days: 2, note: '', mode: '' });
+            }
+            if ((u.includes('/invite?') || u.includes('/v1/journey/invites?')) && !u.includes('mine=1')) {
+              const list = [{ id: invId, pet: '小周', petId: 'pet_z', from: 'xian', to: 'chengdu', days: 2, note: '', pace: 1, mode: '' }];
+              return proto === 'hub' ? jsonRes({ ok: true, data: { list } }) : jsonRes({ ok: true, list });
+            }
+            return proto === 'hub' ? jsonRes({ ok: true, data: { pool: 1, mineTaken: 0, list: [] } }) : jsonRes({ ok: true, pool: 1, mineTaken: 0, list: [] });
+          };
+          try {
+            const nowRef = { cur: new Date('2026-12-20T02:00:00Z') };
+            const world = new JourneyWorld({
+              cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '兰州', ...(proto === 'hub' ? { hubUrl: 'https://hub.test' } : { meetUrl: 'https://sight.test' }), departMode: 'ask_user', askBeforeDepart: true, moneyEnabled: false },
+              dataDir: d, botName: '大肥鱼', now: () => new Date(nowRef.cur.getTime()),
+            });
+            seedState(d, {
+              phase, hereId: originCity, homeId: 'lanzhou', tripHomeId: 'lanzhou',
+              askSeq: 1, ask: { askId: 'ask-k3-pc', kind: 'accept', cityId: 'chengdu', days: 2, inviteId: invId, withPet: '小周', note: '', askedAt: nowRef.cur.toISOString(), pledgeInviteId: null, originPhase: phase, originCityId: originCity, requireAskId: true },
+            });
+            if (proto === 'hub') writeHubAuth(d, 'https://hub.test', 'pet_k3pc', 'tok_k3pc', '大肥鱼');
+            else writeMeetId(d);
+            await world.start({
+              log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} },
+              pushEvent: async (e) => {
+                if (e.senderKey === `invite-accept-conflict-${invId}`) { gIn.resolve(); await gRel.promise; }
+                return { ...e, cursor: 1, blobs: [] };
+              },
+              pushDeferred() {}, store: {}, drainPendingEvents: async () => [], modelFacts: { accepts: () => false },
+            });
+            const p = world.webUi().invoke('now', 'answerAsk', [true, { askId: 'ask-k3-pc', kind: 'accept', cityId: 'chengdu', pledgeInviteId: null }]);
+            await postIn.promise;
+            writeLifeBusy(d, nowRef.cur.getTime(), 30, 8000);
+            postRel.resolve();
+            await gIn.promise;
+            world.cfg.homeCity = movedHomeCity;
+            gRel.resolve();
+            const res = await p;
+            assert.equal(res.place.id, expectedPlace);
+            if (phase === 'home') {
+              assert.equal(world.st.homeId, 'tianshui');
+              assert.equal(world.st.hereId, 'tianshui');
+              assert.equal(world.st.tripHomeId, 'tianshui');
+            } else {
+              assert.equal(world.st.homeId, 'beijing');
+              assert.equal(world.st.hereId, 'tianshui');
+              assert.equal(world.st.tripHomeId, 'lanzhou');
+            }
+            await assertReadOnlyThree(world, expectedPlace, `${proto}/${phase}/invite-accept-conflict`);
+            world.stop();
+          } finally { rmSync(d, { recursive: true, force: true }); }
+        }
+
+        // 2c. W:3194-3201 invite-fail 通知等待期迁址
+        {
+          const d = mkdtempSync(join(tmpdir(), `jr-358-r6k3-fail-${proto}-${phase}-`));
+          const invId = '9d00000000000013';
+          const gIn = makeGate();
+          const gRel = makeGate();
+          globalThis.fetch = async (url) => {
+            const u = String(url);
+            if ((u.includes('/invite?') || u.includes('/v1/journey/invites?')) && !u.includes('mine=1')) {
+              return proto === 'hub' ? jsonRes({ ok: true, data: { list: [] } }) : jsonRes({ ok: true, list: [] });
+            }
+            return proto === 'hub' ? jsonRes({ ok: true, data: { pool: 1, mineTaken: 0, list: [] } }) : jsonRes({ ok: true, pool: 1, mineTaken: 0, list: [] });
+          };
+          try {
+            const nowRef = { cur: new Date('2026-12-20T02:00:00Z') };
+            const world = new JourneyWorld({
+              cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '兰州', ...(proto === 'hub' ? { hubUrl: 'https://hub.test' } : { meetUrl: 'https://sight.test' }), departMode: 'ask_user', askBeforeDepart: true, moneyEnabled: false },
+              dataDir: d, botName: '大肥鱼', now: () => new Date(nowRef.cur.getTime()),
+            });
+            seedState(d, {
+              phase, hereId: originCity, homeId: 'lanzhou', tripHomeId: 'lanzhou',
+              askSeq: 1, ask: { askId: 'ask-k3-fail', kind: 'accept', cityId: 'chengdu', days: 2, inviteId: invId, withPet: '小周', note: '', askedAt: nowRef.cur.toISOString(), pledgeInviteId: null, originPhase: phase, originCityId: originCity, requireAskId: true },
+            });
+            if (proto === 'hub') writeHubAuth(d, 'https://hub.test', 'pet_k3f', 'tok_k3f', '大肥鱼');
+            else writeMeetId(d);
+            await world.start({
+              log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} },
+              pushEvent: async (e) => {
+                if (e.senderKey === `invite-fail-${invId}`) { gIn.resolve(); await gRel.promise; }
+                return { ...e, cursor: 1, blobs: [] };
+              },
+              pushDeferred() {}, store: {}, drainPendingEvents: async () => [], modelFacts: { accepts: () => false },
+            });
+            const p = world.webUi().invoke('now', 'answerAsk', [true, { askId: 'ask-k3-fail', kind: 'accept', cityId: 'chengdu', pledgeInviteId: null }]);
+            await gIn.promise;
+            world.cfg.homeCity = movedHomeCity;
+            gRel.resolve();
+            const res = await p;
+            assert.equal(res.place.id, expectedPlace);
+            if (phase === 'home') {
+              assert.equal(world.st.homeId, 'tianshui');
+              assert.equal(world.st.hereId, 'tianshui');
+              assert.equal(world.st.tripHomeId, 'tianshui');
+            } else {
+              assert.equal(world.st.homeId, 'beijing');
+              assert.equal(world.st.hereId, 'tianshui');
+              assert.equal(world.st.tripHomeId, 'lanzhou');
+            }
+            await assertReadOnlyThree(world, expectedPlace, `${proto}/${phase}/invite-fail`);
+            world.stop();
+          } finally { rmSync(d, { recursive: true, force: true }); }
+        }
+
+        // 2d. invite-accept-push-conflict 通知后冲突提示等待期迁址 + 零「期间期间」
         const d2 = mkdtempSync(join(tmpdir(), `jr-358-r5k3-push-${proto}-${phase}-`));
         const invId = '9d00000000000002';
         const pushEntered = makeGate();
@@ -5082,8 +5422,8 @@ test('R5-K3: 入口生病早退前 & 三类通知等待返回后补齐 syncLates
             dataDir: d2, botName: '大肥鱼', now: () => new Date(nowRef.cur.getTime()),
           });
           seedState(d2, {
-            phase, hereId: phase === 'home' ? 'lanzhou' : 'tianshui', homeId: 'lanzhou', tripHomeId: 'lanzhou',
-            askSeq: 1, ask: { askId: 'ask-k3', kind: 'accept', cityId: 'chengdu', days: 2, inviteId: invId, withPet: '小周', note: '', askedAt: nowRef.cur.toISOString(), pledgeInviteId: null, originPhase: phase, originCityId: phase === 'home' ? 'lanzhou' : 'tianshui', requireAskId: true },
+            phase, hereId: originCity, homeId: 'lanzhou', tripHomeId: 'lanzhou',
+            askSeq: 1, ask: { askId: 'ask-k3', kind: 'accept', cityId: 'chengdu', days: 2, inviteId: invId, withPet: '小周', note: '', askedAt: nowRef.cur.toISOString(), pledgeInviteId: null, originPhase: phase, originCityId: originCity, requireAskId: true },
           });
           if (proto === 'hub') writeHubAuth(d2, 'https://hub.test', 'pet_k3', 'tok_k3', '大肥鱼');
           else writeMeetId(d2);
@@ -5102,11 +5442,11 @@ test('R5-K3: 入口生病早退前 & 三类通知等待返回后补齐 syncLates
           writeLifeSick(d2, nowRef.cur.getTime(), 30, 8000);
           pushRelease.resolve();
           await conflictEntered.promise;
-          world.cfg.homeCity = phase === 'home' ? '天水' : '北京';
+          world.cfg.homeCity = movedHomeCity;
           conflictRelease.resolve();
           const res = await p;
           assert.ok(res.askError && !res.askError.includes('期间期间'), '不得出现「期间期间」');
-          assert.equal(res.place.id, 'tianshui');
+          assert.equal(res.place.id, expectedPlace);
           if (phase === 'home') {
             assert.equal(world.st.homeId, 'tianshui');
             assert.equal(world.st.hereId, 'tianshui');
@@ -5116,6 +5456,7 @@ test('R5-K3: 入口生病早退前 & 三类通知等待返回后补齐 syncLates
             assert.equal(world.st.hereId, 'tianshui');
             assert.equal(world.st.tripHomeId, 'lanzhou');
           }
+          await assertReadOnlyThree(world, expectedPlace, `${proto}/${phase}/invite-accept-push-conflict`);
           world.stop();
         } finally { rmSync(d2, { recursive: true, force: true }); }
       }

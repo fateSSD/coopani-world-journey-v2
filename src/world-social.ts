@@ -2468,7 +2468,8 @@ export const socialMethods: Record<string, any> = {
 
     if (postMismatch) {
       if (postAtHome) this.skipHomeAutoThisTick = true;
-      // K1：无独立新约/新卡 B/既有行程/独立待办/冷却拒绝时，提交后冲突一次持久化暂停约，防下拍随机选城扣票。
+      // K1：无独立新约/新卡 B/既有行程/独立待办/冷却拒绝、且未切阶段或停留异城时，
+      // 提交后冲突一次持久化暂停约，防下拍随机选城扣票；落盘至冲突通知返回全程进 pendingInviteNoticeIds 防并发 tick 抢跑。
       const canPersistPaused = (
         postPhase !== 'traveling'
         && !this.st.returning
@@ -2476,41 +2477,49 @@ export const socialMethods: Record<string, any> = {
         && !this.st.pendingDepart
         && !postAskConflict
         && !(postHolding && postHolding.inviteId !== id)
+        && postAtHome === entryAtHome
+        && Boolean(postHere)
+        && (postAtHome || postHere!.id === entryHereId)
       );
-      if (canPersistPaused) {
-        const prevSt = this.st;
-        if (postHolding && postHolding.inviteId === id) {
-          this.st = {
-            ...this.st,
-            pledge: {
-              ...postHolding,
-              autoPaused: true,
-              ...(willingModeId && !postHolding.willingModeId ? { willingModeId } : {}),
-            },
-          };
-        } else {
-          const dateKey = localMoment(postNow, (postHere ?? postHome).tz).dateKey;
-          const nextPets = metPet(this.st.pets ?? {}, r.withPet, dateKey, 6);
-          const clearOldOrdinaryDepart = Boolean(
-            this.st.ask && this.st.ask.kind === 'depart' && !this.st.ask.pledgeInviteId,
-          );
-          this.st = {
-            ...this.st,
-            pledge: buildAcceptedPledge(true),
-            pets: nextPets,
-            claimedInvites: [...(this.st.claimedInvites ?? []), id].slice(-20),
-            ...(clearOldOrdinaryDepart ? { ask: null } : {}),
-          };
+      if (canPersistPaused) this.pendingInviteNoticeIds?.add(id);
+      try {
+        if (canPersistPaused) {
+          const prevSt = this.st;
+          if (postHolding && postHolding.inviteId === id) {
+            this.st = {
+              ...this.st,
+              pledge: {
+                ...postHolding,
+                autoPaused: true,
+                ...(willingModeId && !postHolding.willingModeId ? { willingModeId } : {}),
+              },
+            };
+          } else {
+            const dateKey = localMoment(postNow, (postHere ?? postHome).tz).dateKey;
+            const nextPets = metPet(this.st.pets ?? {}, r.withPet, dateKey, 6);
+            const clearOldOrdinaryDepart = Boolean(
+              this.st.ask && this.st.ask.kind === 'depart' && !this.st.ask.pledgeInviteId,
+            );
+            this.st = {
+              ...this.st,
+              pledge: buildAcceptedPledge(true),
+              pets: nextPets,
+              claimedInvites: [...(this.st.claimedInvites ?? []), id].slice(-20),
+              ...(clearOldOrdinaryDepart ? { ask: null } : {}),
+            };
+          }
+          if (this.persist() === false) this.st = prevSt;
         }
-        if (this.persist() === false) this.st = prevSt;
+        await this.push(
+          'journey.pledge',
+          `invite-accept-conflict-${id}`,
+          `刚刚接下了去${dest.name}的邀约，但等待期间状态已变化（位置、行程、忙碌生病、新约定、新卡片或拒绝冷却冲突）—— 已保留现有行程与卡片，不会擅自退团或自动发车，请手动核对处理。`,
+          'flush',
+        );
+        syncLatestHome();
+      } finally {
+        if (canPersistPaused) this.pendingInviteNoticeIds?.delete(id);
       }
-      await this.push(
-        'journey.pledge',
-        `invite-accept-conflict-${id}`,
-        `刚刚接下了去${dest.name}的邀约，但等待期间状态已变化（位置、行程、忙碌生病、新约定、新卡片或拒绝冷却冲突）—— 已保留现有行程与卡片，不会擅自退团或自动发车，请手动核对处理。`,
-        'flush',
-      );
-      syncLatestHome();
       return {
         text: `接约已提交，但等待期间状态已变化，存在冲突：已保留现有行程、约定与确认卡，未自动发车也未退团，请手动处理。`,
         isError: true,

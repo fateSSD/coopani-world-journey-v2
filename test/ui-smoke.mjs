@@ -1838,12 +1838,16 @@ test('前端产物：R5-K4 / H8 真实双协议 JourneyWorld.webUi() 与真实 L
               });
               const timers = [];
               let holdB1 = null;
-              let holdResyncBoard = null;
+              let holdB2 = null;
+              let holdB3 = null;
               let b1Entered = null;
               let b2Entered = null;
+              let b3Entered = null;
               let boardCallIdx = 0;
+              let planCallIdx = 0;
               const root = new FakeNode('div');
               const ctx = makeCtx(root, async (method, args) => {
+                if (method === 'plan') planCallIdx++;
                 const res = await world.webUi().invoke('invite', method, args ?? []);
                 if (method === 'board') {
                   boardCallIdx++;
@@ -1851,9 +1855,13 @@ test('前端产物：R5-K4 / H8 真实双协议 JourneyWorld.webUi() 与真实 L
                     const d = holdB1; holdB1 = null;
                     if (b1Entered) b1Entered.resolve();
                     await d.promise;
-                  } else if (boardCallIdx === 3 && holdResyncBoard) {
-                    const d = holdResyncBoard; holdResyncBoard = null;
+                  } else if (boardCallIdx === 3 && holdB2) {
+                    const d = holdB2; holdB2 = null;
                     if (b2Entered) b2Entered.resolve();
+                    await d.promise;
+                  } else if (boardCallIdx === 4 && holdB3) {
+                    const d = holdB3; holdB3 = null;
+                    if (b3Entered) b3Entered.resolve();
                     await d.promise;
                   }
                 }
@@ -1874,39 +1882,84 @@ test('前端产物：R5-K4 / H8 真实双协议 JourneyWorld.webUi() 与真实 L
               const go = root.find((n) => String(n.className).includes('jr-inv-go'));
               const status = root.find((n) => String(n.className).includes('jr-inv-status'));
               const planBox = root.find((n) => String(n.className).includes('jr-inv-plan'));
+              const mountSnap = {
+                disabled: go.disabled,
+                statusText: status.textContent,
+                statusTone: status.dataset.tone || '',
+                planText: planBox.text,
+              };
 
-              // 触发手动刷新（挂起 B1），P1 先回，期间输入成都并切换真实 Life 病休
+              // 触发手动刷新（挂起 B1），P1 先回；校验首包未到次包前画面不变
               const b1Wait = defer();
               b1Entered = defer();
               holdB1 = b1Wait;
               refreshBtn.handlers.click[0]();
               await b1Entered.promise;
+              await flush();
+              assert.equal(go.disabled, mountSnap.disabled, '首包 P1 已回次包 B1 未到前按钮不得半更新');
+              assert.equal(status.textContent, mountSnap.statusText);
+              assert.equal(status.dataset.tone || '', mountSnap.statusTone);
+              assert.equal(planBox.text, mountSnap.planText);
+
               writeLife(dir, nowMs, !startSick);
               toInput.value = '成都';
               toInput.handlers.input[0]();
               assert.equal(timers[0].ms, 350, '去抖间隔必须为 350ms');
 
-              // 补拉 B2 慢于旧 350ms 定时器：先放 B1 触发补拉配对（验证 dispose 或强触旧回调均不取消 B2/P2）
-              const b2Wait = defer();
-              b2Entered = defer();
-              holdResyncBoard = b2Wait;
-              b1Wait.resolve();
-              await b2Entered.promise;
-              if (editCount === 2) {
+              const label = `${proto}/${lang}/${startSick ? 'heal' : 'sicken'}/edits=${editCount}`;
+              if (editCount === 1) {
+                // 补拉 B2 慢于旧 350ms 定时器：先放 B1 触发补拉配对（验证 dispose 或强触旧回调均不取消 B2/P2）
+                const b2Wait = defer();
+                b2Entered = defer();
+                holdB2 = b2Wait;
+                b1Wait.resolve();
+                await b2Entered.promise;
+                for (const t of [...timers]) t.fn();
+                await flush();
+                assert.equal(boardCallIdx, 3, `${label}: 强触 T1 不得重拉 board`);
+                assert.equal(planCallIdx, 3, `${label}: 强触 T1 须被跳过，不得淘汰同版 P2`);
+                b2Wait.resolve();
+                await flush();
+                assert.equal(boardCallIdx, 3);
+                assert.equal(planCallIdx, 3);
+                // 快回后再次强触旧回调，仍须保持最新输入与真实 Life 门禁一致
+                for (const t of [...timers]) t.fn();
+                await flush();
+              } else {
+                // R6/K4：editCount=2 主分支 —— B2 先于 T2 返回触发 (B3, P3)，再挂起 B3 使其晚于 T2 返回
+                const b2Wait = defer();
+                b2Entered = defer();
+                holdB2 = b2Wait;
+                b1Wait.resolve();
+                await b2Entered.promise;
                 toInput.value = '重庆';
                 toInput.handlers.input[0]();
+                assert.equal(timers.length, 2);
+                const b3Wait = defer();
+                b3Entered = defer();
+                holdB3 = b3Wait;
+                b2Wait.resolve();
+                await b3Entered.promise;
+                await flush();
+                // 首包 P3 已回次包 B3 未到前画面保持挂载原态，不得半提交成都或重庆
+                assert.equal(go.disabled, mountSnap.disabled, `${label}: B3 未到前按钮不得半更新`);
+                assert.equal(status.textContent, mountSnap.statusText);
+                assert.equal(planBox.text, mountSnap.planText);
+                // 强触 T1/T2（宿主忽略 dispose）不得取消同版 B3/P3
+                for (const t of [...timers]) t.fn();
+                await flush();
+                assert.equal(boardCallIdx, 4, `${label}: 强触 T2 不得重拉 board`);
+                assert.equal(planCallIdx, 4, `${label}: 强触 T2 须被跳过，不得淘汰同版 P3`);
+                b3Wait.resolve();
+                await flush();
+                assert.equal(boardCallIdx, 4);
+                assert.equal(planCallIdx, 4);
+                // 快回后再次强触旧回调，仍须保持最新输入与真实 Life 门禁一致
+                for (const t of [...timers]) t.fn();
+                await flush();
               }
-              // 即使宿主未遵循 dispose() 强行触发排队旧回调，K4 也须保护同版 activePair 或按新版补拉
-              for (const t of [...timers]) t.fn();
-              await flush();
-              b2Wait.resolve();
-              await flush();
-              // 快回后再次强触旧回调，仍须保持最新输入与真实 Life 门禁一致
-              for (const t of [...timers]) t.fn();
-              await flush();
 
               const expectedDest = editCount === 2 ? '重庆' : '成都';
-              const label = `${proto}/${lang}/${startSick ? 'heal' : 'sicken'}/edits=${editCount}`;
               assert.match(planBox.text, new RegExp(`兰州 → ${expectedDest}`), `${label}: 须保留最新输入 ${expectedDest}`);
               const nowSick = !startSick;
               if (nowSick) {
@@ -1925,60 +1978,73 @@ test('前端产物：R5-K4 / H8 真实双协议 JourneyWorld.webUi() 与真实 L
       }
     }
 
-    // 真实 JourneyWorld.webUi() 有效输入下验证 posting 锁与预存失败回执跨打断刷新保留
-    const lkDir = mkdtempSync(join(tmpdir(), 'jr-ui-k4-lock-'));
-    const nowMs = Date.parse('2026-12-20T02:00:00Z');
-    let postHits = 0;
-    const postGate = defer();
-    writeFileSync(join(lkDir, 'journey-meet-uid.txt'), '0123456789abcdef01234567\n', 'utf8');
-    new StateStore(lkDir).save({ ...initialState('lanzhou'), phase: 'home', hereId: 'lanzhou', homeId: 'lanzhou', tripHomeId: 'lanzhou', restingUntil: null, homeAt: null });
-    writeLife(lkDir, nowMs, false);
-    globalThis.fetch = async (url, init) => {
-      if (init?.method === 'POST' && String(url).includes('/invite')) { postHits++; await postGate.promise; return new Response(JSON.stringify({ ok: false, error: '远端暂拒' }), { status: 500, headers: { 'content-type': 'application/json' } }); }
-      return new Response(JSON.stringify({ ok: true, pool: 1, mineTaken: 0, list: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
-    };
-    const lkWorld = new JourneyWorld({ cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '兰州', meetUrl: 'https://sight.test', moneyEnabled: false }, dataDir: lkDir, botName: '大肥鱼', now: () => new Date(nowMs) });
-    try {
-      await lkWorld.start({ log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} }, pushEvent: async (e) => ({ ...e, cursor: 1, blobs: [] }), pushDeferred() {}, store: {}, drainPendingEvents: async () => [], modelFacts: { accepts: () => false } });
-      let lkTimer = null;
-      const lkRoot = new FakeNode('div');
-      const lkCtx = makeCtx(lkRoot, (method, args) => lkWorld.webUi().invoke('invite', method, args ?? []));
-      lkCtx.panelId = 'invite';
-      lkCtx.timeout = (fn) => { lkTimer = fn; return { dispose() {} }; };
-      await bundle.panels.invite.mount(lkCtx);
-      await flush();
-      const lkTo = lkRoot.all((n) => n.tagName === 'INPUT')[0];
-      const lkRefresh = lkRoot.find((n) => n.dataset && n.dataset.action === 'refresh-invite');
-      const lkGo = lkRoot.find((n) => String(n.className).includes('jr-inv-go'));
-      const lkStatus = lkRoot.find((n) => String(n.className).includes('jr-inv-status'));
-      lkTo.value = '成都';
-      lkRefresh.handlers.click[0]();
-      await flush();
-      assert.equal(lkGo.disabled, false, '有效成都输入须可提交');
-      const lkIdleLabel = lkGo.textContent;
-      lkGo.handlers.click[0]();
-      await flush();
-      assert.equal(lkGo.disabled, true);
-      assert.notEqual(lkGo.textContent, lkIdleLabel, '提交期间按钮文案须切换为发布中');
-      lkRefresh.handlers.click[0]();
-      lkTo.value = '重庆';
-      lkTo.handlers.input[0]();
-      if (lkTimer) lkTimer();
-      lkGo.handlers.click[0]();
-      await flush();
-      assert.equal(lkGo.disabled, true, '打断刷新不得解除在途 posting 锁');
-      assert.equal(postHits, 1, '唯一 POST');
-      postGate.resolve();
-      await flush();
-      assert.equal(lkGo.textContent, lkIdleLabel, '提交结束后按钮文案须恢复');
-      const savedErr = lkStatus.textContent;
-      assert.ok(savedErr, '须写入失败回执');
-      writeLife(lkDir, nowMs, true);
-      lkRefresh.handlers.click[0]();
-      await flush();
-      assert.equal(lkStatus.textContent, savedErr, '预存失败回执跨病休刷新不得被冲掉');
-      assert.equal(lkGo.disabled, true);
-      lkWorld.stop();
-    } finally { rmSync(lkDir, { recursive: true, force: true }); }
+    // 真实双协议（sight & hub）JourneyWorld.webUi() 有效输入下验证 posting 锁与预存失败回执跨打断刷新保留
+    for (const lkProto of ['sight', 'hub']) {
+      const lkDir = mkdtempSync(join(tmpdir(), `jr-ui-k4-lock-${lkProto}-`));
+      const nowMs = Date.parse('2026-12-20T02:00:00Z');
+      let postHits = 0;
+      const postGate = defer();
+      if (lkProto === 'hub') {
+        writeFileSync(join(lkDir, 'coopanion-hub-auth.json'), JSON.stringify({
+          schema: 1, hubUrl: 'https://hub.test', petId: 'pet_lk', token: 'tok_lk', displayName: '大肥鱼', updatedAt: '2026-12-20T02:00:00Z',
+        }), 'utf8');
+      } else {
+        writeFileSync(join(lkDir, 'journey-meet-uid.txt'), '0123456789abcdef01234567\n', 'utf8');
+      }
+      new StateStore(lkDir).save({ ...initialState('lanzhou'), phase: 'home', hereId: 'lanzhou', homeId: 'lanzhou', tripHomeId: 'lanzhou', restingUntil: null, homeAt: null });
+      writeLife(lkDir, nowMs, false);
+      globalThis.fetch = async (url, init) => {
+        const u = String(url);
+        if (init?.method === 'POST' && (u.includes('/invite') || u.includes('/v1/journey/invites'))) {
+          postHits++;
+          await postGate.promise;
+          return new Response(JSON.stringify(lkProto === 'hub' ? { ok: false, error: { code: 'ERR', message: '远端暂拒' } } : { ok: false, error: '远端暂拒' }), { status: 500, headers: { 'content-type': 'application/json' } });
+        }
+        return new Response(JSON.stringify(lkProto === 'hub' ? { ok: true, data: { pool: 1, mineTaken: 0, list: [] } } : { ok: true, pool: 1, mineTaken: 0, list: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
+      };
+      const lkWorld = new JourneyWorld({ cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '兰州', ...(lkProto === 'hub' ? { hubUrl: 'https://hub.test' } : { meetUrl: 'https://sight.test' }), moneyEnabled: false }, dataDir: lkDir, botName: '大肥鱼', now: () => new Date(nowMs) });
+      try {
+        await lkWorld.start({ log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} }, pushEvent: async (e) => ({ ...e, cursor: 1, blobs: [] }), pushDeferred() {}, store: {}, drainPendingEvents: async () => [], modelFacts: { accepts: () => false } });
+        let lkTimer = null;
+        const lkRoot = new FakeNode('div');
+        const lkCtx = makeCtx(lkRoot, (method, args) => lkWorld.webUi().invoke('invite', method, args ?? []));
+        lkCtx.panelId = 'invite';
+        lkCtx.timeout = (fn) => { lkTimer = fn; return { dispose() {} }; };
+        await bundle.panels.invite.mount(lkCtx);
+        await flush();
+        const lkTo = lkRoot.all((n) => n.tagName === 'INPUT')[0];
+        const lkRefresh = lkRoot.find((n) => n.dataset && n.dataset.action === 'refresh-invite');
+        const lkGo = lkRoot.find((n) => String(n.className).includes('jr-inv-go'));
+        const lkStatus = lkRoot.find((n) => String(n.className).includes('jr-inv-status'));
+        lkTo.value = '成都';
+        lkRefresh.handlers.click[0]();
+        await flush();
+        assert.equal(lkGo.disabled, false, `${lkProto}: 有效成都输入须可提交`);
+        const lkIdleLabel = lkGo.textContent;
+        lkGo.handlers.click[0]();
+        await flush();
+        assert.equal(lkGo.disabled, true);
+        assert.notEqual(lkGo.textContent, lkIdleLabel, `${lkProto}: 提交期间按钮文案须切换为发布中`);
+        lkRefresh.handlers.click[0]();
+        lkTo.value = '重庆';
+        lkTo.handlers.input[0]();
+        if (lkTimer) lkTimer();
+        lkGo.handlers.click[0]();
+        await flush();
+        assert.equal(lkGo.disabled, true, `${lkProto}: 打断刷新不得解除在途 posting 锁`);
+        assert.equal(postHits, 1, `${lkProto}: 唯一 POST`);
+        postGate.resolve();
+        await flush();
+        assert.equal(lkGo.textContent, lkIdleLabel, `${lkProto}: 提交结束后按钮文案须恢复`);
+        const savedErr = lkStatus.textContent;
+        assert.ok(savedErr, `${lkProto}: 须写入失败回执`);
+        writeLife(lkDir, nowMs, true);
+        lkRefresh.handlers.click[0]();
+        await flush();
+        assert.equal(lkStatus.textContent, savedErr, `${lkProto}: 预存失败回执跨病休刷新不得被冲掉`);
+        assert.equal(lkGo.disabled, true);
+        lkWorld.stop();
+      } finally { rmSync(lkDir, { recursive: true, force: true }); }
+    }
   } finally { globalThis.fetch = origFetch; restore(); }
 });
