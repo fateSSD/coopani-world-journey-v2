@@ -692,6 +692,7 @@ test('他点了「好」但那条已经没了：必须说一句，不许静默',
       ask: {
         kind: 'accept', cityId: one.to, days: one.days, inviteId: one.id,
         withPet: one.pet, note: null, askedAt: NOW,
+        originPhase: 'staying', originCityId: 'xian',
       },
     };
     await world.answerAsk(true);
@@ -718,6 +719,7 @@ test('他点「好」的那一秒就该动身 —— 不许等他再刷 60 秒',
       ask: {
         kind: 'accept', cityId: one.to, days: one.days, inviteId: one.id,
         withPet: one.pet, note: null, askedAt: NOW,
+        originPhase: 'staying', originCityId: 'xian',
       },
     };
     await world.answerAsk(true);

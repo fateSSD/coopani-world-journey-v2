@@ -3285,11 +3285,15 @@ const panels = {
         let statusIsBoardBlock = false;
         let posting = false;
         let inputVersion = 0;
+        let refreshEpoch = 0;
+        let committedEpoch = 0;
+        let committedPlanVer = 0;
         let resyncDoneForPair = false;
         let lastBoardMeta = null;
         let lastPlanMeta = null;
         let boardSeq = 0;
         let planSeq = 0;
+        let activePair = null;
         const dayBox = el('div', 'jr-inv-chips');
         const modeBox = el('div', 'jr-inv-chips');
         const planBox = el('div', 'jr-inv-plan');
@@ -3370,43 +3374,103 @@ const panels = {
         };
 
         /*
-         * 统一轮次协调（F7 / B1）：
-         * 区分同轮双请求与后续输入，旧公告绝不覆盖新输入的有效预览，
-         * 也不凭旧公告较晚提交丢弃新预览；若两者地点/在家态冲突，合并重拉一次直至一致。
+         * 统一轮次协调（G6 / F7 / B1）：
+         * 刷新轮号 refreshEpoch 与用户输入 inputVersion 彻底分离。
+         * 同一刷新/重拉轮次并发拉取 board+plan 并配对原子提交，绝不拿本轮新 plan 与上一轮旧 board 判冲突丢弃；
+         * 独立输入引发的 B1 跨轮乱序仍触发最多一次配对重拉直至一致。
          */
         const val = (node) => String(node.value ?? '');
+        const metaOf = (x) => ({
+          atHome: (x && typeof x.atHome === 'boolean') ? x.atHome : null,
+          hereId: (x && x.here && typeof x.here.id === 'string') ? x.here.id : null,
+        });
         const metaConflict = (a, b) => Boolean(
           a && b && (
             (a.atHome !== null && b.atHome !== null && a.atHome !== b.atHome)
             || (a.hereId !== null && b.hereId !== null && a.hereId !== b.hereId)
           ),
         );
-        const triggerResync = () => {
-          if (resyncDoneForPair) return;
-          resyncDoneForPair = true;
-          void loadBoard(true);
-          refreshPlan();
+        const startPairedRefresh = (fromManual = true) => {
+          const epoch = ++refreshEpoch;
+          const ver = inputVersion;
+          const pair = { epoch, ver, fromManual, hasBoard: false, hasPlan: false, board: null, plan: null, planErr: null };
+          activePair = pair;
+          const tryCommit = () => {
+            if (epoch !== refreshEpoch || activePair !== pair) return;
+            if (!pair.hasBoard || !pair.hasPlan) return;
+            activePair = null;
+            // 若在途刷新期间发生了更新的用户输入，不用旧轮公告覆盖新输入 UI，改为重拉一次配对新轮。
+            if (pair.ver < inputVersion) {
+              if (!resyncDoneForPair) {
+                resyncDoneForPair = true;
+                void startPairedRefresh(false);
+              }
+              return;
+            }
+            const applyPlan = pair.ver >= committedPlanVer;
+            committedEpoch = Math.max(committedEpoch, epoch);
+            drawBoard(pair.board, epoch, pair.ver, true);
+            if (applyPlan) {
+              committedPlanVer = Math.max(committedPlanVer, pair.ver);
+              if (pair.planErr) {
+                planBox.replaceChildren(el('p', 'jr-inv-bad', why(T, pair.planErr)));
+                lastPlanOk = false;
+                syncGo();
+              } else {
+                const pm = metaOf(pair.plan);
+                lastPlanMeta = { ...pm, inputVer: pair.ver, epoch };
+                drawPlan(pair.plan);
+              }
+            }
+          };
+          const bSeq = ++boardSeq;
+          const pSeq = ++planSeq;
+          const bPromise = ctx.invoke('board')
+            .then((b) => {
+              if (bSeq !== boardSeq || epoch !== refreshEpoch) return;
+              pair.board = b;
+              pair.hasBoard = true;
+              tryCommit();
+            })
+            .catch((e) => {
+              if (bSeq !== boardSeq || epoch !== refreshEpoch) return;
+              pair.board = { ready: false, reason: why(T, e) };
+              pair.hasBoard = true;
+              tryCommit();
+            });
+          const pPromise = ctx.invoke('plan', [val(toInput).trim(), val(meetInput).trim()])
+            .then((p) => {
+              if (pSeq !== planSeq || epoch !== refreshEpoch) return;
+              pair.plan = p;
+              pair.hasPlan = true;
+              tryCommit();
+            })
+            .catch((e) => {
+              if (pSeq !== planSeq || epoch !== refreshEpoch) return;
+              pair.planErr = e;
+              pair.hasPlan = true;
+              tryCommit();
+            });
+          return Promise.all([bPromise, pPromise]);
         };
         const refreshPlan = () => {
           const seq = ++planSeq;
           const ver = inputVersion;
+          const epoch = refreshEpoch;
           ctx.invoke('plan', [val(toInput).trim(), val(meetInput).trim()])
             .then((p) => {
               if (seq !== planSeq) return;
-              const pAtHome = (p && typeof p.atHome === 'boolean') ? p.atHome : null;
-              const pHereId = (p && p.here && typeof p.here.id === 'string') ? p.here.id : null;
-              const pMeta = { atHome: pAtHome, hereId: pHereId, seq, inputVer: ver };
+              if (epoch < committedEpoch && ver <= committedPlanVer) return;
+              const pMeta = { ...metaOf(p), seq, inputVer: ver, epoch };
               if (lastBoardMeta && lastBoardMeta.inputVer > ver) return;
-              const sameVerConflict = Boolean(lastBoardMeta && lastBoardMeta.inputVer === ver && metaConflict(lastBoardMeta, pMeta));
-              if (sameVerConflict) {
-                triggerResync();
-                return;
-              }
-              const newerThanBoard = Boolean(lastBoardMeta && lastBoardMeta.inputVer < ver && metaConflict(lastBoardMeta, pMeta));
+              const boardStaleVsInput = Boolean(lastBoardMeta && lastBoardMeta.inputVer < ver && metaConflict(lastBoardMeta, pMeta));
+              const boardEpochConflict = Boolean(lastBoardMeta && lastBoardMeta.epoch === epoch && metaConflict(lastBoardMeta, pMeta));
               lastPlanMeta = pMeta;
+              committedPlanVer = Math.max(committedPlanVer, ver);
               drawPlan(p);
-              if (newerThanBoard) {
-                void loadBoard(false);
+              if ((boardStaleVsInput || boardEpochConflict) && !resyncDoneForPair) {
+                resyncDoneForPair = true;
+                void startPairedRefresh(false);
               }
             })
             .catch((e) => {
@@ -3450,14 +3514,15 @@ const panels = {
         boardBox.append(el('p', 'jr-inv-hint', T.inviteBoardHint));
         app.append(boardBox);
 
-        const drawBoard = (seq, ver, b, fromManualRefresh) => {
-          if (seq !== boardSeq) return;
+        const drawBoard = (b, epoch, ver, fromPaired) => {
+          if (epoch < committedEpoch) return;
           const nextBlock = (b && typeof b.canPost === 'string') ? b.canPost.trim() : '';
-          const nextAtHome = (b && typeof b.atHome === 'boolean') ? b.atHome : null;
-          const nextHereId = (b && b.here && typeof b.here.id === 'string') ? b.here.id : null;
-          const nextMeta = { atHome: nextAtHome, hereId: nextHereId, canPost: nextBlock, seq, inputVer: ver };
-          if (lastPlanMeta && lastPlanMeta.inputVer > ver) {
-            triggerResync();
+          const nextMeta = { ...metaOf(b), canPost: nextBlock, inputVer: ver, epoch };
+          if (!fromPaired && lastPlanMeta && lastPlanMeta.inputVer > ver) {
+            if (!resyncDoneForPair) {
+              resyncDoneForPair = true;
+              void startPairedRefresh(false);
+            }
             return;
           }
           const prevBlock = boardBlockReason;
@@ -3482,10 +3547,10 @@ const panels = {
             status.dataset.tone = '';
             statusIsBoardBlock = false;
           }
-          if (!fromManualRefresh && (changed || planConflict)) {
+          if (!fromPaired && (changed || planConflict)) {
             if (planConflict && !resyncDoneForPair) {
               resyncDoneForPair = true;
-              refreshPlan();
+              void startPairedRefresh(false);
             } else if (changed) {
               refreshPlan();
             }
@@ -3532,14 +3597,6 @@ const panels = {
           boardList.append(el('p', 'jr-inv-hint', T.inviteGoSee));
         };
 
-        const loadBoard = (fromManualRefresh = false) => {
-          const seq = ++boardSeq;
-          const ver = inputVersion;
-          return ctx.invoke('board')
-            .then((b) => drawBoard(seq, ver, b, fromManualRefresh))
-            .catch((e) => drawBoard(seq, ver, { ready: false, reason: why(T, e) }, fromManualRefresh));
-        };
-
         const post = async () => {
           if (posting) return;
           posting = true;
@@ -3560,8 +3617,7 @@ const panels = {
               mode = '';
               inputVersion++;
               resyncDoneForPair = false;
-              refreshPlan();
-              await loadBoard(true);
+              await startPairedRefresh(true);
             }
           } catch (e) {
             status.textContent = why(T, e);
@@ -3576,17 +3632,13 @@ const panels = {
         go.addEventListener('click', () => { void post(); }, { signal: ctx.signal });
         refreshBtn.addEventListener('click', () => {
           resyncDoneForPair = false;
-          void loadBoard(true);
-          refreshPlan();
+          void startPairedRefresh(true);
         }, { signal: ctx.signal });
 
         /*
-         * 开机那一下：先算「她现在在哪、默认碰头是哪儿」，再拉公告栏。
-         * 顺序有讲究 —— 两件事都打网络（board 那一条），并发发出去没必要，
-         * 而且 plan 是本地算的，先出字更像「已经在用」。
+         * 开机那一下：配对并发拉取「她现在在哪、默认碰头是哪儿」与公告栏，双包齐后原子提交。
          */
-        refreshPlan();
-        void loadBoard();
+        void startPairedRefresh(true);
       },
     },
 

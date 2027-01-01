@@ -1821,9 +1821,14 @@ export class StateStore {
       askNoInviteId: typeof r.askNoInviteId === 'string' && r.askNoInviteId.trim()
         ? r.askNoInviteId.trim().slice(0, 64)
         : null,
-      askSeq: Number.isFinite(Number(r.askSeq)) && Number(r.askSeq) > 0
-        ? Math.floor(Number(r.askSeq))
-        : 0,
+      askSeq: (() => {
+        const rawSeq = Number.isFinite(Number(r.askSeq)) && Number(r.askSeq) > 0
+          ? Math.floor(Number(r.askSeq))
+          : 0;
+        const hasRawAsk = Boolean(r.ask && typeof r.ask === 'object');
+        const hasAskNo = Boolean(isoOrNull(r.askNoAt)) || (typeof r.askNoInviteId === 'string' && Boolean(r.askNoInviteId.trim()));
+        return (hasRawAsk || hasAskNo) ? Math.max(1, rawSeq) : rawSeq;
+      })(),
       wishes: Array.isArray(r.wishes)
         ? (r.wishes as unknown[]).filter((x): x is string => typeof x === 'string' && !!cityById(x))
         : [],
@@ -1872,13 +1877,30 @@ export class StateStore {
               .map((x) => x.trim().slice(0, 64)),
           )].slice(0, 8)
           : undefined;
-        const rememberedPetIds = Array.isArray(o.rememberedPetIds)
+        const rawPets = r.pets && typeof r.pets === 'object'
+          ? (r.pets as Record<string, { times?: unknown } | undefined>)
+          : null;
+        const explicitRemembered = Array.isArray(o.rememberedPetIds)
           ? [...new Set(
             o.rememberedPetIds
               .filter((x): x is string => typeof x === 'string' && !!x.trim())
               .map((x) => x.trim().slice(0, 64)),
           )].slice(0, 16)
           : undefined;
+        // G5/P7：缺 rememberedPetIds 的旧档，仅将既有记忆库已印证 times>0 的历史成员迁入，避免误把纯在场名单当已记账。
+        const migratedRemembered = (() => {
+          if (explicitRemembered !== undefined || !withPetIds?.length || !rawPets) return undefined;
+          const namesArr = Array.isArray(o.withPets) && o.withPets.length
+            ? o.withPets.filter((x): x is string => typeof x === 'string').map((x) => x.trim())
+            : (typeof o.withPet === 'string' && o.withPet.trim() ? [o.withPet.trim()] : []);
+          const ids: string[] = [];
+          for (let i = 0; i < withPetIds.length; i++) {
+            const name = namesArr[i];
+            if (name && Number(rawPets[name]?.times) > 0) ids.push(withPetIds[i]);
+          }
+          return ids.length ? [...new Set(ids)].slice(0, 16) : undefined;
+        })();
+        const rememberedPetIds = explicitRemembered ?? migratedRemembered;
         const rawPc = o.partyCheck && typeof o.partyCheck === 'object'
           ? (o.partyCheck as Record<string, unknown>)
           : null;

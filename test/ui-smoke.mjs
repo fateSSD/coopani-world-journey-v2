@@ -1456,11 +1456,7 @@ test('前端产物：F7 跨 board/plan 双顺序乱序自愈（B1 延迟 vs P2 �
       assert.match(planBox.text, /兰州 → 成都/, `${order}: 路线必须显示兰州 → 成都`);
       assert.match(meetInput.placeholder, /目的地碰头/, `${order}: 必须显示在家碰头占位符`);
       assert.equal(status.textContent, '', `${order}: 过期阻塞状态必须清空`);
-      if (order === 'b1-first') {
-        assert.equal(status.dataset.tone, '', `${order}: 过期阻塞 tone 必须被清回空串`);
-      } else {
-        assert.equal(status.dataset.tone || '', '', `${order}: 延迟旧包不得写入 tone`);
-      }
+      assert.equal(status.dataset.tone || '', '', `${order}: tone 必须为空`);
     }
 
     // 发布互斥锁 + 失败回执保留
@@ -1560,5 +1556,161 @@ test('前端产物：F7 跨 board/plan 双顺序乱序自愈（B1 延迟 vs P2 �
     const rejAns = rejCalls.find((c) => c.method === 'answerAsk');
     assert.ok(rejAns);
     assert.deepEqual(rejAns.args, [false, { askId: 'ask-rej-1', kind: 'depart', cityId: 'xian', pledgeInviteId: null }]);
+  } finally { restore(); }
+});
+
+test('前端产物：R3 G6 (P1) 同态搬家西安↔兰州点一次刷新双顺序×双语全过 + 有效路线单改 canPost + 失败回执跨阻塞保留', async () => {
+  const restore = installDom();
+  try {
+    const bundle = (await import(`../dist/webui.js?invg6=${Date.now()}`)).default;
+    const defer = () => {
+      let resolve;
+      const promise = new Promise((r) => { resolve = r; });
+      return { promise, resolve };
+    };
+    const flush = async () => {
+      for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, 0));
+    };
+
+    for (const lang of ['zh', 'en']) {
+      for (const order of ['plan-first', 'board-first']) {
+        for (const dir of ['xian-to-lanzhou', 'lanzhou-to-xian']) {
+          const startHome = dir === 'xian-to-lanzhou' ? { id: 'xian', name: '西安' } : { id: 'lanzhou', name: '兰州' };
+          const nextHome = dir === 'xian-to-lanzhou' ? { id: 'lanzhou', name: '兰州' } : { id: 'xian', name: '西安' };
+          let curHome = startHome;
+          let queueMode = false;
+          const q = [];
+          const root = new FakeNode('div');
+          const ctx = makeCtx(root, (method) => {
+            const ok = curHome.id === 'lanzhou';
+            const boardPayload = {
+              ready: true, reason: '', here: curHome, pool: 1, mineTaken: 0, list: [], canPost: '', atHome: true,
+            };
+            const planPayload = {
+              here: curHome, meet: null, dest: { id: 'xian', name: '西安' },
+              nameProblem: '', meetProblem: '', meetReady: true,
+              legs: ok ? [{ label: '兰州 → 西安', km: 506, modes: ['火车'] }] : [],
+              ok, reason: ok ? '' : '就在西安', atHome: true,
+            };
+            if (queueMode) {
+              const d = defer();
+              q.push({ method, d, payload: method === 'board' ? boardPayload : planPayload });
+              return d.promise;
+            }
+            return Promise.resolve(method === 'board' ? boardPayload : planPayload);
+          });
+          ctx.language = lang;
+          ctx.panelId = 'invite';
+          await bundle.panels.invite.mount(ctx);
+          await flush();
+
+          const inputs = root.all((n) => n.tagName === 'INPUT');
+          const toInput = inputs[0];
+          const meetInput = inputs[1];
+          const refreshBtn = root.find((n) => n.dataset && n.dataset.action === 'refresh-invite');
+          const go = root.find((n) => String(n.className).includes('jr-inv-go'));
+          const status = root.find((n) => String(n.className).includes('jr-inv-status'));
+          const planBox = root.find((n) => String(n.className).includes('jr-inv-plan'));
+
+          toInput.value = '西安';
+          refreshBtn.handlers.click[0]();
+          await flush();
+          assert.equal(go.disabled, startHome.id !== 'lanzhou');
+
+          // 输入不变、仍在 home、公告无阻塞，只换城，只点一次刷新
+          curHome = nextHome;
+          queueMode = true;
+          refreshBtn.handlers.click[0]();
+          const bItem = q.find((x) => x.method === 'board');
+          const pItem = q.find((x) => x.method === 'plan');
+          assert.ok(bItem && pItem);
+          if (order === 'plan-first') {
+            pItem.d.resolve(pItem.payload);
+            await flush();
+            bItem.d.resolve(bItem.payload);
+          } else {
+            bItem.d.resolve(bItem.payload);
+            await flush();
+            pItem.d.resolve(pItem.payload);
+          }
+          await flush();
+
+          const label = `${lang}/${order}/${dir}`;
+          if (nextHome.id === 'lanzhou') {
+            assert.equal(go.disabled, false, `${label}: 搬家兰州点一次刷新必须立刻解锁`);
+            assert.match(planBox.text, /兰州 → 西安/, `${label}: 路线须为兰州 → 西安`);
+          } else {
+            assert.equal(go.disabled, true, `${label}: 搬回西安点一次刷新必须立刻锁定`);
+            assert.match(planBox.text, /就在西安/, `${label}: 须显示就在西安`);
+          }
+          assert.equal(status.textContent, '', `${label}: 状态栏应为空`);
+          assert.equal(status.dataset.tone || '', '', `${label}: tone 应为空`);
+          if (lang === 'en') assert.match(meetInput.placeholder, /meet at destination/i);
+          else assert.match(meetInput.placeholder, /目的地碰头/);
+        }
+      }
+    }
+
+    // T6: 起始有效路线下单独改 canPost（锁定 → 换理由 → 解除），以及失败回执跨阻塞/解除保留
+    let curBlock = '';
+    const t6Root = new FakeNode('div');
+    const t6Ctx = makeCtx(t6Root, (method) => {
+      if (method === 'board') {
+        return Promise.resolve({ ready: true, reason: '', here: { id: 'lanzhou', name: '兰州' }, pool: 1, mineTaken: 0, list: [], canPost: curBlock, atHome: true });
+      }
+      if (method === 'plan') {
+        return Promise.resolve({
+          here: { id: 'lanzhou', name: '兰州' }, meet: null, dest: { id: 'chengdu', name: '成都' },
+          nameProblem: '', meetProblem: '', meetReady: true,
+          legs: [{ label: '兰州 → 成都', km: 608, modes: ['火车'] }], ok: true, reason: '', atHome: true,
+        });
+      }
+      if (method === 'post') return Promise.resolve({ ok: false, text: '发布失败须保留' });
+      return Promise.resolve({});
+    });
+    t6Ctx.panelId = 'invite';
+    await bundle.panels.invite.mount(t6Ctx);
+    await flush();
+    const go = t6Root.find((n) => String(n.className).includes('jr-inv-go'));
+    const status = t6Root.find((n) => String(n.className).includes('jr-inv-status'));
+    const refreshBtn = t6Root.find((n) => n.dataset && n.dataset.action === 'refresh-invite');
+    assert.equal(go.disabled, false);
+
+    curBlock = '在路上';
+    refreshBtn.handlers.click[0]();
+    await flush();
+    assert.equal(go.disabled, true);
+    assert.equal(status.textContent, '在路上');
+    assert.equal(status.dataset.tone, 'bad');
+
+    curBlock = '打短工中';
+    refreshBtn.handlers.click[0]();
+    await flush();
+    assert.equal(go.disabled, true);
+    assert.equal(status.textContent, '打短工中');
+
+    curBlock = '';
+    refreshBtn.handlers.click[0]();
+    await flush();
+    assert.equal(go.disabled, false);
+    assert.equal(status.textContent, '');
+    assert.equal(status.dataset.tone, '');
+
+    go.handlers.click[0]();
+    await flush();
+    assert.equal(status.textContent, '发布失败须保留');
+    assert.equal(status.dataset.tone, 'bad');
+
+    curBlock = '又在路上';
+    refreshBtn.handlers.click[0]();
+    await flush();
+    assert.equal(go.disabled, true);
+    assert.equal(status.textContent, '发布失败须保留', '后续阻塞刷新不得覆盖失败回执');
+
+    curBlock = '';
+    refreshBtn.handlers.click[0]();
+    await flush();
+    assert.equal(go.disabled, false);
+    assert.equal(status.textContent, '发布失败须保留', '后续解除刷新不得清掉失败回执');
   } finally { restore(); }
 });
