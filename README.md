@@ -35,35 +35,35 @@
 |---|---|---|
 | `https://api.open-meteo.com/v1/forecast` | 全球免密钥实景天气（填高德 Key 时国内优先走高德） | 到站或换日时按城市缓存查询 |
 | `https://nominatim.openstreetmap.org/search` | 境外城市酒店兜底查询（仅内置 `data/hotel-facts.json` 未命中时） | 极低频按城缓存 |
-| `https://hub.cooppetsjourney.top/v1/releases` | 只读查询本扩展最新版本与更新亮点（超时自动回退 npm；自建私有碰面服不访问此地址） | 启动 1 次 + 每 3 小时（可在设置关闭 `updateNoticeEnabled`） |
-| `https://registry.npmjs.org/-/package/coopani-world-journey/dist-tags` | 版本号检查兜底 | 仅当上述清单不可达时触发 |
+| `https://hub.cooppetsjourney.top/v1/releases` | 只读查询本扩展最新版本与更新亮点（超时自动回退 npm；仅设自建私有碰面服时跳过此地址、直接查 npm） | 启动 1 次 + 每 3 小时（关闭 `updateNoticeEnabled` 仅停止播报，仍会执行版本查询） |
+| `https://registry.npmjs.org/-/package/coopani-world-journey/dist-tags` | 版本号检查兜底（或仅设私有碰面服时的默认检查源） | 上述清单不可达或仅设私有碰面服时触发 |
 
 以下联网能力**默认关闭**，仅在用户主动填写对应配置项后才启用：
-- **高德开放平台**（填写 `amapKey`）：国内昼夜天气、餐厅/酒店 POI 检索与公路里程估算；密钥经宿主 `ctx.storeSecret()` 托管至部署 `.env`（`JOURNEY_AMAP_KEY`，权限 `0600`），不留在 `config.json`。
-- **云端 / 本地生图服务**（填写 `imageApi` / `imageKey` / ComfyUI）：旅拍生图与测试出图；云端密钥经 `ctx.storeSecret()` 托管至部署 `.env`（`JOURNEY_IMAGE_KEY`）。
-- **Coopanion Hub 总服 / 自建碰面服**（填写 `hubUrl` 或 `meetUrl`）：位置心跳、同城偶遇、足迹、路标、邀约与信箱行程约定；Hub 令牌落盘在 `<dataDir>/coopanion-hub-auth.json`（POSIX 权限模式 `0600`）。
+- **高德开放平台**（填写 `amapKey`）：国内昼夜天气、餐厅/酒店 POI 检索与公路里程估算；密钥经宿主 `ctx.storeSecret()` 托管至部署 `.env`（`JOURNEY_AMAP_KEY`，权限 `0600`），仅在宿主写入并确认成功后才清空原配置项。
+- **云端 / 本地生图服务**（填写 `imageApi` / `imageKey` / ComfyUI）：旅拍生图与测试出图；云端密钥经 `ctx.storeSecret()` 托管至部署 `.env`（`JOURNEY_IMAGE_KEY`），写入确认成功后清空原配置项。
+- **Coopanion Hub 总服 / 自建碰面服**（填写 `hubUrl` 或 `meetUrl`）：位置心跳、同城偶遇、足迹、路标、邀约与信箱行程约定（可用功能以所连接服务为准，实时等伴状态需 Hub）；Hub 令牌落盘在 `<dataDir>/coopanion-hub-auth.json`（POSIX 权限模式 `0600`）。
 
 ---
 
 ## 数据存储与命名隔离
 
-本扩展的私有状态与缓存全部位于部署 `<dataDir>` 下并统一带 `journey-` 前缀（从旧版本升级时自动迁移旧档，占用/冲突场景按异常提示保守处理并记录迁移账本 `journey-migration.json`）：
+本扩展的私有状态与缓存全部位于部署 `<dataDir>` 下并统一带 `journey-` 前缀（从旧版本升级时自动迁移旧档，行程受阻、日记冲突与身份冲突场景会明确告警提示，并由 `journey-migration.json` 记录迁移与清空状态）：
 
 | 数据 | 路径 | 说明 |
 |---|---|---|
-| 行程实时状态 | `<dataDir>/journey-state.json` | 仅限本机（旧版 `state.json` 自动迁移） |
+| 行程实时状态 | `<dataDir>/journey-state.json` | 仅限本机（旧版 `state.json` 自动迁移；旧档不可读时暂停写入空新档并提示重试） |
 | 旅行记忆与足迹 | `<dataDir>/journey-travel-memory.json`（或同步盘目录） | 可放同步盘跨设备跟随（旧版 `travel-memory.json` 自动兼容读取并迁移） |
-| 旅行日记 | `<dataDir>/journey-diary/`（或同步盘目录） | 按月生成 Markdown（旧版 `diary/` 自动迁移） |
-| 相册索引 / 面板状态 / 同行记录 | `journey-photos.json`、`journey-ui.json`、`journey-party-log.json` | 本机轻量索引（旧版裸名自动迁移） |
+| 旅行日记 | `<dataDir>/journey-diary/`（或同步盘目录） | 按月生成 Markdown（旧版 `diary/` 逐文件增量补齐，同名异容双保留并告警） |
+| 相册索引 / 面板状态 / 同行记录 | `journey-photos.json`、`journey-ui.json`、`journey-party-log.json` | 本机轻量索引（同行记录本机保留最近 20 趟，纪念卡片联网按邀约编号查看） |
 | 地理与天气缓存 | `journey-poi-cache.json`、`journey-eatery-cache.json`、`journey-weather-cache.json` | 本地缓存减少外部请求（旧版自动迁移） |
-| 偏好记忆 / 碰面标识 / 迁移账本 / 提示词中心 | `journey-prefs.json`、`journey-meet-uid.txt`、`journey-migration.json`、`journey-prompt-editor/` | 碰面标识兼容期内同步维护新旧路径一致；迁移账本记录迁移/清空状态防止清空后旧档复活 |
+| 偏好记忆 / 碰面标识 / 迁移账本 / 提示词中心 | `journey-prefs.json`、`journey-meet-uid.txt`、`journey-migration.json`、`journey-prompt-editor/` | 碰面标识单边有值时尽量补齐另一侧，双边不同时保留两份、本扩展优先选新名并告警；迁移账本不可读时暂停旧档导入，清除前先确认落盘清空标记防重启复活 |
 | 版本检查与播报状态 | `version-check-coopani-world-journey.json`、`version-notice-coopani-world-journey.json` | 按包名隔离 |
 
 ---
 
 ## 可选跨扩展软联动清单（零硬依赖）
 
-本扩展**无运行依赖，不调用任何其他 World 扩展**（`package.json` 无任何 `cortico-world-*` 依赖、不调用他扩展面板或本机 HTTP 接口、不读取部署 `config.json`）。单独安装即可完整体验核心旅行；若同时安装了下列生态扩展，仅通过共享 `<dataDir>` 约定文件做可选软联动（含只读投影、票据投递与双向协议文件，任一扩展缺失或关闭时静默回落独立模式）：
+本扩展**无运行依赖，不调用任何其他 World 扩展**（`package.json` 无任何 `cortico-world-*` 依赖、不调用他扩展面板或本机 HTTP 接口、不读取部署 `config.json`）。单独安装即可完整体验核心旅行；若同时安装了下列生态扩展，仅通过共享 `<dataDir>` 约定文件做可选软联动（含只读投影、票据投递与双向协议文件；回落判定基于对应共享文件是否存在，缺失时静默回落独立模式）：
 
 | 协同扩展 | `<dataDir>` 约定文件 | 读写方向 | 联动内容 |
 |---|---|---|---|

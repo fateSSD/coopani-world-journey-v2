@@ -1577,6 +1577,12 @@ export class StateStore {
     let readTarget = this.file;
     let fallbackNotice: string | null = null;
     if (!existsSync(this.file)) {
+      if (this.migration.status === 'failed' && this.migration.ledgerUnreadable) {
+        // 迁移账本暂不可读：fail-closed 既不导入可能已清空的旧 state.json，也不写出空白新档遮盖老存档
+        this.migrationHoldProblem = this.migration.error
+          ?? '迁移账本（journey-migration.json）暂时不可读，已暂停旧档导入与空白新档落盘；请解除占用后重启重试。';
+        return { state: base, problem: this.migrationHoldProblem, migrationHold: true };
+      }
       if (this.migration.status === 'failed' && existsSync(this.legacyFile)) {
         // 旧档存在但迁往 journey-state.json 失败：先尝试只读旧档保住原行程；
         // 若旧档也彻底打不开（如 Windows 独占占用），暂停写入空新档，防止永久遮盖老存档。

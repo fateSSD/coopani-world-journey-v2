@@ -1078,6 +1078,8 @@ export class JourneyWorld implements World {
     this.migrationProblem = loaded.migrationHold ? loaded.problem : null;
     if (loaded.problem) host.log.warn(loaded.problem);
     if (this.diary.migrationNotice) host.log.warn(this.diary.migrationNotice);
+    if (this.photos.migrationNotice) host.log.warn(this.photos.migrationNotice);
+    if (this.travelMemory.migrationNotice) host.log.warn(this.travelMemory.migrationNotice);
     this.bootedAt = this.realNow().getTime();
     this.lastWithUser = Boolean(this.cfg.withUser);
     this.lastPayFromLife = Boolean(this.cfg.moneyEnabled && this.cfg.payFromLife !== false);

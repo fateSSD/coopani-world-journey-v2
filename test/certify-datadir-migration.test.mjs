@@ -38,14 +38,17 @@ function fakeHost(warns = []) {
 }
 
 /**
- * 在 Windows 上使用 .NET FileShare.None 持有真实独占文件锁；
- * 非 Windows 平台退化为 chmod 0o000 模拟不可读/不可迁移。
+ * 在 Windows 上使用 .NET FileStream 持有真实文件句柄：
+ * - `share = 'None'`（独占不可读写不可替换）
+ * - `share = 'Read'`（只读共享：可读但 Windows 上不可原子替换/重命名）
  */
-async function holdExclusiveLock(filePath) {
+async function holdFileHandle(filePath, mode = 'exclusive') {
   if (process.platform === 'win32') {
+    const access = mode === 'read-share' ? 'Read' : 'ReadWrite';
+    const share = mode === 'read-share' ? 'Read' : 'None';
     const script = [
       `$p = $env:JR_LOCK_PATH`,
-      `$fs = [System.IO.File]::Open($p, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)`,
+      `$fs = [System.IO.File]::Open($p, [System.IO.FileMode]::Open, [System.IO.FileAccess]::${access}, [System.IO.FileShare]::${share})`,
       `[Console]::Out.WriteLine('LOCKED')`,
       `[Console]::Out.Flush()`,
       `[void][Console]::In.ReadLine()`,
@@ -79,10 +82,18 @@ async function holdExclusiveLock(filePath) {
     };
   }
   const { chmodSync } = await import('node:fs');
-  chmodSync(filePath, 0o000);
+  chmodSync(filePath, mode === 'read-share' ? 0o444 : 0o000);
   return async () => {
     chmodSync(filePath, 0o644);
   };
+}
+
+async function holdExclusiveLock(filePath) {
+  return holdFileHandle(filePath, 'exclusive');
+}
+
+async function holdReadShareLock(filePath) {
+  return holdFileHandle(filePath, 'read-share');
 }
 
 test('老存档全部 10 项裸名文件/目录在启动后无损迁移至 journey-* 前缀', () => {
@@ -451,5 +462,184 @@ test('1.6 回归：meet-uid 全场景（旧名先存 / 新版首启双写一致 
     await wConf.stop?.();
   } finally {
     rmSync(dirConflict, { recursive: true, force: true });
+  }
+});
+
+test('1.1 回归（R4）：迁移账本被 FileShare.Read 占住不可替换时，清相册/清日记必须报错且不删现数据；释放后清空成功且连启两次为空', async () => {
+  const dir = makeTempDir();
+  let unlock = null;
+  try {
+    // 准备真实南京 state.json、新旧不同相册、新旧混合日记
+    writeFileSync(join(dir, 'state.json'), JSON.stringify({ ...initialState('chengdu'), hereId: 'nanjing', spent: 111 }, null, 2), 'utf8');
+    writeFileSync(join(dir, 'photos.json'), JSON.stringify([
+      { handle: 'log:old-pic', dateKey: '2026-01-05', cityId: 'nanjing', cityName: '南京', title: '旧', at: '2026-01-05T08:00:00Z' },
+    ]), 'utf8');
+    writeFileSync(join(dir, 'journey-photos.json'), JSON.stringify([
+      { handle: 'log:new-pic', dateKey: '2026-10-15', cityId: 'kyoto', cityName: '京都', title: '新', at: '2026-10-15T08:00:00Z' },
+    ]), 'utf8');
+    mkdirSync(join(dir, 'diary'), { recursive: true });
+    mkdirSync(join(dir, 'journey-diary'), { recursive: true });
+    writeFileSync(join(dir, 'diary', '2026-01.md'), '# 2026 年 1 月 · 旅行日记\n\n---\ndate: 2026-01-05\ncity: 南京\ncityId: nanjing\n---\n\n旧一月。\n', 'utf8');
+    writeFileSync(join(dir, 'journey-diary', '2026-01.md'), '# 2026 年 1 月 · 旅行日记\n\n---\ndate: 2026-01-05\ncity: 京都\ncityId: kyoto\n---\n\n新一月。\n', 'utf8');
+    const febText = '# 2026 年 2 月 · 旅行日记\n\n---\ndate: 2026-02-10\ncity: 大阪\ncityId: osaka\n---\n\n同二月。\n';
+    writeFileSync(join(dir, 'diary', '2026-02.md'), febText, 'utf8');
+    writeFileSync(join(dir, 'journey-diary', '2026-02.md'), febText, 'utf8');
+    writeFileSync(join(dir, 'diary', '2026-03.md'), '# 2026 年 3 月 · 旅行日记\n\n---\ndate: 2026-03-10\ncity: 奈良\ncityId: nara\n---\n\n仅旧三月。\n', 'utf8');
+
+    // 首次启动：由包内代码自然生成 journey-migration.json（含 state.migratedAt）
+    const w1 = new JourneyWorld({ cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '成都' }, dataDir: dir, botName: '大肥鱼' });
+    await w1.start(fakeHost());
+    assert.equal(w1.photos.list()[0]?.title, '新');
+    assert.equal(existsSync(join(dir, 'journey-migration.json')), true);
+    await w1.stop?.();
+
+    // 第二次启动：用真实 .NET FileAccess.Read / FileShare.Read 占住 journey-migration.json（可读不可替换）
+    const ledgerPath = join(dir, 'journey-migration.json');
+    unlock = await holdReadShareLock(ledgerPath);
+    const w2 = new JourneyWorld({ cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '成都' }, dataDir: dir, botName: '大肥鱼' });
+    await w2.start(fakeHost());
+    const parts = w2.webUi('zh').storage ?? [];
+    const clearPhotos = parts.find((p) => p.key === 'journey.photos').clear;
+    const clearDiary = parts.find((p) => p.key === 'journey.diary').clear;
+
+    // 账本不可替换时：必须明确抛错、严禁假报成功、严禁删除现数据
+    assert.throws(() => clearPhotos(), /journey-migration\.json/, '账本不可替换时清相册必须报错');
+    assert.equal(w2.photos.count(), 1, '中止清空后现相册不得被删');
+    assert.equal(w2.photos.list()[0]?.title, '新');
+    assert.equal(existsSync(join(dir, 'journey-photos.json')), true);
+
+    const diaryCountBefore = w2.diary.count();
+    assert.ok(diaryCountBefore >= 2);
+    assert.throws(() => clearDiary(), /journey-migration\.json/, '账本不可替换时清日记必须报错');
+    assert.equal(w2.diary.count(), diaryCountBefore, '中止清空后现日记不得被删');
+    assert.equal(existsSync(join(dir, 'diary', '2026-01.md')), true, '旧冲突副本原样留存');
+    await w2.stop?.();
+
+    // 释放只读共享句柄 -> 重试清空成功 -> 连续重启两次均为空，且旧冲突副本未靠删除掩盖
+    await unlock();
+    unlock = null;
+
+    const w3 = new JourneyWorld({ cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '成都' }, dataDir: dir, botName: '大肥鱼' });
+    await w3.start(fakeHost());
+    const parts3 = w3.webUi('zh').storage ?? [];
+    parts3.find((p) => p.key === 'journey.photos').clear();
+    parts3.find((p) => p.key === 'journey.diary').clear();
+    assert.equal(w3.photos.count(), 0);
+    assert.equal(w3.diary.count(), 0);
+    const ledgerAfter = JSON.parse(readFileSync(ledgerPath, 'utf8'));
+    assert.ok(ledgerAfter.categories.state?.migratedAt, '不得覆盖已有 state.migratedAt');
+    assert.ok(ledgerAfter.categories.photos?.clearedAt, '必须落盘 photos.clearedAt');
+    assert.ok(ledgerAfter.categories.diary?.clearedAt, '必须落盘 diary.clearedAt');
+    assert.equal(existsSync(join(dir, 'photos.json')), true, '旧 photos.json 保持原样留存');
+    assert.equal(existsSync(join(dir, 'diary', '2026-01.md')), true, '旧冲突日记保持原样留存');
+    await w3.stop?.();
+
+    for (let round = 1; round <= 2; round++) {
+      const wr = new JourneyWorld({ cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '成都' }, dataDir: dir, botName: '大肥鱼' });
+      await wr.start(fakeHost());
+      assert.equal(wr.photos.count(), 0, `第 ${round} 次重启相册必须保持为空`);
+      assert.equal(wr.diary.count(), 0, `第 ${round} 次重启日记必须保持为空`);
+      await wr.stop?.();
+    }
+  } finally {
+    if (unlock) await unlock();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('1.1 回归（R4）：清空落盘 clearedAt 后重启遇 FileShare.None 独占账本绝不导回旧档；释放连启两次为空且清后新增只见新数据', async () => {
+  const dir = makeTempDir();
+  let unlock = null;
+  try {
+    const unrelated = join(dir, 'user-keep.txt');
+    mkdirSync(join(dir, 'media'), { recursive: true });
+    const mediaFile = join(dir, 'media', 'orig-pic.png');
+    writeFileSync(unrelated, 'do-not-touch', 'utf8');
+    writeFileSync(mediaFile, 'RAW_PNG_BYTES', 'utf8');
+
+    writeFileSync(join(dir, 'state.json'), JSON.stringify({ ...initialState('chengdu'), hereId: 'nanjing', spent: 222 }, null, 2), 'utf8');
+    writeFileSync(join(dir, 'photos.json'), JSON.stringify([
+      { handle: 'log:legacy-old', dateKey: '2026-01-01', cityId: 'nanjing', cityName: '南京', title: '旧相片', at: '2026-01-01T00:00:00Z' },
+    ]), 'utf8');
+    writeFileSync(join(dir, 'journey-photos.json'), JSON.stringify([
+      { handle: 'log:curr-pic', dateKey: '2026-10-15', cityId: 'kyoto', cityName: '京都', title: '当前相片', at: '2026-10-15T00:00:00Z' },
+    ]), 'utf8');
+    mkdirSync(join(dir, 'diary'), { recursive: true });
+    mkdirSync(join(dir, 'journey-diary'), { recursive: true });
+    writeFileSync(join(dir, 'diary', '2026-01.md'), '# 2026 年 1 月 · 旅行日记\n\n---\ndate: 2026-01-01\ncity: 南京\ncityId: nanjing\n---\n\n旧一月日记。\n', 'utf8');
+    writeFileSync(join(dir, 'journey-diary', '2026-01.md'), '# 2026 年 1 月 · 旅行日记\n\n---\ndate: 2026-01-01\ncity: 京都\ncityId: kyoto\n---\n\n新一月日记。\n', 'utf8');
+
+    // 1. 正常清空并落盘 clearedAt（旧裸名文件保留在盘上）
+    const w1 = new JourneyWorld({ cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '成都' }, dataDir: dir, botName: '大肥鱼' });
+    await w1.start(fakeHost());
+    const p1 = w1.webUi('zh').storage ?? [];
+    p1.find((p) => p.key === 'journey.photos').clear();
+    p1.find((p) => p.key === 'journey.diary').clear();
+    await w1.stop?.();
+
+    const ledgerPath = join(dir, 'journey-migration.json');
+    const beforeLock = JSON.parse(readFileSync(ledgerPath, 'utf8'));
+    assert.ok(beforeLock.categories.photos?.clearedAt);
+    assert.ok(beforeLock.categories.diary?.clearedAt);
+
+    // 2. 下次启动时独占 journey-migration.json（FileShare.None）-> 必须 fail-closed 绝不导回旧相册与旧一月日记
+    unlock = await holdExclusiveLock(ledgerPath);
+    const warns = [];
+    const wLocked = new JourneyWorld({ cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '成都' }, dataDir: dir, botName: '大肥鱼' });
+    await wLocked.start(fakeHost(warns));
+    assert.equal(wLocked.photos.count(), 0, '账本不可读时绝不能导回旧相册');
+    assert.equal(existsSync(join(dir, 'journey-photos.json')), false, '账本不可读时绝不能把旧 photos.json 搬回新名');
+    assert.equal(wLocked.diary.count(), 0, '账本不可读时绝不能导回旧一月日记');
+    assert.ok(warns.some((m) => m.includes('journey-migration.json')), '应输出明确告警提示重试');
+    assert.ok(wLocked.worldLamps().some((l) => l.label === '存档迁移' && l.state === 'error'), '状态灯应告警');
+    assert.ok(wLocked.worldLamps().some((l) => l.label === '日记' && l.state === 'error'), '日记灯应告警');
+    await wLocked.stop?.();
+
+    // 3. 释放独占句柄 -> 连启两轮仍全部为空
+    await unlock();
+    unlock = null;
+    for (let round = 1; round <= 2; round++) {
+      const wr = new JourneyWorld({ cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '成都' }, dataDir: dir, botName: '大肥鱼' });
+      await wr.start(fakeHost());
+      assert.equal(wr.photos.count(), 0, `释放后第 ${round} 轮重启相册为空`);
+      assert.equal(wr.diary.count(), 0, `释放后第 ${round} 轮重启日记为空`);
+      await wr.stop?.();
+    }
+
+    // 4. 清空后再新增新照片与新日记 -> 连续重启两次只见新数据、无旧内容回流，无关档案与媒体原封不动
+    const wAdd = new JourneyWorld({ cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '成都' }, dataDir: dir, botName: '大肥鱼' });
+    await wAdd.start(fakeHost());
+    wAdd.photos.add({
+      handle: 'log:fresh-after-clear',
+      cityId: 'osaka',
+      cityName: '大阪',
+      dateKey: '2026-04-10',
+      title: '清后新拍',
+      spot: '道顿堀',
+      at: '2026-04-10T12:00:00Z',
+    });
+    wAdd.diary.write({
+      dateKey: '2026-04-10',
+      cityId: 'osaka',
+      cityName: '大阪',
+      body: '清后新写的一篇大阪日记。',
+    });
+    await wAdd.stop?.();
+
+    for (let round = 1; round <= 2; round++) {
+      const wCheck = new JourneyWorld({ cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '成都' }, dataDir: dir, botName: '大肥鱼' });
+      await wCheck.start(fakeHost());
+      assert.equal(wCheck.photos.count(), 1, `新增后第 ${round} 轮只见 1 张新图`);
+      assert.equal(wCheck.photos.list()[0]?.handle, 'log:fresh-after-clear');
+      assert.equal(wCheck.diary.count(), 1, `新增后第 ${round} 轮只见 1 篇新日记`);
+      assert.equal(wCheck.diary.read('2026-01-01'), null, '旧一月日记绝不回流');
+      assert.ok(wCheck.diary.read('2026-04-10')?.body.includes('清后新写'));
+      assert.equal(readFileSync(unrelated, 'utf8'), 'do-not-touch');
+      assert.equal(readFileSync(mediaFile, 'utf8'), 'RAW_PNG_BYTES');
+      await wCheck.stop?.();
+    }
+  } finally {
+    if (unlock) await unlock();
+    rmSync(dir, { recursive: true, force: true });
   }
 });

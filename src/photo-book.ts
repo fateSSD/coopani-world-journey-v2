@@ -20,7 +20,7 @@ import {
   existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { migrateLegacyFile } from './data-migration.ts';
+import { migrateLegacyFile, type FileMigrationResult } from './data-migration.ts';
 
 /**
  * 这张照片的提示词执行回执（IPC/1 P6）。
@@ -134,14 +134,24 @@ export class PhotoBook {
   private readonly file: string;
   private items: PhotoRecord[] = [];
   private gen = 0;
+  private readonly migrationResult: FileMigrationResult;
 
   constructor(private readonly dir: string) {
     this.file = join(dir, 'journey-photos.json');
-    migrateLegacyFile(this.file, join(dir, 'photos.json'), {
+    this.migrationResult = migrateLegacyFile(this.file, join(dir, 'photos.json'), {
       dataDir: dir,
       category: 'photos',
     });
     this.load();
+  }
+
+  get migration(): FileMigrationResult {
+    return this.migrationResult;
+  }
+
+  get migrationNotice(): string | null {
+    if (this.migrationResult.status !== 'failed') return null;
+    return this.migrationResult.error ?? '旧相册索引迁移暂未完成，请解除文件占用后重启重试。';
   }
 
   /** 当前图鉴代数（每次 clear() 自增，用于拦截在途生图跨清理写回）。 */

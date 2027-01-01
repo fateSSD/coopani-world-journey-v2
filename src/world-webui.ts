@@ -264,13 +264,14 @@ export const webUiMethods: Record<string, any> = {
             return existsSync(fp) ? `${Math.max(1, Math.ceil(statSync(fp).size / 1024))} KB（${this.st.phase}）` : '未生成';
           },
           clear: () => {
+            const mark = markMigrationCleared(this.opts.dataDir, 'state', this.realNow());
+            if (!mark.ok) {
+              throw new Error(`无法写入清空标记（journey-migration.json 不可写：${mark.error ?? '未知错误'}），已中止清除行程状态，请解除占用后重试。`);
+            }
             const fp = join(this.opts.dataDir, 'journey-state.json');
             if (existsSync(fp)) unlinkSync(fp);
-            const legacyFp = join(this.opts.dataDir, 'state.json');
-            if (existsSync(legacyFp)) unlinkSync(legacyFp);
             const pubFp = join(this.opts.dataDir, PUBLIC_FILE);
             if (existsSync(pubFp)) unlinkSync(pubFp);
-            markMigrationCleared(this.opts.dataDir, 'state', this.realNow());
             this.store.clearMigrationHold();
             this.migrationProblem = null;
             const home = this.resolveHome().city;
@@ -300,9 +301,12 @@ export const webUiMethods: Record<string, any> = {
           note: '清空扩展内相册记录索引（宿主媒体库中的原图文件不受影响）。',
           stat: () => `${this.photos.count()} 张`,
           clear: () => {
+            const mark = markMigrationCleared(this.opts.dataDir, 'photos', this.realNow());
+            if (!mark.ok) {
+              throw new Error(`无法写入清空标记（journey-migration.json 不可写：${mark.error ?? '未知错误'}），已中止清除旅途相册索引，请解除占用后重试。`);
+            }
             this.photoGeneration += 1;
             this.photos.clear();
-            markMigrationCleared(this.opts.dataDir, 'photos', this.realNow());
             return '已清除旅途相册索引。';
           },
         },
@@ -315,8 +319,11 @@ export const webUiMethods: Record<string, any> = {
           note: '不可逆删除所有旅行日记 .md 文件。',
           stat: () => `${this.diary.count()} 天`,
           clear: () => {
+            const mark = markMigrationCleared(this.opts.dataDir, 'diary', this.realNow());
+            if (!mark.ok) {
+              throw new Error(`无法写入清空标记（journey-migration.json 不可写：${mark.error ?? '未知错误'}），已中止清理旅行日记，请解除占用后重试。`);
+            }
             const n = this.diary.clearAll();
-            markMigrationCleared(this.opts.dataDir, 'diary', this.realNow());
             return `已清理 ${n} 份旅行日记文件。`;
           },
         },
@@ -329,8 +336,11 @@ export const webUiMethods: Record<string, any> = {
           note: '清除曾到访城市、想去清单、花销累计与旅伴印象记录。',
           stat: () => `${this.st.everVisited.length} 城 / ${this.st.wishes.length} 心愿`,
           clear: () => {
+            const mark = markMigrationCleared(this.opts.dataDir, 'travelMemory', this.realNow());
+            if (!mark.ok) {
+              throw new Error(`无法写入清空标记（journey-migration.json 不可写：${mark.error ?? '未知错误'}），已中止清除旅行足迹与记忆，请解除占用后重试。`);
+            }
             this.travelMemory.clear();
-            markMigrationCleared(this.opts.dataDir, 'travelMemory', this.realNow());
             this.st = {
               ...this.st,
               everVisited: [],
@@ -464,8 +474,13 @@ export const webUiMethods: Record<string, any> = {
       : { label: '听歌', state: 'offline', hint: '没在放歌，或者没装「一起听歌」。没放歌时灰的是正常的，不用管', };
 
     const lamps: WorldLamp[] = [weather, diary, photo, music];
-    if (this.migrationProblem) {
-      lamps.push({ label: '存档迁移', state: 'error', hint: this.migrationProblem });
+    const migIssues = [
+      this.migrationProblem,
+      this.photos.migrationNotice,
+      this.travelMemory.migrationNotice,
+    ].filter((x): x is string => Boolean(x));
+    if (migIssues.length > 0) {
+      lamps.push({ label: '存档迁移', state: 'error', hint: migIssues.join('；') });
     }
     const hubRaw = resolveEffectiveHubUrl(this.cfg);
     if (hubRaw) {

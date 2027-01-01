@@ -1,6 +1,21 @@
-# 锁定跨平台纯 LF 换行，确保 Windows/Linux 下 git archive 与 npm pack 产出的 ENV_PROMPT.md 与 describe.json 字节一致
-ENV_PROMPT.md text eol=lf
-describe.json text eol=lf
-README.md text eol=lf
-CHANGELOG.md text eol=lf
-test/fixtures/ipc1/**/*.json text eol=lf
+# 锁定全仓文本文件为纯 LF 换行，确保 Windows/Linux 下 git archive 与 npm pack 产出字节与散列完全一致
+*.ts text eol=lf
+*.js text eol=lf
+*.mjs text eol=lf
+*.cjs text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+*.css text eol=lf
+*.html text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.txt text eol=lf
+LICENSE text eol=lf
+.gitattributes text eol=lf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.ico binary
+*.gif binary

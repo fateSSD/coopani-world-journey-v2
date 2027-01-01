@@ -177,6 +177,11 @@ export class DiaryStore {
       category: 'diary',
     });
     const parts: string[] = [];
+    if (this.migrationResult.ledgerUnreadable && this.migrationResult.error) {
+      parts.push(this.migrationResult.error);
+    } else if (this.migrationResult.status === 'failed' && this.migrationResult.failedFiles.length === 0 && this.migrationResult.error) {
+      parts.push(`旧日记目录迁移失败（将在下次启动重试）：${this.migrationResult.error}`);
+    }
     if (this.migrationResult.failedFiles.length > 0) {
       parts.push(`以下旧日记暂未能迁入（将在下次启动继续补齐）：${this.migrationResult.failedFiles.join('、')}`);
     }

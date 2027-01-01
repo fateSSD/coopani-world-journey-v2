@@ -31,7 +31,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { migrateLegacyFile } from './data-migration.ts';
+import { migrateLegacyFile, type FileMigrationResult } from './data-migration.ts';
 
 /**
  * 对某个伙伴的印象 —— 一起走过几次、上次什么时候、她怎么看这个人。
@@ -377,13 +377,23 @@ export class TravelMemoryStore {
   /** 跟着人走的那份（同步盘）。空 = 没配，只在本机。 */
   private dir = '';
   private readonly local: string;
+  private readonly migrationResult: FileMigrationResult;
 
   constructor(dataDir: string) {
     this.local = join(dataDir, FILE);
-    migrateLegacyFile(this.local, join(dataDir, LEGACY_FILE), {
+    this.migrationResult = migrateLegacyFile(this.local, join(dataDir, LEGACY_FILE), {
       dataDir,
       category: 'travelMemory',
     });
+  }
+
+  get migration(): FileMigrationResult {
+    return this.migrationResult;
+  }
+
+  get migrationNotice(): string | null {
+    if (this.migrationResult.status !== 'failed') return null;
+    return this.migrationResult.error ?? '旧旅行记忆文件迁移暂未完成，请解除文件占用后重启重试。';
   }
 
   /**
@@ -402,7 +412,8 @@ export class TravelMemoryStore {
    * 彻底清理本机与同步盘目录中的旅行记忆文件（含冲突副本，不吞删除异常）。
    */
   clear(): void {
-    const targets = new Set<string>([this.local, join(this.local, '..', LEGACY_FILE)]);
+    // 本机根目录不删旧裸名 travel-memory.json（防复活由 journey-migration.json 的 clearedAt 保证）
+    const targets = new Set<string>([this.local]);
     if (this.dir) {
       targets.add(join(this.dir, FILE));
       targets.add(join(this.dir, LEGACY_FILE));
