@@ -206,6 +206,8 @@ export interface Pledge {
   /** 单 37：同行期间当前住宿房型（换房/回滚同步刷新）。 */
   readonly roomTypeId?: string;
   readonly modeId?: ModeId;
+  /** K2：接约时对方显式填写的交通方式标准化附注，仅供暂停恢复的意愿复核使用（绝不用于强买飞机票）。 */
+  readonly willingModeId?: ModeId;
 }
 
 /**
@@ -1868,6 +1870,7 @@ export class StateStore {
           : null;
         // 认不出的走法当「没点名」—— 动身时她自己挑，比卡在一个已删掉的 modeId 上好。
         const modeId = typeof o.modeId === 'string' && modeById(o.modeId as ModeId) ? o.modeId as ModeId : undefined;
+        const willingModeId = typeof o.willingModeId === 'string' && modeById(o.willingModeId as ModeId) ? o.willingModeId as ModeId : undefined;
         const pausedTravelMs = Number.isFinite(Number(o.pausedTravelMs)) && Number(o.pausedTravelMs) > 0
           ? Math.round(Number(o.pausedTravelMs))
           : undefined;
@@ -1968,6 +1971,7 @@ export class StateStore {
           arrivedAt: arrived,
           ...(meetCityId ? { meetCityId, meetArrivedAt: meetArrived, ...(meetSeenAt ? { meetSeenAt } : {}) } : {}),
           ...(modeId ? { modeId } : {}),
+          ...(willingModeId ? { willingModeId } : {}),
           ...(pausedTravelMs ? { pausedTravelMs } : {}),
           ...(pausedWaitMs ? { pausedWaitMs } : {}),
           ...(typeof o.roomTypeId === 'string' && o.roomTypeId ? { roomTypeId: o.roomTypeId.slice(0, 32) } : {}),

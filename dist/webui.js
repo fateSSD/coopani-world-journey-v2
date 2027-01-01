@@ -3290,13 +3290,21 @@ const panels = {
         let refreshEpoch = 0;
         let committedEpoch = 0;
         let committedPlanVer = 0;
-        let resyncDoneForPair = false;
+        let resyncedVer = -1;
         let lastBoardMeta = null;
         let lastPlanMeta = null;
         let boardSeq = 0;
         let planSeq = 0;
         let activePair = null;
         let pairInterrupted = false;
+        let planTimer = null;
+        let planTimerOn = false;
+        const cancelPlanTimer = () => {
+          if (planTimer && typeof planTimer.dispose === 'function') planTimer.dispose();
+          else if (planTimer != null && typeof clearTimeout === 'function') clearTimeout(planTimer);
+          planTimer = null;
+          planTimerOn = false;
+        };
         const dayBox = el('div', 'jr-inv-chips');
         const modeBox = el('div', 'jr-inv-chips');
         const planBox = el('div', 'jr-inv-plan');
@@ -3394,9 +3402,12 @@ const panels = {
           ),
         );
         const startPairedRefresh = (fromManual = true) => {
+          // K4：覆盖最新输入的配对刷新发起时立即取消排队中的 350ms 防抖定时器，防旧定时器取消同版补拉。
+          cancelPlanTimer();
           pairInterrupted = false;
           const epoch = ++refreshEpoch;
           const ver = inputVersion;
+          if (!fromManual) resyncedVer = ver;
           const pair = { epoch, ver, fromManual, hasBoard: false, hasPlan: false, board: null, plan: null, planErr: null };
           activePair = pair;
           const tryCommit = () => {
@@ -3405,8 +3416,7 @@ const panels = {
             activePair = null;
             // 若在途刷新期间发生了更新的用户输入，不用旧轮公告覆盖新输入 UI，改为重拉一次配对新轮。
             if (pair.ver < inputVersion) {
-              if (!resyncDoneForPair) {
-                resyncDoneForPair = true;
+              if (resyncedVer < inputVersion) {
                 void startPairedRefresh(false);
               }
               return;
@@ -3458,7 +3468,9 @@ const panels = {
           return Promise.all([bPromise, pPromise]);
         };
         const refreshPlan = () => {
-          // H8：独立输入规划淘汰在途配对的旧 plan 时显式终结旧轮，待落定后合并补拉一对最新 (board, plan)。
+          // K4：同版本配对已覆盖最新输入时跳过迟到防抖回调，绝不清空 activePair 或淘汰同版 P2。
+          if (activePair && activePair.ver === inputVersion) return;
+          // H8：独立输入规划淘汰旧版本在途配对时显式终结旧轮，待落定后按新输入版本合并补拉一对。
           if (activePair) {
             activePair = null;
             pairInterrupted = true;
@@ -3470,8 +3482,7 @@ const panels = {
             .then((p) => {
               if (seq !== planSeq) return;
               if (epoch < committedEpoch && ver <= committedPlanVer) return;
-              if (pairInterrupted && !resyncDoneForPair) {
-                resyncDoneForPair = true;
+              if (pairInterrupted && resyncedVer < inputVersion) {
                 pairInterrupted = false;
                 void startPairedRefresh(false);
                 return;
@@ -3483,15 +3494,13 @@ const panels = {
               lastPlanMeta = pMeta;
               committedPlanVer = Math.max(committedPlanVer, ver);
               drawPlan(p);
-              if ((boardStaleVsInput || boardEpochConflict) && !resyncDoneForPair) {
-                resyncDoneForPair = true;
+              if ((boardStaleVsInput || boardEpochConflict) && resyncedVer < inputVersion) {
                 void startPairedRefresh(false);
               }
             })
             .catch((e) => {
               if (seq !== planSeq) return;
-              if (pairInterrupted && !resyncDoneForPair) {
-                resyncDoneForPair = true;
+              if (pairInterrupted && resyncedVer < inputVersion) {
                 pairInterrupted = false;
                 void startPairedRefresh(false);
                 return;
@@ -3506,14 +3515,12 @@ const panels = {
          * 输入去抖：窗口内只排一个定时器，停手 350ms 才真去算。
          * 用宿主管的 `ctx.timeout`（切页面时它一起清），不自己 setTimeout。
          */
-        let planTimerOn = false;
         for (const input of [toInput, meetInput]) {
           input.addEventListener('input', () => {
             inputVersion++;
-            resyncDoneForPair = false;
             if (planTimerOn) return;
             planTimerOn = true;
-            ctx.timeout(() => { planTimerOn = false; refreshPlan(); }, 350);
+            planTimer = ctx.timeout(() => { planTimer = null; planTimerOn = false; refreshPlan(); }, 350);
           }, { signal: ctx.signal });
         }
 
@@ -3540,8 +3547,7 @@ const panels = {
           const nextBlock = (b && typeof b.canPost === 'string') ? b.canPost.trim() : '';
           const nextMeta = { ...metaOf(b), canPost: nextBlock, inputVer: ver, epoch };
           if (!fromPaired && lastPlanMeta && lastPlanMeta.inputVer > ver) {
-            if (!resyncDoneForPair) {
-              resyncDoneForPair = true;
+            if (resyncedVer < inputVersion) {
               void startPairedRefresh(false);
             }
             return;
@@ -3569,8 +3575,7 @@ const panels = {
             statusIsBoardBlock = false;
           }
           if (!fromPaired && (changed || planConflict)) {
-            if (planConflict && !resyncDoneForPair) {
-              resyncDoneForPair = true;
+            if (planConflict && resyncedVer < inputVersion) {
               void startPairedRefresh(false);
             } else if (changed) {
               refreshPlan();
@@ -3637,7 +3642,7 @@ const panels = {
               noteInput.value = '';
               mode = '';
               inputVersion++;
-              resyncDoneForPair = false;
+              resyncedVer = -1;
               await startPairedRefresh(true);
             }
           } catch (e) {
@@ -3652,7 +3657,7 @@ const panels = {
         };
         go.addEventListener('click', () => { void post(); }, { signal: ctx.signal });
         refreshBtn.addEventListener('click', () => {
-          resyncDoneForPair = false;
+          resyncedVer = -1;
           void startPairedRefresh(true);
         }, { signal: ctx.signal });
 

@@ -2706,7 +2706,8 @@ export class JourneyWorld implements World {
       days: pledge.days,
       to: dest,
       kind: 'accept',
-      ...(pledge.modeId ? { modeId: pledge.modeId } : {}),
+      // K2：暂停恢复复用用户改签偏好 modeId 或接约时显式方式附注 willingModeId（不用于强买机票）。
+      ...((pledge.modeId ?? pledge.willingModeId) ? { modeId: pledge.modeId ?? pledge.willingModeId } : {}),
     });
     if (!wc.ok) return false;
     if (!this.pledgeAffordable(legs, pledge.days + 1, dest).ok) return false;
@@ -3198,6 +3199,7 @@ export class JourneyWorld implements World {
           + '\n（别当成已经约好了 —— 实情是没成。该跟他说一句。）',
           'flush',
         );
+        this.syncHomeCityIfChanged();
       } else {
         await this.tick();
       }

@@ -2090,6 +2090,8 @@ export const socialMethods: Record<string, any> = {
       if (a.originPhase === 'staying') return phase === 'staying' && hereId === a.originCityId;
       return false;
     };
+    // K3：入口任何条件早退之前先同步最新家（保留后续初始快照判异）。
+    syncLatestHome();
     if (this.st.phase === 'home' && typeof this.sickUntil === 'function') {
       const sick = this.sickUntil();
       if (sick && sick.untilMs > this.realNow().getTime()) {
@@ -2100,7 +2102,6 @@ export const socialMethods: Record<string, any> = {
         };
       }
     }
-    syncLatestHome();
     // G1：在首次 await 之前保存授权快照（代次、卡 ID、阶段、家、所在城与拒绝戳）。
     const entryAskSeq = this.st.askSeq ?? 0;
     const entryAskId = this.st.ask?.askId ?? null;
@@ -2221,7 +2222,7 @@ export const socialMethods: Record<string, any> = {
         return { ok: false, text: `${label}位置或出发地已变化（当前在${curHere.name}），未发出接约，请按新地点重试。` };
       }
       if (hasNewAskOrReject(curNow, entryAskSeq, entryAskId, entryAskNoAt)) {
-        return { ok: false, text: `${label}期间已生成新确认卡或出现拒绝冷却，未发出接约，已保留新卡片。` };
+        return { ok: false, text: `${label}已生成新确认卡或出现拒绝冷却，未发出接约，已保留新卡片。` };
       }
       if (curAtHome) {
         if (typeof this.sickUntil === 'function') {
@@ -2390,6 +2391,7 @@ export const socialMethods: Record<string, any> = {
         + '\n（他答「好」之前她没有答应任何人；答了才算。）',
         'flush',
       );
+      syncLatestHome();
       return {
         text: `想接 —— 但还没接。他开了「出门等点头」，这会儿先问他一句：`
           + `${this.nameOf(one.pet)}找${useMeet ? `在${useMeet.name}碰头、再` : ''}一起去${dest.name}、`
@@ -2441,14 +2443,74 @@ export const socialMethods: Record<string, any> = {
       || postHere.id !== entryHereId
       || postHome.id !== entryHomeId
     );
+    const willingModeId = one.mode ? resolveInviteModeId(one.mode) : undefined;
+    const buildAcceptedPledge = (paused: boolean): Pledge => ({
+      cityId: dest.id,
+      days: r.days,
+      withPet: r.withPet,
+      withPets: [r.withPet],
+      ...(r.petId ? { withPetIds: [r.petId] } : {}),
+      rememberedPetIds: r.petId ? [r.petId] : [],
+      inviteId: id,
+      acceptedAt: postNow.toISOString(),
+      acceptedAtRealMs: this.realNow().getTime(),
+      // K1 / home 态严禁写假 arrivedAt / meetArrivedAt；冲突暂停同样不误记到达。
+      arrivedAt: !paused && !postAtHome && postHere?.id === dest.id ? postNow.toISOString() : null,
+      ...(useMeet
+        ? {
+            meetCityId: useMeet.id,
+            meetArrivedAt: !paused && !postAtHome && postHere?.id === useMeet.id ? postNow.toISOString() : null,
+          }
+        : {}),
+      ...(willingModeId ? { willingModeId } : {}),
+      ...(paused ? { autoPaused: true } : {}),
+    });
+
     if (postMismatch) {
       if (postAtHome) this.skipHomeAutoThisTick = true;
+      // K1：无独立新约/新卡 B/既有行程/独立待办/冷却拒绝时，提交后冲突一次持久化暂停约，防下拍随机选城扣票。
+      const canPersistPaused = (
+        postPhase !== 'traveling'
+        && !this.st.returning
+        && !this.st.work
+        && !this.st.pendingDepart
+        && !postAskConflict
+        && !(postHolding && postHolding.inviteId !== id)
+      );
+      if (canPersistPaused) {
+        const prevSt = this.st;
+        if (postHolding && postHolding.inviteId === id) {
+          this.st = {
+            ...this.st,
+            pledge: {
+              ...postHolding,
+              autoPaused: true,
+              ...(willingModeId && !postHolding.willingModeId ? { willingModeId } : {}),
+            },
+          };
+        } else {
+          const dateKey = localMoment(postNow, (postHere ?? postHome).tz).dateKey;
+          const nextPets = metPet(this.st.pets ?? {}, r.withPet, dateKey, 6);
+          const clearOldOrdinaryDepart = Boolean(
+            this.st.ask && this.st.ask.kind === 'depart' && !this.st.ask.pledgeInviteId,
+          );
+          this.st = {
+            ...this.st,
+            pledge: buildAcceptedPledge(true),
+            pets: nextPets,
+            claimedInvites: [...(this.st.claimedInvites ?? []), id].slice(-20),
+            ...(clearOldOrdinaryDepart ? { ask: null } : {}),
+          };
+        }
+        if (this.persist() === false) this.st = prevSt;
+      }
       await this.push(
         'journey.pledge',
         `invite-accept-conflict-${id}`,
         `刚刚接下了去${dest.name}的邀约，但等待期间状态已变化（位置、行程、忙碌生病、新约定、新卡片或拒绝冷却冲突）—— 已保留现有行程与卡片，不会擅自退团或自动发车，请手动核对处理。`,
         'flush',
       );
+      syncLatestHome();
       return {
         text: `接约已提交，但等待期间状态已变化，存在冲突：已保留现有行程、约定与确认卡，未自动发车也未退团，请手动处理。`,
         isError: true,
@@ -2468,25 +2530,7 @@ export const socialMethods: Record<string, any> = {
     const clearOldOrdinaryDepart = Boolean(
       this.st.ask && this.st.ask.kind === 'depart' && this.st.ask.pledgeInviteId !== id,
     );
-    const nextPledge: Pledge = {
-      cityId: dest.id,
-      days: r.days,
-      withPet: r.withPet,
-      withPets: [r.withPet],
-      ...(r.petId ? { withPetIds: [r.petId] } : {}),
-      rememberedPetIds: r.petId ? [r.petId] : [],
-      inviteId: id,
-      acceptedAt: postNow.toISOString(),
-      acceptedAtRealMs: this.realNow().getTime(),
-      // home 态严禁写 fake arrivedAt / meetArrivedAt；staying 用复核后的最新 postHere。
-      arrivedAt: !postAtHome && postHere.id === dest.id ? postNow.toISOString() : null,
-      ...(useMeet
-        ? {
-            meetCityId: useMeet.id,
-            meetArrivedAt: !postAtHome && postHere.id === useMeet.id ? postNow.toISOString() : null,
-          }
-        : {}),
-    };
+    const nextPledge: Pledge = buildAcceptedPledge(false);
     // H2：写 st.pledge 前加入未决接约通知集合，阻止通知期间自动拍抢购票或 dropPledge。
     this.pendingInviteNoticeIds?.add(id);
     try {
@@ -2571,7 +2615,7 @@ export const socialMethods: Record<string, any> = {
         if (afterBusy) return '进入生活层忙碌期';
         if (afterSick) return '进入生病静养期';
         if (afterResting) return '进入在家休息期';
-        if (hasNewAskOrReject(afterNow, commitAskSeq, commitAskId, commitAskNoAt)) return '期间已生成新确认卡或被拒绝冷却';
+        if (hasNewAskOrReject(afterNow, commitAskSeq, commitAskId, commitAskNoAt)) return '已生成新确认卡或被拒绝冷却';
         return '';
       })();
       if (afterPushConflictReason) {
@@ -2584,6 +2628,7 @@ export const socialMethods: Record<string, any> = {
           `接约已提交（去${dest.name}），但通知期间${afterPushConflictReason} —— 已停止自动发车，保留当前约定、卡片与冷却状态，请手动核对处理。`,
           'flush',
         );
+        syncLatestHome();
         return {
           text: `接约已提交（去${dest.name}），但通知期间${afterPushConflictReason}：已停止自动发车，保留当前约定、新卡片与冷却状态，请手动核对处理。`,
           isError: true,
@@ -2623,6 +2668,7 @@ export const socialMethods: Record<string, any> = {
             `接约已提交（去${dest.name}），但复核整趟路线/盘缠未通过（${whyFail}）—— 已停止自动发车并保留约定，请手动核对处理。`,
             'flush',
           );
+          syncLatestHome();
           return {
             text: `接约已提交（去${dest.name}），但复核整趟路线/盘缠未通过（${whyFail}）：已停止自动发车并保留约定，请手动核对处理。`,
             isError: true,

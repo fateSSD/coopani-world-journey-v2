@@ -1663,9 +1663,13 @@ test('前端产物：R3 G6 (P1) 同态搬家西安↔兰州点一次刷新双顺
                 toInput.value = '西安';
                 refreshBtn.handlers.click[0]();
                 await flush();
-                const prevDisabled = go.disabled;
-                assert.equal(prevDisabled, startId !== 'lanzhou');
-
+                const prevSnap = {
+                  disabled: go.disabled,
+                  plan: planBox.text,
+                  status: status.textContent,
+                  tone: status.dataset.tone || '',
+                  placeholder: meetInput.placeholder,
+                };
                 world.cfg.homeCity = nextCity;
                 queueMode = true;
                 refreshBtn.handlers.click[0]();
@@ -1674,15 +1678,24 @@ test('前端产物：R3 G6 (P1) 同态搬家西安↔兰州点一次刷新双顺
                 const pItem = q.find((x) => x.method === 'plan');
                 assert.ok(bItem && pItem);
                 const label = `${proto}/${lang}/${order}/${dirName}`;
+                const assertUnchanged = () => {
+                  assert.deepEqual({
+                    disabled: go.disabled,
+                    plan: planBox.text,
+                    status: status.textContent,
+                    tone: status.dataset.tone || '',
+                    placeholder: meetInput.placeholder,
+                  }, prevSnap, `${label}: 首包到达时必须保持整组原画面`);
+                };
                 if (order === 'plan-first') {
                   pItem.d.resolve(pItem.payload);
                   await flush();
-                  assert.equal(go.disabled, prevDisabled, `${label}: 首包到达时必须保持原画面`);
+                  assertUnchanged();
                   bItem.d.resolve(bItem.payload);
                 } else {
                   bItem.d.resolve(bItem.payload);
                   await flush();
-                  assert.equal(go.disabled, prevDisabled, `${label}: 首包到达时必须保持原画面`);
+                  assertUnchanged();
                   pItem.d.resolve(pItem.payload);
                 }
                 await flush();
@@ -1692,7 +1705,8 @@ test('前端产物：R3 G6 (P1) 同态搬家西安↔兰州点一次刷新双顺
                   assert.match(planBox.text, /兰州 → 西安/, `${label}: 路线须为兰州 → 西安`);
                 } else {
                   assert.equal(go.disabled, true, `${label}: 搬回西安点一次刷新必须立刻锁定`);
-                  assert.match(planBox.text, /西安/, `${label}: 须显示同城拦截`);
+                  assert.match(planBox.text, /西安 → 西安/, `${label}: 反向须显示西安 → 西安同城拦截`);
+                  assert.doesNotMatch(planBox.text, /兰州 → 西安/, `${label}: 不得残留旧路线`);
                 }
                 assert.equal(status.textContent, '', `${label}: 状态栏应为空`);
                 assert.equal(status.dataset.tone || '', '', `${label}: tone 应为空`);
@@ -1770,48 +1784,88 @@ test('前端产物：R3 G6 (P1) 同态搬家西安↔兰州点一次刷新双顺
   } finally { restore(); }
 });
 
-test('前端产物：R4-H8 兰州在家病休阻塞与解除 × 输入 350ms 去抖 P2 打断在途刷新（双协议×双语×两返回顺序×两输入时点）不留旧门禁不冲回执不解锁', async () => {
+test('前端产物：R5-K4 / H8 真实双协议 JourneyWorld.webUi() 与真实 Life 病休 —— 单改/双改 350ms 定时器取消跳过、慢回/快回、唯一 POST、提交锁与旧回执保留', async () => {
   const restore = installDom();
+  const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { JourneyWorld } = await import('../src/world.ts');
+  const { JOURNEY_DEFAULTS } = await import('../src/config.ts');
+  const { StateStore, initialState } = await import('../src/state.ts');
+  const origFetch = globalThis.fetch;
   try {
-    const bundle = (await import(`../dist/webui.js?invh8=${Date.now()}`)).default;
+    const bundle = (await import(`../dist/webui.js?invk4=${Date.now()}`)).default;
     const defer = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
-    const flush = async () => { for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 0)); };
+    const flush = async () => { for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0)); };
+    const writeLife = (dir, nowMs, sick) => writeFileSync(join(dir, 'life-public.json'), JSON.stringify({
+      updatedAt: new Date(nowMs).toISOString(),
+      ...(sick ? { sickUntil: new Date(nowMs + 30 * 60_000).toISOString(), sickReason: '感冒发烧' } : {}),
+    }), 'utf8');
 
     for (const proto of ['sight', 'hub']) {
       for (const lang of ['zh', 'en']) {
         for (const startSick of [false, true]) {
-          for (const timing of ['type-during-refresh', 'refresh-before-debounce']) {
-            for (const order of ['b1-p1', 'p1-b1']) {
-              let sick = startSick;
-              const held = [];
-              let holdNextPair = false;
-              let debounceFn = null;
+          for (const editCount of [1, 2]) {
+            const dir = mkdtempSync(join(tmpdir(), `jr-ui-k4-${proto}-${lang}-${editCount}-`));
+            const nowMs = Date.parse('2026-12-20T02:00:00Z');
+            if (proto === 'hub') {
+              writeFileSync(join(dir, 'coopanion-hub-auth.json'), JSON.stringify({
+                schema: 1, hubUrl: 'https://hub.test', petId: 'pet_k4', token: 'tok_k4', displayName: '大肥鱼', updatedAt: '2026-12-20T02:00:00Z',
+              }), 'utf8');
+            } else {
+              writeFileSync(join(dir, 'journey-meet-uid.txt'), '0123456789abcdef01234567\n', 'utf8');
+            }
+            new StateStore(dir).save({
+              ...initialState('lanzhou'), phase: 'home', hereId: 'lanzhou', homeId: 'lanzhou', tripHomeId: 'lanzhou', restingUntil: null, homeAt: null,
+            });
+            writeLife(dir, nowMs, startSick);
+            globalThis.fetch = async (url) => {
+              const u = String(url);
+              if (u.includes('/status') || u.includes('/v1/journey/invites')) {
+                return new Response(JSON.stringify(proto === 'hub' ? { ok: true, data: { pool: 2, mineTaken: 0, list: [] } } : { ok: true, pool: 2, mineTaken: 0, list: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
+              }
+              return new Response(JSON.stringify({ ok: true, pool: 1, mineTaken: 0, list: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
+            };
+            const world = new JourneyWorld({
+              cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '兰州', ...(proto === 'hub' ? { hubUrl: 'https://hub.test' } : { meetUrl: 'https://sight.test' }), moneyEnabled: false },
+              dataDir: dir, botName: '大肥鱼', now: () => new Date(nowMs),
+            });
+            try {
+              await world.start({
+                log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} },
+                pushEvent: async (e) => ({ ...e, cursor: 1, blobs: [] }),
+                pushDeferred() {}, store: {}, drainPendingEvents: async () => [], modelFacts: { accepts: () => false },
+              });
+              const timers = [];
+              let holdB1 = null;
+              let holdResyncBoard = null;
+              let b1Entered = null;
+              let b2Entered = null;
+              let boardCallIdx = 0;
               const root = new FakeNode('div');
-              const ctx = makeCtx(root, (method, args) => {
-                const block = sick ? '生病静养中' : '';
-                const dest = String(args?.[0] ?? '').trim();
-                const boardPayload = {
-                  ready: true, reason: '', here: { id: 'lanzhou', name: '兰州' },
-                  pool: proto === 'hub' ? 2 : 1, mineTaken: 0, list: [], canPost: block, atHome: true,
-                };
-                const ok = dest === '成都' && !block;
-                const planPayload = {
-                  here: { id: 'lanzhou', name: '兰州' }, meet: null,
-                  dest: dest ? { id: 'chengdu', name: dest } : null,
-                  nameProblem: '', meetProblem: '', meetReady: true,
-                  legs: dest ? [{ label: '兰州 → 成都', km: 608, modes: ['火车'] }] : [],
-                  ok, reason: block || (dest ? '' : ''), atHome: true,
-                };
-                if (holdNextPair && held.length < 2) {
-                  const d = defer();
-                  held.push({ method, d, payload: method === 'board' ? boardPayload : planPayload });
-                  return d.promise;
+              const ctx = makeCtx(root, async (method, args) => {
+                const res = await world.webUi().invoke('invite', method, args ?? []);
+                if (method === 'board') {
+                  boardCallIdx++;
+                  if (boardCallIdx === 2 && holdB1) {
+                    const d = holdB1; holdB1 = null;
+                    if (b1Entered) b1Entered.resolve();
+                    await d.promise;
+                  } else if (boardCallIdx === 3 && holdResyncBoard) {
+                    const d = holdResyncBoard; holdResyncBoard = null;
+                    if (b2Entered) b2Entered.resolve();
+                    await d.promise;
+                  }
                 }
-                return Promise.resolve(method === 'board' ? boardPayload : planPayload);
+                return res;
               });
               ctx.language = lang;
               ctx.panelId = 'invite';
-              ctx.timeout = (fn) => { debounceFn = fn; return { dispose() {} }; };
+              ctx.timeout = (fn, ms) => {
+                const entry = { fn, ms, disposed: false };
+                timers.push(entry);
+                return { dispose() { entry.disposed = true; } };
+              };
               await bundle.panels.invite.mount(ctx);
               await flush();
 
@@ -1821,99 +1875,110 @@ test('前端产物：R4-H8 兰州在家病休阻塞与解除 × 输入 350ms 去
               const status = root.find((n) => String(n.className).includes('jr-inv-status'));
               const planBox = root.find((n) => String(n.className).includes('jr-inv-plan'));
 
-              if (timing === 'type-during-refresh') {
-                holdNextPair = true;
-                refreshBtn.handlers.click[0]();
-                sick = !startSick;
-                toInput.value = '成都';
+              // 触发手动刷新（挂起 B1），P1 先回，期间输入成都并切换真实 Life 病休
+              const b1Wait = defer();
+              b1Entered = defer();
+              holdB1 = b1Wait;
+              refreshBtn.handlers.click[0]();
+              await b1Entered.promise;
+              writeLife(dir, nowMs, !startSick);
+              toInput.value = '成都';
+              toInput.handlers.input[0]();
+              assert.equal(timers[0].ms, 350, '去抖间隔必须为 350ms');
+
+              // 补拉 B2 慢于旧 350ms 定时器：先放 B1 触发补拉配对（验证 dispose 或强触旧回调均不取消 B2/P2）
+              const b2Wait = defer();
+              b2Entered = defer();
+              holdResyncBoard = b2Wait;
+              b1Wait.resolve();
+              await b2Entered.promise;
+              if (editCount === 2) {
+                toInput.value = '重庆';
                 toInput.handlers.input[0]();
-              } else {
-                toInput.value = '成都';
-                toInput.handlers.input[0]();
-                holdNextPair = true;
-                sick = !startSick;
-                refreshBtn.handlers.click[0]();
               }
-              assert.equal(typeof debounceFn, 'function');
-              debounceFn();
+              // 即使宿主未遵循 dispose() 强行触发排队旧回调，K4 也须保护同版 activePair 或按新版补拉
+              for (const t of [...timers]) t.fn();
+              await flush();
+              b2Wait.resolve();
+              await flush();
+              // 快回后再次强触旧回调，仍须保持最新输入与真实 Life 门禁一致
+              for (const t of [...timers]) t.fn();
               await flush();
 
-              const b1 = held.find((x) => x.method === 'board');
-              const p1 = held.find((x) => x.method === 'plan');
-              assert.ok(b1 && p1);
-              if (order === 'b1-p1') {
-                b1.d.resolve(b1.payload); await flush();
-                p1.d.resolve(p1.payload);
-              } else {
-                p1.d.resolve(p1.payload); await flush();
-                b1.d.resolve(b1.payload);
-              }
-              await flush();
-
-              const label = `${proto}/${lang}/${startSick ? 'heal' : 'sicken'}/${timing}/${order}`;
-              assert.match(planBox.text, /兰州 → 成都/, `${label}: 须保留最新输入成都`);
-              if (sick) {
-                assert.equal(go.disabled, true, `${label}: 刚生病必须锁定`);
-                assert.equal(status.textContent, '生病静养中', `${label}: 须显示最新病休原因`);
+              const expectedDest = editCount === 2 ? '重庆' : '成都';
+              const label = `${proto}/${lang}/${startSick ? 'heal' : 'sicken'}/edits=${editCount}`;
+              assert.match(planBox.text, new RegExp(`兰州 → ${expectedDest}`), `${label}: 须保留最新输入 ${expectedDest}`);
+              const nowSick = !startSick;
+              if (nowSick) {
+                assert.equal(go.disabled, true, `${label}: 真实 Life 病休必须锁定`);
+                assert.match(status.textContent, /病/, `${label}: 须显示真实病休提示`);
                 assert.equal(status.dataset.tone, 'bad');
               } else {
-                assert.equal(go.disabled, false, `${label}: 病愈必须解除锁定`);
-                assert.equal(status.textContent, '', `${label}: 病愈须清掉旧病休`);
+                assert.equal(go.disabled, false, `${label}: 真实 Life 病愈必须解锁`);
+                assert.equal(status.textContent, '', `${label}: 须清掉旧病休`);
                 assert.equal(status.dataset.tone || '', '');
               }
-            }
+              world.stop();
+            } finally { rmSync(dir, { recursive: true, force: true }); }
           }
         }
       }
     }
 
-    // 附加断言：被打断的刷新轮次不得冲掉已有发布回执，也不得解除在途 posting 锁
-    let lockSick = false;
-    const lockHeld = [];
-    const postWait = defer();
+    // 真实 JourneyWorld.webUi() 有效输入下验证 posting 锁与预存失败回执跨打断刷新保留
+    const lkDir = mkdtempSync(join(tmpdir(), 'jr-ui-k4-lock-'));
+    const nowMs = Date.parse('2026-12-20T02:00:00Z');
     let postHits = 0;
-    let lockDebounce = null;
-    const lkRoot = new FakeNode('div');
-    const lkCtx = makeCtx(lkRoot, (method, args) => {
-      if (method === 'post') { postHits++; return postWait.promise; }
-      const block = lockSick ? '生病静养中' : '';
-      const dest = String(args?.[0] ?? '').trim();
-      const b = { ready: true, reason: '', here: { id: 'lanzhou', name: '兰州' }, pool: 1, mineTaken: 0, list: [], canPost: block, atHome: true };
-      const p = { here: { id: 'lanzhou', name: '兰州' }, meet: null, dest: dest ? { id: 'chengdu', name: dest } : null, nameProblem: '', meetProblem: '', meetReady: true, legs: dest ? [{ label: '兰州 → 成都', km: 608, modes: ['火车'] }] : [], ok: dest === '成都' && !block, reason: block, atHome: true };
-      if (lockHeld.length < 2 && lockSick) {
-        const d = defer();
-        lockHeld.push({ method, d, payload: method === 'board' ? b : p });
-        return d.promise;
-      }
-      return Promise.resolve(method === 'board' ? b : p);
-    });
-    lkCtx.panelId = 'invite';
-    lkCtx.timeout = (fn) => { lockDebounce = fn; return { dispose() {} }; };
-    await bundle.panels.invite.mount(lkCtx);
-    await flush();
-    const lkTo = lkRoot.all((n) => n.tagName === 'INPUT')[0];
-    const lkRefresh = lkRoot.find((n) => n.dataset && n.dataset.action === 'refresh-invite');
-    const lkGo = lkRoot.find((n) => String(n.className).includes('jr-inv-go'));
-    const lkStatus = lkRoot.find((n) => String(n.className).includes('jr-inv-status'));
-    lkTo.value = '成都';
-    lkRefresh.handlers.click[0]();
-    await flush();
-    lkGo.handlers.click[0]();
-    await flush();
-    assert.equal(lkGo.disabled, true);
-    lockSick = true;
-    lkRefresh.handlers.click[0]();
-    lkTo.value = '西安';
-    lkTo.handlers.input[0]();
-    lockDebounce();
-    await flush();
-    for (const h of lockHeld) h.d.resolve(h.payload);
-    await flush();
-    assert.equal(lkGo.disabled, true, '打断刷新不得解除在途 posting 锁');
-    assert.equal(postHits, 1);
-    postWait.resolve({ ok: false, text: '回执须保留不被刷新冲掉' });
-    await flush();
-    assert.equal(lkStatus.textContent, '回执须保留不被刷新冲掉');
-    assert.equal(lkStatus.dataset.tone, 'bad');
-  } finally { restore(); }
+    const postGate = defer();
+    writeFileSync(join(lkDir, 'journey-meet-uid.txt'), '0123456789abcdef01234567\n', 'utf8');
+    new StateStore(lkDir).save({ ...initialState('lanzhou'), phase: 'home', hereId: 'lanzhou', homeId: 'lanzhou', tripHomeId: 'lanzhou', restingUntil: null, homeAt: null });
+    writeLife(lkDir, nowMs, false);
+    globalThis.fetch = async (url, init) => {
+      if (init?.method === 'POST' && String(url).includes('/invite')) { postHits++; await postGate.promise; return new Response(JSON.stringify({ ok: false, error: '远端暂拒' }), { status: 500, headers: { 'content-type': 'application/json' } }); }
+      return new Response(JSON.stringify({ ok: true, pool: 1, mineTaken: 0, list: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
+    };
+    const lkWorld = new JourneyWorld({ cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '兰州', meetUrl: 'https://sight.test', moneyEnabled: false }, dataDir: lkDir, botName: '大肥鱼', now: () => new Date(nowMs) });
+    try {
+      await lkWorld.start({ log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} }, pushEvent: async (e) => ({ ...e, cursor: 1, blobs: [] }), pushDeferred() {}, store: {}, drainPendingEvents: async () => [], modelFacts: { accepts: () => false } });
+      let lkTimer = null;
+      const lkRoot = new FakeNode('div');
+      const lkCtx = makeCtx(lkRoot, (method, args) => lkWorld.webUi().invoke('invite', method, args ?? []));
+      lkCtx.panelId = 'invite';
+      lkCtx.timeout = (fn) => { lkTimer = fn; return { dispose() {} }; };
+      await bundle.panels.invite.mount(lkCtx);
+      await flush();
+      const lkTo = lkRoot.all((n) => n.tagName === 'INPUT')[0];
+      const lkRefresh = lkRoot.find((n) => n.dataset && n.dataset.action === 'refresh-invite');
+      const lkGo = lkRoot.find((n) => String(n.className).includes('jr-inv-go'));
+      const lkStatus = lkRoot.find((n) => String(n.className).includes('jr-inv-status'));
+      lkTo.value = '成都';
+      lkRefresh.handlers.click[0]();
+      await flush();
+      assert.equal(lkGo.disabled, false, '有效成都输入须可提交');
+      const lkIdleLabel = lkGo.textContent;
+      lkGo.handlers.click[0]();
+      await flush();
+      assert.equal(lkGo.disabled, true);
+      assert.notEqual(lkGo.textContent, lkIdleLabel, '提交期间按钮文案须切换为发布中');
+      lkRefresh.handlers.click[0]();
+      lkTo.value = '重庆';
+      lkTo.handlers.input[0]();
+      if (lkTimer) lkTimer();
+      lkGo.handlers.click[0]();
+      await flush();
+      assert.equal(lkGo.disabled, true, '打断刷新不得解除在途 posting 锁');
+      assert.equal(postHits, 1, '唯一 POST');
+      postGate.resolve();
+      await flush();
+      assert.equal(lkGo.textContent, lkIdleLabel, '提交结束后按钮文案须恢复');
+      const savedErr = lkStatus.textContent;
+      assert.ok(savedErr, '须写入失败回执');
+      writeLife(lkDir, nowMs, true);
+      lkRefresh.handlers.click[0]();
+      await flush();
+      assert.equal(lkStatus.textContent, savedErr, '预存失败回执跨病休刷新不得被冲掉');
+      assert.equal(lkGo.disabled, true);
+      lkWorld.stop();
+    } finally { rmSync(lkDir, { recursive: true, force: true }); }
+  } finally { globalThis.fetch = origFetch; restore(); }
 });
