@@ -147,6 +147,8 @@ export interface Pledge {
   readonly withPets?: readonly string[];
   /** 同行伙伴的 Hub petId 列表（按 petId 精准识别，不受昵称变更或同城 Top-20 截断限制）。 */
   readonly withPetIds?: readonly string[];
+  /** 已完成 `metPet` 记忆记账的同伴 petId 列表（F5：与实时在场 `withPetIds` 彻底解耦）。 */
+  readonly rememberedPetIds?: readonly string[];
   /** 最近一次 Hub party-status 实时位置巡检快照。 */
   readonly partyCheck?: PartyCheckSnapshot;
   /** 那条邀约的编号。留在本地只是为了排查，不再回传。 */
@@ -814,6 +816,8 @@ export interface TripState {
   askNoAt: string | null;
   /** 最近一次拒绝确认卡所绑定的约定 ID（按约隔离冷却；普通/接约拒绝为 null 或旧 inviteId）。 */
   askNoInviteId?: string | null;
+  /** 确认卡单调代次（F4：>=2 一律强制 requireAskId，防止清空重建/换卡后越权单参消费）。 */
+  askSeq?: number;
   /**
    * 最后一条已经推过的作息节点，格式 `<dateKey>|<kind>|<at>`。
    *
@@ -1000,6 +1004,10 @@ export interface TripState {
     afterMs: number;
     /** 在等什么（回执与事后复盘用，例如「正在『吃顿好的』」）。 */
     reason: string;
+    /** 若由已批准赴约排队而来，保存绑定的约定编号与建单来源（F2）。 */
+    pledgeInviteId?: string | null;
+    originPhase?: 'home' | 'staying' | 'traveling';
+    originCityId?: string | null;
   } | null;
   /** 正在待的那一天（当地日期键）。跨天时要重排作息表。 */
   stayDateKey: string | null;
@@ -1153,6 +1161,7 @@ export function initialState(homeId: string): TripState {
     ask: null,
     askNoAt: null,
     askNoInviteId: null,
+    askSeq: 0,
     wishes: [],
     pledge: null,
     spent: 0,
@@ -1812,6 +1821,9 @@ export class StateStore {
       askNoInviteId: typeof r.askNoInviteId === 'string' && r.askNoInviteId.trim()
         ? r.askNoInviteId.trim().slice(0, 64)
         : null,
+      askSeq: Number.isFinite(Number(r.askSeq)) && Number(r.askSeq) > 0
+        ? Math.floor(Number(r.askSeq))
+        : 0,
       wishes: Array.isArray(r.wishes)
         ? (r.wishes as unknown[]).filter((x): x is string => typeof x === 'string' && !!cityById(x))
         : [],
@@ -1860,6 +1872,13 @@ export class StateStore {
               .map((x) => x.trim().slice(0, 64)),
           )].slice(0, 8)
           : undefined;
+        const rememberedPetIds = Array.isArray(o.rememberedPetIds)
+          ? [...new Set(
+            o.rememberedPetIds
+              .filter((x): x is string => typeof x === 'string' && !!x.trim())
+              .map((x) => x.trim().slice(0, 64)),
+          )].slice(0, 16)
+          : undefined;
         const rawPc = o.partyCheck && typeof o.partyCheck === 'object'
           ? (o.partyCheck as Record<string, unknown>)
           : null;
@@ -1886,6 +1905,7 @@ export class StateStore {
                 .slice(0, 3).map((x) => x.slice(0, 24))
             : undefined,
           ...(withPetIds?.length ? { withPetIds } : {}),
+          ...(rememberedPetIds ? { rememberedPetIds } : {}),
           ...(partyCheck ? { partyCheck } : {}),
           inviteId: typeof o.inviteId === 'string' ? o.inviteId.slice(0, 32) : '',
           acceptedAt: o.acceptedAt,
@@ -2158,6 +2178,15 @@ export class StateStore {
         const toId = typeof p.toId === 'string' ? p.toId.trim() : '';
         const afterMs = Number(p.afterMs);
         if (!toId || !Number.isFinite(afterMs) || afterMs <= 0) return null;
+        const pledgeInviteId = typeof p.pledgeInviteId === 'string' && p.pledgeInviteId.trim()
+          ? p.pledgeInviteId.trim().slice(0, 64)
+          : (p.pledgeInviteId === null ? null : undefined);
+        const originPhase = p.originPhase === 'home' || p.originPhase === 'staying' || p.originPhase === 'traveling'
+          ? p.originPhase
+          : undefined;
+        const originCityId = typeof p.originCityId === 'string' && p.originCityId.trim()
+          ? p.originCityId.trim().slice(0, 64)
+          : (p.originCityId === null ? null : undefined);
         return {
           kind: p.kind === 'moveOn' ? 'moveOn' as const : 'depart' as const,
           toId,
@@ -2165,6 +2194,9 @@ export class StateStore {
           modeWord: typeof p.modeWord === 'string' && p.modeWord ? p.modeWord : null,
           afterMs,
           reason: typeof p.reason === 'string' ? p.reason : '',
+          ...(pledgeInviteId !== undefined ? { pledgeInviteId } : {}),
+          ...(originPhase !== undefined ? { originPhase } : {}),
+          ...(originCityId !== undefined ? { originCityId } : {}),
         };
       })(),
       stayDateKey: typeof r.stayDateKey === 'string' ? r.stayDateKey : null,

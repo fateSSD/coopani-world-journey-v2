@@ -3283,17 +3283,20 @@ const panels = {
         let lastPlanOk = false;
         let boardBlockReason = '';
         let statusIsBoardBlock = false;
-        let lastAtHome = null;
-        let lastHereId = null;
+        let posting = false;
+        let inputVersion = 0;
+        let resyncDoneForPair = false;
+        let lastBoardMeta = null;
+        let lastPlanMeta = null;
         let boardSeq = 0;
-        let committedBoardSeq = 0;
+        let planSeq = 0;
         const dayBox = el('div', 'jr-inv-chips');
         const modeBox = el('div', 'jr-inv-chips');
         const planBox = el('div', 'jr-inv-plan');
         const status = el('p', 'jr-inv-status');
         const go = el('button', 'jr-btn jr-inv-go', T.invitePost);
         go.type = 'button';
-        const syncGo = () => { go.disabled = !lastPlanOk || Boolean(boardBlockReason); };
+        const syncGo = () => { go.disabled = posting || !lastPlanOk || Boolean(boardBlockReason); };
         const applyMeetHint = (x) => {
           if (x && typeof x.atHome === 'boolean') {
             meetInput.placeholder = x.atHome ? T.inviteMeetHintHome : T.inviteMeetHint;
@@ -3329,8 +3332,6 @@ const panels = {
 
         const drawPlan = (p) => {
           applyMeetHint(p);
-          if (p && typeof p.atHome === 'boolean') lastAtHome = p.atHome;
-          if (p && p.here && typeof p.here.id === 'string') lastHereId = p.here.id;
           planBox.replaceChildren();
           if (!p || (!p.dest && !p.reason)) {
             planBox.append(el('p', 'jr-inv-idle', T.invitePlanIdle));
@@ -3369,27 +3370,48 @@ const panels = {
         };
 
         /*
-         * 两次算之间可能隔着几次输入（「拉」→「拉萨」）。用一个序号兜住：
-         * 只认最后一次的结果，先回来的旧结果直接丢掉 —— 不然字已经改成拉萨，
-         * 屏幕上还挂着「城市表里没有拉」。
+         * 统一轮次协调（F7 / B1）：
+         * 区分同轮双请求与后续输入，旧公告绝不覆盖新输入的有效预览，
+         * 也不凭旧公告较晚提交丢弃新预览；若两者地点/在家态冲突，合并重拉一次直至一致。
          */
-        let planSeq = 0;
         const val = (node) => String(node.value ?? '');
+        const metaConflict = (a, b) => Boolean(
+          a && b && (
+            (a.atHome !== null && b.atHome !== null && a.atHome !== b.atHome)
+            || (a.hereId !== null && b.hereId !== null && a.hereId !== b.hereId)
+          ),
+        );
+        const triggerResync = () => {
+          if (resyncDoneForPair) return;
+          resyncDoneForPair = true;
+          void loadBoard(true);
+          refreshPlan();
+        };
         const refreshPlan = () => {
           const seq = ++planSeq;
-          const seenBoard = committedBoardSeq;
+          const ver = inputVersion;
           ctx.invoke('plan', [val(toInput).trim(), val(meetInput).trim()])
             .then((p) => {
               if (seq !== planSeq) return;
-              if (seenBoard < committedBoardSeq) {
-                const staleHome = lastAtHome !== null && typeof p?.atHome === 'boolean' && p.atHome !== lastAtHome;
-                const staleHere = lastHereId !== null && p?.here && typeof p.here.id === 'string' && p.here.id !== lastHereId;
-                if (staleHome || staleHere) return;
+              const pAtHome = (p && typeof p.atHome === 'boolean') ? p.atHome : null;
+              const pHereId = (p && p.here && typeof p.here.id === 'string') ? p.here.id : null;
+              const pMeta = { atHome: pAtHome, hereId: pHereId, seq, inputVer: ver };
+              if (lastBoardMeta && lastBoardMeta.inputVer > ver) return;
+              const sameVerConflict = Boolean(lastBoardMeta && lastBoardMeta.inputVer === ver && metaConflict(lastBoardMeta, pMeta));
+              if (sameVerConflict) {
+                triggerResync();
+                return;
               }
+              const newerThanBoard = Boolean(lastBoardMeta && lastBoardMeta.inputVer < ver && metaConflict(lastBoardMeta, pMeta));
+              lastPlanMeta = pMeta;
               drawPlan(p);
+              if (newerThanBoard) {
+                void loadBoard(false);
+              }
             })
             .catch((e) => {
-              if (seq !== planSeq || seenBoard < committedBoardSeq) return;
+              if (seq !== planSeq) return;
+              if (lastBoardMeta && lastBoardMeta.inputVer > ver) return;
               planBox.replaceChildren(el('p', 'jr-inv-bad', why(T, e)));
               lastPlanOk = false;
               syncGo();
@@ -3402,6 +3424,8 @@ const panels = {
         let planTimerOn = false;
         for (const input of [toInput, meetInput]) {
           input.addEventListener('input', () => {
+            inputVersion++;
+            resyncDoneForPair = false;
             if (planTimerOn) return;
             planTimerOn = true;
             ctx.timeout(() => { planTimerOn = false; refreshPlan(); }, 350);
@@ -3426,21 +3450,23 @@ const panels = {
         boardBox.append(el('p', 'jr-inv-hint', T.inviteBoardHint));
         app.append(boardBox);
 
-        const drawBoard = (seq, b, fromManualRefresh) => {
+        const drawBoard = (seq, ver, b, fromManualRefresh) => {
           if (seq !== boardSeq) return;
-          committedBoardSeq = seq;
-          const prevBlock = boardBlockReason;
-          const prevAtHome = lastAtHome;
-          const prevHereId = lastHereId;
           const nextBlock = (b && typeof b.canPost === 'string') ? b.canPost.trim() : '';
           const nextAtHome = (b && typeof b.atHome === 'boolean') ? b.atHome : null;
           const nextHereId = (b && b.here && typeof b.here.id === 'string') ? b.here.id : null;
-          const changed = (nextBlock !== prevBlock)
-            || (nextAtHome !== null && prevAtHome !== null && nextAtHome !== prevAtHome)
-            || (nextHereId !== null && prevHereId !== null && nextHereId !== prevHereId);
+          const nextMeta = { atHome: nextAtHome, hereId: nextHereId, canPost: nextBlock, seq, inputVer: ver };
+          if (lastPlanMeta && lastPlanMeta.inputVer > ver) {
+            triggerResync();
+            return;
+          }
+          const prevBlock = boardBlockReason;
+          const prevMeta = lastBoardMeta;
+          const locChanged = Boolean(prevMeta && metaConflict(prevMeta, nextMeta));
+          const planConflict = Boolean(lastPlanMeta && metaConflict(lastPlanMeta, nextMeta));
+          const changed = (nextBlock !== prevBlock) || locChanged;
           boardBlockReason = nextBlock;
-          if (nextAtHome !== null) lastAtHome = nextAtHome;
-          if (nextHereId !== null) lastHereId = nextHereId;
+          lastBoardMeta = nextMeta;
           applyMeetHint(b);
           boardMeta.replaceChildren();
           boardList.replaceChildren();
@@ -3456,7 +3482,14 @@ const panels = {
             status.dataset.tone = '';
             statusIsBoardBlock = false;
           }
-          if (changed && !fromManualRefresh) refreshPlan();
+          if (!fromManualRefresh && (changed || planConflict)) {
+            if (planConflict && !resyncDoneForPair) {
+              resyncDoneForPair = true;
+              refreshPlan();
+            } else if (changed) {
+              refreshPlan();
+            }
+          }
           if (!b || !b.ready) {
             boardList.append(el('p', 'jr-inv-bad', (b && b.reason) || T.err));
             return;
@@ -3501,13 +3534,15 @@ const panels = {
 
         const loadBoard = (fromManualRefresh = false) => {
           const seq = ++boardSeq;
+          const ver = inputVersion;
           return ctx.invoke('board')
-            .then((b) => drawBoard(seq, b, fromManualRefresh))
-            .catch((e) => drawBoard(seq, { ready: false, reason: why(T, e) }, fromManualRefresh));
+            .then((b) => drawBoard(seq, ver, b, fromManualRefresh))
+            .catch((e) => drawBoard(seq, ver, { ready: false, reason: why(T, e) }, fromManualRefresh));
         };
 
         const post = async () => {
-          const was = go.textContent;
+          if (posting) return;
+          posting = true;
           go.disabled = true;
           go.textContent = T.invitePosting;
           status.dataset.tone = '';
@@ -3523,6 +3558,8 @@ const panels = {
               toInput.value = '';
               noteInput.value = '';
               mode = '';
+              inputVersion++;
+              resyncDoneForPair = false;
               refreshPlan();
               await loadBoard(true);
             }
@@ -3531,12 +3568,14 @@ const panels = {
             status.dataset.tone = 'bad';
             statusIsBoardBlock = false;
           } finally {
-            go.textContent = was;
+            posting = false;
+            go.textContent = T.invitePost;
             syncGo();
           }
         };
         go.addEventListener('click', () => { void post(); }, { signal: ctx.signal });
         refreshBtn.addEventListener('click', () => {
+          resyncDoneForPair = false;
           void loadBoard(true);
           refreshPlan();
         }, { signal: ctx.signal });

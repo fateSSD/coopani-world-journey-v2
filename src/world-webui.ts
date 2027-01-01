@@ -1782,6 +1782,8 @@ export const webUiMethods: Record<string, any> = {
           kind: a.kind,
           cityId: a.cityId,
           pledgeInviteId: a.pledgeInviteId ?? null,
+          ...(a.originPhase !== undefined ? { originPhase: a.originPhase } : {}),
+          ...(a.originCityId !== undefined ? { originCityId: a.originCityId } : {}),
           city,
           days: a.days,
           withPet: a.withPet,

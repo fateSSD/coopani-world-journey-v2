@@ -217,13 +217,37 @@ test('钱花光又在外地：回程不许躺平，一定动身往家走', async
   };
   await world.start(fakeHost(events));
   try {
+    const assertReturningState = (st, departCount, homeCount) => {
+      if (st.phase !== 'home') {
+        assert.equal(st.returning, true, '未到家前返程标志被弄丢了');
+        assert.equal(st.returnReason, 'broke', '未到家前返程原因被弄丢了');
+        if (st.phase === 'traveling') {
+          assert.notEqual(st.leg?.toId, 'bangkok', '出发了却把曼谷当成目的地');
+        }
+        return;
+      }
+      assert.ok(departCount >= 1, '未出发却直接进入 home');
+      assert.equal(homeCount, 1, '窗口内到家事件应恰一次');
+      assert.equal(st.hereId, 'lanzhou', '到家位置应为兰州');
+      assert.equal(st.homeReason, 'broke', '到家原因应沿用 broke');
+      assert.equal(st.leg, null, '到家后不应残留 leg');
+      assert.equal(st.returning, false, '到家后应清除 returning');
+      assert.equal(st.returnReason, null, '到家后应清除 returnReason');
+    };
+
     for (let i = 0; i < 144; i++) {         // 72 小时，每半小时一巡检（48 小时偶尔不够：挑站/票钱要试两轮）
       clock = new Date(clock.getTime() + 1_800_000);
       await world.tick();
+      assertReturningState(
+        world.st,
+        events.filter((e) => e.type === 'journey.depart').length,
+        events.filter((e) => e.type === 'journey.home').length,
+      );
     }
     const depart = events.filter((e) => e.type === 'journey.depart');
+    const homeEvents = events.filter((e) => e.type === 'journey.home');
     assert.ok(depart.length >= 1, `两天一步没动，还卡在${world.st.hereId}`);
-    assert.equal(world.st.returning, true, '回程标志被弄丢了');
+    assertReturningState(world.st, depart.length, homeEvents.length);
     /*
      * 只断言「她不在曼谷躺着了」—— 不断言「已经到过一站」。
      * 两千五百公里坐大巴要走四十多个小时，48 小时窗口里可能还在路上，
@@ -231,9 +255,12 @@ test('钱花光又在外地：回程不许躺平，一定动身往家走', async
      */
     const moved = world.st.phase !== 'staying' || world.st.hereId !== 'bangkok';
     assert.ok(moved, '还在曼谷躺着');
-    if (world.st.phase === 'traveling') {
-      assert.notEqual(world.st.leg?.toId, 'bangkok', '出发了却把曼谷当成目的地');
-    }
+
+    // 负例：中途未到家却丢失 returning 标志，断言必须立刻失败。
+    assert.throws(
+      () => assertReturningState({ ...world.st, phase: 'traveling', hereId: 'bangkok', returning: false, returnReason: 'broke', leg: { toId: 'lanzhou' } }, 1, 0),
+      /返程标志被弄丢了/,
+    );
   } finally {
     globalThis.fetch = origFetch;
     world.stop?.();

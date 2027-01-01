@@ -14,7 +14,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -1165,6 +1165,1294 @@ test('R4: 读档恢复旧 Ask 缺失 askId 时一次性稳定补标并置 requir
     assert.equal(a1.requireAskId, true, '读档恢复卡必须置 requireAskId=true');
     assert.ok(readFileSync(join(dir, 'journey-state.json'), 'utf8').length > 0);
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ==================== F10.2 · R2 真实全路径与反例矩阵 ====================
+
+function makeGate() {
+  let resolve;
+  const promise = new Promise((r) => { resolve = r; });
+  return { promise, resolve };
+}
+
+test('F10.2 双协议真实闭环: 发约捕获包→另一身份 list/accept→原身份 mine/claim→M 等伴换日重排与 2 人只到 1 人，及 board 无配置/500 atHome', async () => {
+  const origFetch = globalThis.fetch;
+  try {
+    for (const proto of ['sight', 'hub']) {
+      const dirOwner = mkdtempSync(join(tmpdir(), `jr-358-loop-own-${proto}-`));
+      const dirPeer = mkdtempSync(join(tmpdir(), `jr-358-loop-peer-${proto}-`));
+      const serverInvites = [];
+      const takenQueue = [];
+      let peerArrived = false;
+      let partyCalls = 0;
+
+      globalThis.fetch = async (url, init) => {
+        const u = String(url);
+        const body = parseBody(init);
+        // 发约
+        if (init?.method === 'POST' && (u.endsWith('/invite') || u.endsWith('/v1/journey/invites'))) {
+          const id = `abc00000000000${serverInvites.length + 1}${proto === 'hub' ? 'b' : 'a'}`.slice(0, 16);
+          const rec = {
+            id,
+            pet: '大肥鱼',
+            petId: 'pet_owner_1',
+            from: body.from,
+            to: body.to,
+            meet: body.meet,
+            days: body.days,
+            note: body.note ?? '',
+            pace: body.pace ?? 1,
+            mode: body.mode ?? '',
+            at: '2026-12-20T02:00:00Z',
+          };
+          serverInvites.push(rec);
+          return proto === 'hub' ? jsonRes({ ok: true, data: { id } }) : jsonRes({ ok: true, id });
+        }
+        // 接约
+        if (init?.method === 'POST' && u.includes('/accept')) {
+          const id = proto === 'hub'
+            ? u.split('/v1/journey/invites/')[1].split('/accept')[0]
+            : String(body?.id ?? '');
+          const hit = serverInvites.find((x) => x.id === id);
+          assert.ok(hit, `${proto} accept 目标应存在`);
+          takenQueue.push({
+            id: hit.id,
+            pet: '同伴甲',
+            petId: 'pet_peer_a',
+            to: hit.to,
+            meet: hit.meet,
+            days: hit.days,
+            note: hit.note,
+            mode: hit.mode,
+            at: '2026-12-20T02:05:00Z',
+          });
+          return proto === 'hub'
+            ? jsonRes({ ok: true, data: { with: hit.pet, petId: hit.petId, to: hit.to, days: hit.days, note: hit.note, mode: hit.mode, meet: hit.meet } })
+            : jsonRes({ ok: true, with: hit.pet, to: hit.to, days: hit.days, note: hit.note, mode: hit.mode, meet: hit.meet });
+        }
+        if (u.includes('mine=1')) {
+          return proto === 'hub'
+            ? jsonRes({ ok: true, data: { list: takenQueue } })
+            : jsonRes({ ok: true, list: takenQueue });
+        }
+        if (u.includes('/invite?') || (u.includes('/v1/journey/invites?') && !u.includes('mine=1'))) {
+          return proto === 'hub'
+            ? jsonRes({ ok: true, data: { list: serverInvites } })
+            : jsonRes({ ok: true, list: serverInvites });
+        }
+        if (u.includes('party-status')) {
+          partyCalls++;
+          const members = [
+            {
+              petId: 'pet_peer_a',
+              displayName: '同伴甲',
+              partyStatus: 'joined',
+              profile: peerArrived ? { phase: 'staying', cityId: 'xian', returning: false, updatedAt: '2026-12-22T02:00:00Z' } : null,
+            },
+            {
+              petId: 'pet_peer_b',
+              displayName: '同伴乙',
+              partyStatus: 'joined',
+              profile: null,
+            },
+          ];
+          return jsonRes({ ok: true, data: { inviteStatus: 'open', serverNow: '2026-12-22T02:00:00Z', members } });
+        }
+        if (u.includes('/sight?')) {
+          return jsonRes({
+            ok: true,
+            pool: 2,
+            here: peerArrived ? 2 : 1,
+            list: peerArrived ? [{ pet: '同伴甲', doing: '等车' }] : [],
+          });
+        }
+        if (u.includes('/status')) {
+          return proto === 'hub'
+            ? jsonRes({ ok: true, data: { pool: 2, mineTaken: takenQueue.length, list: serverInvites } })
+            : jsonRes({ ok: true, pool: 2, mineTaken: takenQueue.length, list: serverInvites });
+        }
+        return proto === 'hub' ? jsonRes({ ok: true, data: {} }) : jsonRes({ ok: true });
+      };
+
+      try {
+        const nowRef = { cur: new Date('2026-12-20T02:00:00Z') }; // 10:00 CST
+        const { world: owner } = await bootWorld(dirOwner, {
+          ...(proto === 'hub' ? { hubUrl: 'https://hub.test' } : { meetUrl: 'https://sight.test' }),
+          cfgPatch: { departMode: 'auto' },
+          nowRef,
+          statePatch: { phase: 'home', hereId: 'lanzhou', homeId: 'lanzhou', tripHomeId: 'lanzhou' },
+        });
+        owner.bootedAt = nowRef.cur.getTime() - 10 * 60_000;
+
+        // 1. 原身份面板发约（经西安去成都）
+        const postRes = await owner.inviteFromPanel(['成都', '西安', 2, '西安汇合', '火车']);
+        assert.ok(postRes.ok, postRes.text);
+        assert.equal(serverInvites.length, 1);
+        assert.equal(serverInvites[0].meet, 'xian');
+
+        // 2. 第二身份 list & accept 真实消费该包
+        const { world: peer } = await bootWorld(dirPeer, {
+          ...(proto === 'hub' ? { hubUrl: 'https://hub.test' } : { meetUrl: 'https://sight.test' }),
+          cfgPatch: { homeCity: '哈尔滨', departMode: 'auto' },
+          nowRef,
+          statePatch: { phase: 'staying', hereId: 'zhengzhou', homeId: 'haerbin', tripHomeId: 'haerbin' },
+        });
+        if (proto === 'hub') writeHubAuth(dirPeer, 'https://hub.test', 'pet_peer_a');
+        else writeMeetId(dirPeer, 'fedcba9876543210fedcba98');
+        const listRes = await peer.listNearbyInvites();
+        assert.ok(!listRes.isError, listRes.text);
+        assert.match(listRes.text, /西安/);
+        const takeRes = await peer.takeInvite(serverInvites[0].id);
+        assert.ok(!takeRes.isError, takeRes.text);
+        assert.equal(peer.st.pledge?.inviteId, serverInvites[0].id);
+
+        // 3. 原身份 mine & claim → 出发 → 抵达西安（无人）
+        peerArrived = false;
+        await owner.claimTakenInvite(proto === 'hub' ? await owner.meetOptionsAsync() : owner.meetOptions(), nowRef.cur);
+        assert.equal(owner.st.pledge?.inviteId, serverInvites[0].id);
+        await owner.depart(nowRef.cur, false);
+        assert.equal(owner.st.leg?.toId, 'xian');
+        nowRef.cur = new Date(Date.parse(owner.st.leg.arriveAt) + 60_000);
+        await owner.arrive(nowRef.cur, owner.st.leg);
+        assert.equal(owner.st.phase, 'staying');
+        assert.equal(owner.st.hereId, 'xian');
+        assert.ok(owner.st.pledge?.meetArrivedAt);
+
+        // 4. 在碰头城无人等伴：第 1 拍完成换日重排，第 2 拍推决策，查空零 moveOn
+        nowRef.cur = new Date(nowRef.cur.getTime() + 24 * 3_600_000);
+        const stayDayKeyBefore = owner.st.stayDateKey;
+        let moveOnCount = 0;
+        const origMoveOn = owner.moveOn.bind(owner);
+        owner.moveOn = async (...args) => { moveOnCount++; return origMoveOn(...args); };
+        await owner.stayTick(nowRef.cur);
+        assert.notEqual(owner.st.stayDateKey, stayDayKeyBefore, `${proto} 应先完成换日重排`);
+        await owner.stayTick(nowRef.cur);
+        assert.equal(moveOnCount, 0, `${proto} 无人到场不得 moveOn`);
+        assert.equal(owner.st.phase, 'staying');
+
+        // 5. 次日两名同伴只到一人（同伴甲）：先换日重排再推决策，恰动身一次
+        nowRef.cur = new Date(nowRef.cur.getTime() + 24 * 3_600_000);
+        const stayDayKeyDay2 = owner.st.stayDateKey;
+        owner.st = {
+          ...owner.st,
+          decidedOn: null,
+          pledge: { ...owner.st.pledge, withPets: ['同伴甲', '同伴乙'], withPetIds: ['pet_peer_a', 'pet_peer_b'] },
+        };
+        peerArrived = true;
+        await owner.stayTick(nowRef.cur);
+        assert.notEqual(owner.st.stayDateKey, stayDayKeyDay2, `${proto} 次日应先换日`);
+        await owner.stayTick(nowRef.cur);
+        assert.equal(moveOnCount, 1, `${proto} 两同伴只到一人应恰动身一次`);
+        assert.equal(owner.st.phase, 'traveling');
+        assert.equal(owner.st.leg?.toId, 'chengdu');
+        if (proto === 'hub') assert.ok(partyCalls >= 1);
+
+        owner.stop();
+        peer.stop();
+      } finally {
+        rmSync(dirOwner, { recursive: true, force: true });
+        rmSync(dirPeer, { recursive: true, force: true });
+      }
+    }
+
+    // board 无配置 & 500 均透出准确 atHome
+    const dirNoCfg = mkdtempSync(join(tmpdir(), 'jr-358-board-nocfg-'));
+    try {
+      const { world } = await bootWorld(dirNoCfg, { statePatch: { phase: 'home', hereId: 'lanzhou', homeId: 'lanzhou' } });
+      const bHome = await world.inviteBoard();
+      assert.equal(bHome.ready, false);
+      assert.equal(bHome.atHome, true);
+      world.st = { ...world.st, phase: 'staying', hereId: 'xian' };
+      const bStay = await world.inviteBoard();
+      assert.equal(bStay.ready, false);
+      assert.equal(bStay.atHome, false);
+      world.stop();
+    } finally {
+      rmSync(dirNoCfg, { recursive: true, force: true });
+    }
+    const dir500 = mkdtempSync(join(tmpdir(), 'jr-358-board-500-'));
+    globalThis.fetch = async () => jsonRes({ ok: false, error: 'boom' }, 500);
+    try {
+      const { world } = await bootWorld(dir500, {
+        meetUrl: 'https://sight.test',
+        statePatch: { phase: 'home', hereId: 'lanzhou', homeId: 'lanzhou' },
+      });
+      const bHome500 = await world.inviteBoard();
+      assert.equal(bHome500.ready, false);
+      assert.equal(bHome500.atHome, true);
+      world.st = { ...world.st, phase: 'staying', hereId: 'xian' };
+      const bStay500 = await world.inviteBoard();
+      assert.equal(bStay500.ready, false);
+      assert.equal(bStay500.atHome, false);
+      world.stop();
+    } finally {
+      rmSync(dir500, { recursive: true, force: true });
+    }
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('F10.2 勘正 #4 真 8000→5000 降档回放: 真实面板发约抓包 → 双协议 mine 回放', async () => {
+  const origFetch = globalThis.fetch;
+  try {
+    for (const proto of ['sight', 'hub']) {
+      for (const initMode of ['飞机', '']) {
+        const dir = mkdtempSync(join(tmpdir(), `jr-358-replay-${proto}-${initMode ? 'fly' : 'blank'}-`));
+        let captured = null;
+        globalThis.fetch = async (url, init) => {
+          const u = String(url);
+          if (init?.method === 'POST' && (u.endsWith('/invite') || u.endsWith('/v1/journey/invites'))) {
+            captured = parseBody(init);
+            return proto === 'hub'
+              ? jsonRes({ ok: true, data: { id: '1212121212121212' } })
+              : jsonRes({ ok: true, id: '1212121212121212' });
+          }
+          if (u.includes('/status')) {
+            return proto === 'hub'
+              ? jsonRes({ ok: true, data: { pool: 1, mineTaken: 1, list: [] } })
+              : jsonRes({ ok: true, pool: 1, mineTaken: 1, list: [] });
+          }
+          if (u.includes('mine=1')) {
+            assert.ok(captured, '应先通过真实面板捕获发约包');
+            const row = {
+              id: '1212121212121212', pet: '小云', petId: 'pet_yun',
+              to: captured.to, days: captured.days, note: captured.note ?? '',
+              meet: captured.meet ?? '', mode: captured.mode ?? '',
+              at: '2026-12-20T02:00:00Z',
+            };
+            return proto === 'hub' ? jsonRes({ ok: true, data: { list: [row] } }) : jsonRes({ ok: true, list: [row] });
+          }
+          if (u.includes('party-status')) {
+            return jsonRes({ ok: true, data: { inviteStatus: 'open', serverNow: '2026-12-20T02:00:00Z', members: [{ petId: 'pet_yun', displayName: '小云', partyStatus: 'joined', profile: null }] } });
+          }
+          return proto === 'hub' ? jsonRes({ ok: true, data: {} }) : jsonRes({ ok: true });
+        };
+        try {
+          const nowRef = { cur: new Date('2026-12-20T02:00:00Z') };
+          const { world } = await bootWorld(dir, {
+            ...(proto === 'hub' ? { hubUrl: 'https://hub.test' } : { meetUrl: 'https://sight.test' }),
+            cfgPatch: { moneyEnabled: true, budget: 8000, departMode: 'auto' },
+            nowRef,
+            statePatch: { phase: 'home', hereId: 'lanzhou', homeId: 'lanzhou', tripHomeId: 'lanzhou', spent: 0, earned: 0 },
+          });
+          world.bootedAt = nowRef.cur.getTime() - 10 * 60_000;
+          const postRes = await world.inviteFromPanel(['西安', '', 2, '周末走', initMode]);
+          assert.ok(postRes.ok, postRes.text);
+          assert.equal(captured.mode ?? '', initMode);
+
+          // 降至 5000 短途档后回放原包
+          world.cfg.budget = 5000;
+          world.poolProbe = null;
+          await world.tick();
+
+          if (initMode === '飞机') {
+            assert.equal(world.st.pledge, null, `${proto} 降档后飞机原包应拒领`);
+            assert.equal(world.st.ask, null, `${proto} 拒领同拍无卡`);
+            assert.equal(world.st.phase, 'home', `${proto} 拒领同拍无票`);
+          } else {
+            assert.equal(world.st.pledge?.inviteId, '1212121212121212');
+            assert.equal(world.st.phase, 'traveling');
+            assert.equal(world.st.leg?.toId, 'xian');
+            assert.notEqual(world.st.leg?.mode, 'plane');
+          }
+          world.stop();
+        } finally {
+          rmSync(dir, { recursive: true, force: true });
+        }
+      }
+    }
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('F10.2 B3 & R3 补全: 停留邀苏州/宝鸡丢弃飞机保留 note、双向与跨国三段、d/d+1 1元边界、搬家冻结回程零额外腿', async () => {
+  const origFetch = globalThis.fetch;
+  const posts = [];
+  let enableMine = false;
+  globalThis.fetch = async (url, init) => {
+    const u = String(url);
+    if (init?.method === 'POST' && u.includes('/invite')) {
+      posts.push(parseBody(init));
+      return jsonRes({ ok: true, id: `b30000000000000${posts.length}` });
+    }
+    if (u.includes('mine=1')) {
+      return jsonRes({
+        ok: true,
+        list: enableMine ? [{ id: 'c300000000000001', pet: '小河', petId: 'pet_he', to: 'lanzhou', days: 2, note: '', mode: '' }] : [],
+      });
+    }
+    return jsonRes({ ok: true, pool: 1, mineTaken: 0, list: [] });
+  };
+  const dir = mkdtempSync(join(tmpdir(), 'jr-358-b3-r3-'));
+  try {
+    const nowRef = { cur: new Date('2026-12-20T02:00:00Z') };
+    const { world } = await bootWorld(dir, {
+      meetUrl: 'https://sight.test',
+      cfgPatch: { homeCity: '兰州', moneyEnabled: true, budget: 5000 },
+      nowRef,
+      statePatch: { phase: 'staying', hereId: 'xian', homeId: 'lanzhou', tripHomeId: 'lanzhou', spent: 0, earned: 0 },
+    });
+    const willingCalls = [];
+    const origWilling = world.travelWillingCheck.bind(world);
+    world.travelWillingCheck = (input) => { willingCalls.push(input); return origWilling(input); };
+
+    // B3: 西安停留邀苏州（无飞机，关金钱单独验方式丢弃与 note 保留）及宝鸡（budget=5000 短途档不误拒 NO_FLY）
+    world.cfg.moneyEnabled = false;
+    const rSuzhou = await world.inviteFromPanel(['苏州', '', 2, '园林见', '飞机']);
+    assert.ok(rSuzhou.ok, rSuzhou.text);
+    assert.equal(posts.at(-1).mode, '');
+    assert.equal(posts.at(-1).note, '园林见');
+    assert.equal(willingCalls.length, 0, '关金钱不走愿意检查');
+
+    world.cfg.moneyEnabled = true;
+    world.cfg.budget = 5000;
+    const rBaoji = await world.inviteFromPanel(['宝鸡', '', 2, '吃擀面皮', '飞机']);
+    assert.ok(rBaoji.ok, `宝鸡不应误拒 NO_FLY: ${rBaoji.text}`);
+    assert.equal(posts.at(-1).mode, '');
+    assert.equal(posts.at(-1).note, '吃擀面皮');
+    assert.equal(willingCalls.at(-1).modeId, undefined);
+
+    // 双向 兰州→西安→苏州 与 note 分离
+    world.cfg.moneyEnabled = false;
+    world.st = { ...world.st, phase: 'home', hereId: 'lanzhou', homeId: 'lanzhou', tripHomeId: 'lanzhou' };
+    const rBid = await world.inviteFromPanel(['苏州', '西安', 2, '只写正文', '火车']);
+    assert.ok(rBid.ok, rBid.text);
+    assert.equal(posts.at(-1).meet, 'xian');
+    assert.equal(posts.at(-1).mode, '火车');
+    assert.equal(posts.at(-1).note, '只写正文');
+
+    // 跨国三段：兰州→上海→东京→兰州
+    const crossLegs = buildTripLegs(cityById('lanzhou'), cityById('shanghai'), cityById('tokyo'), cityById('lanzhou'));
+    assert.equal(crossLegs.length, 3);
+    assert.equal(crossLegs[1].crossBorder, true);
+    assert.equal(crossLegs[2].to.id, 'lanzhou');
+
+    // d vs d+1 精确 1 元边界（纽约 10 天：d=10 过 far 档 >=12000 且需 14158，d+1=11 需 14403，卡 exactNeed-1 必撞 /撑不住/）
+    world.cfg.moneyEnabled = true;
+    world.cfg.budget = 30000;
+    const sampleLegs = buildTripLegs(cityById('lanzhou'), null, cityById('newyork'), cityById('lanzhou'));
+    const exactTrip = world.pledgeAffordable(sampleLegs, 11, cityById('newyork')); // d=10 -> d+1=11
+    const exactNeed = exactTrip.need;
+    world.cfg.budget = exactNeed - 1;
+    const rShort1 = await world.inviteSomeone('纽约', 10, '差一元');
+    assert.equal(rShort1.isError, true);
+    assert.match(rShort1.text, /撑不住/);
+    world.cfg.budget = exactNeed;
+    const rExact = await world.inviteSomeone('纽约', 10, '刚刚好');
+    assert.ok(!rExact.isError, `刚好等于 d+1 所需应放行: ${rExact.text}`);
+    assert.equal(willingCalls.at(-1).days, 10, 'travelWillingCheck 必须传原天数 d=10');
+
+    // 途中搬家冻结 tripHomeId=兰州：在天水停留、家改北京，认领回兰州约时回程腿为零额外腿
+    world.cfg.homeCity = '北京';
+    world.cfg.moneyEnabled = false;
+    world.st = { ...world.st, phase: 'staying', hereId: 'tianshui', homeId: 'beijing', tripHomeId: 'lanzhou' };
+    const frozenLegs = buildTripLegs(cityById('tianshui'), null, cityById('lanzhou'), cityById('lanzhou'));
+    assert.equal(frozenLegs.length, 1, 'dest === frozen returnHome 时不得多出额外回程腿');
+    enableMine = true;
+    await world.claimTakenInvite(world.meetOptions(), nowRef.cur);
+    assert.equal(world.st.pledge?.cityId, 'lanzhou', 'staying 认领回冻结旧家正常保留（家已迁北京）');
+
+    world.stop();
+  } finally {
+    globalThis.fetch = origFetch;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('F1: 推送等待期间 goTo 改道成都 —— auto 仅买一次成都票零随机票，ask_user 无无关普通卡', async () => {
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('mine=1')) {
+      return jsonRes({ ok: true, list: [{ id: 'f100000000000001', pet: '小夏', petId: 'pet_xia', to: 'xian', days: 2, note: '', mode: '' }] });
+    }
+    return jsonRes({ ok: true, pool: 1, mineTaken: 1, list: [] });
+  };
+  try {
+    for (const dm of ['auto', 'ask_user']) {
+      const dir = mkdtempSync(join(tmpdir(), `jr-358-f1-${dm}-`));
+      const claimPushGate = makeGate();
+      const yieldPushGate = makeGate();
+      const claimEntered = makeGate();
+      const yieldEntered = makeGate();
+      const events = [];
+      let departCalls = [];
+      try {
+        const nowRef = { cur: new Date('2026-12-20T02:00:00Z') };
+        const world = new JourneyWorld({
+          cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '兰州', meetUrl: 'https://sight.test', departMode: dm, moneyEnabled: false },
+          dataDir: dir,
+          botName: '大肥鱼',
+          now: () => new Date(nowRef.cur.getTime()),
+        });
+        seedState(dir, { phase: 'home', hereId: 'lanzhou', homeId: 'lanzhou', tripHomeId: 'lanzhou' });
+        await world.start({
+          log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} },
+          pushEvent: async (e) => {
+            events.push(e);
+            if (e.senderKey === 'invite-taken-f100000000000001') { claimEntered.resolve(); await claimPushGate.promise; }
+            if (e.senderKey === 'pledge-yield-f100000000000001') { yieldEntered.resolve(); await yieldPushGate.promise; }
+            return { ...e, cursor: events.length, blobs: [] };
+          },
+          pushDeferred() {},
+          store: {},
+          drainPendingEvents: async () => [],
+          modelFacts: { accepts: () => false },
+        });
+        world.bootedAt = nowRef.cur.getTime() - 10 * 60_000;
+        const origDepart = world.depart.bind(world);
+        world.depart = async (...args) => { departCalls.push(args[2]?.to?.id ?? 'random'); return origDepart(...args); };
+
+        const tickP = world.tick();
+        await claimEntered.promise;
+        // 用户在推送暂停期手动改道成都
+        const goP = toolOf(world, 'journey_go_to').handler({ city: '成都' });
+        await yieldEntered.promise;
+        claimPushGate.resolve();
+        yieldPushGate.resolve();
+        await goP;
+        await tickP;
+
+        assert.equal(world.st.pledge, null);
+        assert.equal(world.st.phase, 'traveling');
+        assert.equal(world.st.leg?.toId, 'chengdu');
+        assert.deepEqual(departCalls, ['chengdu'], `${dm} 只允许买一次成都票，严禁随机票`);
+        if (dm === 'ask_user') {
+          assert.equal(world.st.ask, null, 'ask_user 改道后不得残留无关普通卡');
+        }
+        world.stop();
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('F2: 忙时批赴约落 pendingDepart，经 Hub 取消/全员退队/give_up 后重启忙完零票零花销；独立手排 Y 仍出发', async () => {
+  const origFetch = globalThis.fetch;
+  try {
+    for (const reason of ['cancelled', 'bailed', 'give_up']) {
+      const dir = mkdtempSync(join(tmpdir(), `jr-358-f2-${reason}-`));
+      globalThis.fetch = async (url) => {
+        const u = String(url);
+        if (u.includes('party-status')) {
+          if (reason === 'cancelled') {
+            return jsonRes({ ok: true, data: { inviteStatus: 'cancelled', serverNow: '2026-12-20T02:10:00Z', members: [] } });
+          }
+          if (reason === 'bailed') {
+            return jsonRes({ ok: true, data: { inviteStatus: 'open', serverNow: '2026-12-20T02:10:00Z', members: [{ petId: 'pet_m', displayName: '小敏', partyStatus: 'left', profile: null }] } });
+          }
+        }
+        if (u.includes('/status')) return jsonRes({ ok: true, data: { pool: 1, mineTaken: 0, list: [] } });
+        return jsonRes({ ok: true, data: {} });
+      };
+      try {
+        const nowRef = { cur: new Date('2026-12-20T02:00:00Z') };
+        const busyUntil = nowRef.cur.getTime() + 10 * 60_000;
+        writeLifeState(dir, { busyUntilMs: busyUntil, busyReason: '吃饭中' });
+        const { world } = await bootWorld(dir, {
+          hubUrl: 'https://hub.test',
+          cfgPatch: { askBeforeDepart: true, departMode: 'ask_user', moneyEnabled: true, budget: 8000 },
+          nowRef,
+          statePatch: {
+            phase: 'home', hereId: 'lanzhou', homeId: 'lanzhou', tripHomeId: 'lanzhou', spent: 0,
+            pledge: {
+              cityId: 'xian', days: 2, withPet: '小敏', withPets: ['小敏'], withPetIds: ['pet_m'],
+              rememberedPetIds: ['pet_m'], inviteId: 'f200000000000001', acceptedAt: nowRef.cur.toISOString(), arrivedAt: null,
+            },
+            ask: {
+              askId: 'ask-f2-1', kind: 'depart', cityId: 'xian', days: null, inviteId: null,
+              withPet: null, note: null, askedAt: nowRef.cur.toISOString(),
+              pledgeInviteId: 'f200000000000001', originPhase: 'home', originCityId: 'lanzhou', requireAskId: true,
+            },
+          },
+        });
+        world.lifeBusyUntilMs = () => busyUntil;
+        await world.webUi().invoke('now', 'answerAsk', [true, { askId: 'ask-f2-1', kind: 'depart', cityId: 'xian', pledgeInviteId: 'f200000000000001' }]);
+        assert.equal(world.st.pendingDepart?.pledgeInviteId, 'f200000000000001');
+        assert.equal(world.st.pendingDepart?.originCityId, 'lanzhou');
+
+        if (reason === 'give_up') {
+          await toolOf(world, 'journey_give_up').handler({});
+          assert.equal(world.st.pendingDepart, null);
+        } else {
+          await world.checkPartyStatus(world.st.pledge, nowRef.cur);
+          assert.equal(world.st.pendingDepart, null);
+        }
+        world.stop();
+
+        // 重启 + 忙完 → 零 X 票零随机票、花销不变
+        nowRef.cur = new Date(busyUntil + 60_000);
+        writeLifeState(dir, { busyUntilMs: 0, busyReason: '' });
+        const { world: w2 } = await bootWorld(dir, {
+          hubUrl: 'https://hub.test',
+          cfgPatch: { askBeforeDepart: true, departMode: 'ask_user', moneyEnabled: true, budget: 8000 },
+          nowRef,
+        });
+        w2.lifeBusyUntilMs = () => 0;
+        await w2.tick();
+        assert.equal(w2.st.phase, 'home', `${reason} 后不得发车`);
+        assert.equal(w2.st.spent, 0, `${reason} 后花销必须不变`);
+        w2.stop();
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+
+    // 独立手排无绑定 pendingDepart Y 在撤约 X 后仍照常出发
+    const dirY = mkdtempSync(join(tmpdir(), 'jr-358-f2-manual-y-'));
+    try {
+      const nowRef = { cur: new Date('2026-12-20T02:00:00Z') };
+      const { world } = await bootWorld(dirY, {
+        cfgPatch: { askBeforeDepart: true, departMode: 'ask_user' },
+        nowRef,
+        statePatch: {
+          phase: 'home', hereId: 'lanzhou', homeId: 'lanzhou', tripHomeId: 'lanzhou',
+          pledge: {
+            cityId: 'xian', days: 2, withPet: '小敏', withPets: ['小敏'], inviteId: 'f200000000000002',
+            acceptedAt: nowRef.cur.toISOString(), arrivedAt: null,
+          },
+          pendingDepart: {
+            kind: 'depart', toId: 'chengdu', modeId: null, modeWord: null,
+            afterMs: nowRef.cur.getTime() - 1000, reason: '手排',
+          },
+        },
+      });
+      await toolOf(world, 'journey_give_up').handler({});
+      assert.equal(world.st.pendingDepart?.toId, 'chengdu', '无绑定手排 pendingDepart 不得被撤约误删');
+      await world.tick();
+      assert.equal(world.st.phase, 'traveling');
+      assert.equal(world.st.leg?.toId, 'chengdu');
+      world.stop();
+    } finally {
+      rmSync(dirY, { recursive: true, force: true });
+    }
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('F3: takeInvite 在 list / POST / push 等待点的五组竞态保护', async () => {
+  const origFetch = globalThis.fetch;
+  try {
+    const cases = [
+      { stage: 'list', kind: 'move-xian' },
+      { stage: 'post', kind: 'move-xian' },
+      { stage: 'post', kind: 'move-chengdu' },
+      { stage: 'list', kind: 'claim-X-card-B' },
+      { stage: 'post', kind: 'claim-X-card-B' },
+      { stage: 'post', kind: 'pending-depart' },
+      { stage: 'post', kind: 'already-traveling' },
+      { stage: 'push', kind: 'give-up' },
+    ];
+    for (const tc of cases) {
+      const dir = mkdtempSync(join(tmpdir(), `jr-358-f3-${tc.stage}-${tc.kind}-`));
+      const entered = makeGate();
+      const release = makeGate();
+      let postCalls = 0;
+      let leaveCalls = 0;
+      const inviteId = 'f300000000000001';
+      globalThis.fetch = async (url, init) => {
+        const u = String(url);
+        if (u.includes('/leave')) { leaveCalls++; return jsonRes({ ok: true }); }
+        if (u.includes('/accept') || (init?.method === 'POST' && u.includes('/invite'))) {
+          postCalls++;
+          if (tc.stage === 'post') { entered.resolve(); await release.promise; }
+          return jsonRes({ ok: true, with: '甲鱼', to: 'chengdu', days: 2, note: '' });
+        }
+        if (u.includes('/invite?')) {
+          if (tc.stage === 'list') { entered.resolve(); await release.promise; }
+          return jsonRes({ ok: true, list: [{ id: inviteId, pet: '甲鱼', from: 'beijing', to: 'chengdu', meet: 'xian', days: 2, note: '', pace: 1 }] });
+        }
+        return jsonRes({ ok: true });
+      };
+      try {
+        const nowRef = { cur: new Date('2026-12-20T02:00:00Z') };
+        const events = [];
+        const world = new JourneyWorld({
+          cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '兰州', meetUrl: 'https://sight.test', departMode: 'auto', askBeforeDepart: false },
+          dataDir: dir,
+          botName: '大肥鱼',
+          now: () => new Date(nowRef.cur.getTime()),
+        });
+        seedState(dir, { phase: 'home', hereId: 'lanzhou', homeId: 'lanzhou', tripHomeId: 'lanzhou' });
+        await world.start({
+          log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} },
+          pushEvent: async (e) => {
+            events.push(e);
+            if (tc.stage === 'push' && e.senderKey === `invite-${inviteId}`) {
+              entered.resolve();
+              await release.promise;
+            }
+            return { ...e, cursor: events.length, blobs: [] };
+          },
+          pushDeferred() {},
+          store: {},
+          drainPendingEvents: async () => [],
+          modelFacts: { accepts: () => false },
+        });
+        world.bootedAt = nowRef.cur.getTime() - 10 * 60_000;
+
+        const takeP = world.takeInvite(inviteId, true);
+        await entered.promise;
+
+        if (tc.kind === 'move-xian') {
+          world.cfg.homeCity = '西安';
+        } else if (tc.kind === 'move-chengdu') {
+          world.cfg.homeCity = '成都';
+        } else if (tc.kind === 'claim-X-card-B') {
+          world.st = {
+            ...world.st,
+            pledge: { cityId: 'beijing', days: 2, withPet: 'X友', withPets: ['X友'], inviteId: 'xxxxxxxxxxxxxxxx', acceptedAt: nowRef.cur.toISOString(), arrivedAt: null },
+            ask: { askId: 'card-B', kind: 'depart', cityId: 'beijing', days: null, inviteId: null, withPet: null, note: null, askedAt: nowRef.cur.toISOString(), pledgeInviteId: 'xxxxxxxxxxxxxxxx', originPhase: 'home', originCityId: 'lanzhou', requireAskId: true },
+          };
+        } else if (tc.kind === 'pending-depart') {
+          world.st = { ...world.st, pendingDepart: { kind: 'depart', toId: 'beijing', modeId: null, modeWord: null, afterMs: nowRef.cur.getTime() + 60_000, reason: '忙' } };
+        } else if (tc.kind === 'already-traveling') {
+          world.st = { ...world.st, phase: 'traveling', leg: { fromId: 'lanzhou', toId: 'chengdu', mode: 'train', km: 608, departAt: nowRef.cur.toISOString(), arriveAt: new Date(nowRef.cur.getTime() + 6 * 3_600_000).toISOString(), fare: 0, hours: 6 } };
+        } else if (tc.kind === 'give-up') {
+          await toolOf(world, 'journey_give_up').handler({});
+        }
+        release.resolve();
+        const res = await takeP;
+
+        assert.equal(leaveCalls, 0, `${tc.stage}/${tc.kind} 严禁自动 /leave`);
+        if (tc.stage === 'list') {
+          assert.equal(postCalls, 0, `${tc.stage}/${tc.kind} list 后失配必须零 POST`);
+          assert.equal(res.isError, true);
+        } else if (tc.stage === 'post') {
+          assert.equal(res.isError, true, `${tc.stage}/${tc.kind} POST 返回冲突应报错`);
+          assert.equal(world.st.pledge?.arrivedAt ?? null, null, 'home 态严禁写假到达');
+          assert.equal(world.st.pledge?.meetArrivedAt ?? null, null, 'home 态严禁写假会合');
+          if (tc.kind === 'claim-X-card-B') {
+            assert.equal(world.st.pledge?.inviteId, 'xxxxxxxxxxxxxxxx');
+            assert.equal(world.st.ask?.askId, 'card-B');
+          }
+          if (tc.kind === 'already-traveling') {
+            assert.equal(world.st.leg?.toId, 'chengdu');
+          } else {
+            assert.equal(world.st.phase, 'home', `${tc.stage}/${tc.kind} 不得自动发车`);
+          }
+        } else if (tc.stage === 'push') {
+          assert.equal(world.st.pledge, null);
+          assert.equal(world.st.phase, 'home', 'push 期 give_up 后严禁回落随机发车');
+        }
+        world.stop();
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('F4: 清空重建五条路径禁单参、单参搬家入目的地零 0km 票、新约推送期旧普通卡不抢跑、搬第三城自动重建新卡', async () => {
+  const origFetch = globalThis.fetch;
+  try {
+    // 1. 拒 A 隔拍建 B → 单参拒消费
+    const dir1 = mkdtempSync(join(tmpdir(), 'jr-358-f4-1-'));
+    try {
+      const nowRef = { cur: new Date('2026-12-20T02:00:00Z') };
+      const { world } = await bootWorld(dir1, { cfgPatch: { askBeforeDepart: true, departMode: 'ask_user' }, nowRef, statePatch: { phase: 'home', hereId: 'lanzhou', homeId: 'lanzhou' } });
+      await world.tick();
+      const askA = world.st.ask;
+      assert.equal(askA.requireAskId, false);
+      await world.webUi().invoke('now', 'answerAsk', [false, { askId: askA.askId, kind: askA.kind, cityId: askA.cityId, pledgeInviteId: null }]);
+      nowRef.cur = new Date(nowRef.cur.getTime() + 25 * 3_600_000);
+      await world.tick();
+      assert.equal(world.st.ask.requireAskId, true, '拒 A 后重建 B 必须置 requireAskId=true');
+      const bad = await world.webUi().invoke('now', 'answerAsk', [true]);
+      assert.ok(bad.askError);
+      assert.equal(world.st.phase, 'home');
+      world.stop();
+    } finally { rmSync(dir1, { recursive: true, force: true }); }
+
+    // 2. 连调两次 journey_accept 建卡
+    const dir2 = mkdtempSync(join(tmpdir(), 'jr-358-f4-2-'));
+    globalThis.fetch = async (url) => {
+      if (String(url).includes('/invite?')) {
+        return jsonRes({ ok: true, list: [
+          { id: 'f4acc00000000001', pet: '甲', to: 'xian', days: 2, note: '', pace: 1 },
+          { id: 'f4acc00000000002', pet: '乙', to: 'chengdu', days: 2, note: '', pace: 1 },
+        ] });
+      }
+      return jsonRes({ ok: true });
+    };
+    try {
+      const nowRef = { cur: new Date('2026-12-20T02:00:00Z') };
+      const { world } = await bootWorld(dir2, { meetUrl: 'https://sight.test', cfgPatch: { askBeforeDepart: true, departMode: 'ask_user' }, nowRef, statePatch: { phase: 'home', hereId: 'lanzhou', homeId: 'lanzhou' } });
+      await world.takeInvite('f4acc00000000001');
+      assert.equal(world.st.askSeq, 1);
+      await world.takeInvite('f4acc00000000002');
+      assert.equal(world.st.askSeq, 2);
+      assert.equal(world.st.ask.requireAskId, true, '第二次 accept 建卡必须 requireAskId=true');
+      assert.ok((await world.webUi().invoke('now', 'answerAsk', [true])).askError);
+      world.stop();
+    } finally { rmSync(dir2, { recursive: true, force: true }); }
+
+    // 3. 单参搬家入目的地零 0km 票 + 搬第三城自动重建新卡
+    const dir3 = mkdtempSync(join(tmpdir(), 'jr-358-f4-3-'));
+    try {
+      const nowRef = { cur: new Date('2026-12-20T02:00:00Z') };
+      const { world } = await bootWorld(dir3, { cfgPatch: { askBeforeDepart: true, departMode: 'ask_user' }, nowRef, statePatch: { phase: 'home', hereId: 'lanzhou', homeId: 'lanzhou' } });
+      world.st = {
+        ...world.st,
+        askSeq: 1,
+        ask: {
+          askId: 'ask-move-dest', kind: 'depart', cityId: 'xian', days: null, inviteId: null,
+          withPet: null, note: null, askedAt: nowRef.cur.toISOString(),
+          pledgeInviteId: null, originPhase: 'home', originCityId: 'lanzhou', requireAskId: false,
+        },
+      };
+      world.cfg.homeCity = '西安';
+      const rSame = await world.webUi().invoke('now', 'answerAsk', [true]);
+      assert.ok(rSame.askError, '单参也不得跳过目的地===家检查');
+      assert.equal(world.st.phase, 'home');
+      assert.equal(world.st.leg, null);
+
+      // 搬第三城成都后 tick 自动安全重建新卡（无冷却、requireAskId=true）
+      world.cfg.homeCity = '成都';
+      await world.tick();
+      assert.ok(world.st.ask && world.st.ask.askId !== 'ask-move-dest');
+      assert.equal(world.st.ask.originCityId, 'chengdu');
+      assert.equal(world.st.ask.requireAskId, true);
+      assert.equal(world.st.askNoAt, null);
+      world.stop();
+    } finally { rmSync(dir3, { recursive: true, force: true }); }
+
+    // 4. 新约推送窗口旧普通卡完整 meta 不抢跑
+    const dir4 = mkdtempSync(join(tmpdir(), 'jr-358-f4-4-'));
+    const claimPushEntered = makeGate();
+    const claimPushRelease = makeGate();
+    globalThis.fetch = async (url) => {
+      if (String(url).includes('mine=1')) {
+        return jsonRes({ ok: true, list: [{ id: 'f400000000000009', pet: '小冬', petId: 'pet_d', to: 'chengdu', days: 2, note: '', mode: '' }] });
+      }
+      return jsonRes({ ok: true, pool: 1, mineTaken: 1, list: [] });
+    };
+    try {
+      const nowRef = { cur: new Date('2026-12-20T02:00:00Z') };
+      const world = new JourneyWorld({
+        cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '兰州', meetUrl: 'https://sight.test', askBeforeDepart: true, departMode: 'ask_user' },
+        dataDir: dir4,
+        botName: '大肥鱼',
+        now: () => new Date(nowRef.cur.getTime()),
+      });
+      seedState(dir4, {
+        phase: 'home', hereId: 'lanzhou', homeId: 'lanzhou',
+        askSeq: 1,
+        ask: {
+          askId: 'ask-old-ord', kind: 'depart', cityId: 'xian', days: null, inviteId: null,
+          withPet: null, note: null, askedAt: nowRef.cur.toISOString(),
+          pledgeInviteId: null, originPhase: 'home', originCityId: 'lanzhou', requireAskId: false,
+        },
+      });
+      await world.start({
+        log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} },
+        pushEvent: async (e) => {
+          if (e.senderKey === 'invite-taken-f400000000000009') {
+            claimPushEntered.resolve();
+            await claimPushRelease.promise;
+          }
+          return { ...e, cursor: 1, blobs: [] };
+        },
+        pushDeferred() {},
+        store: {},
+        drainPendingEvents: async () => [],
+        modelFacts: { accepts: () => false },
+      });
+      writeMeetId(dir4);
+      const claimP = world.claimTakenInvite(world.meetOptions(), nowRef.cur);
+      await claimPushEntered.promise;
+      const raceRes = await world.webUi().invoke('now', 'answerAsk', [true, { askId: 'ask-old-ord', kind: 'depart', cityId: 'xian', pledgeInviteId: null }]);
+      assert.ok(raceRes.askError, '新约落盘同步清旧普通卡，推送期旧 meta 不得抢跑');
+      assert.equal(world.st.phase, 'home');
+      claimPushRelease.resolve();
+      await claimP;
+      world.stop();
+    } finally { rmSync(dir4, { recursive: true, force: true }); }
+
+    // 5. 撤 X 领 Y、过期卡夜清晨建、拒 X 重启满 24h 重建（三路均置 requireAskId=true）
+    const dir5 = mkdtempSync(join(tmpdir(), 'jr-358-f4-5-'));
+    try {
+      const nowRef = { cur: new Date('2026-12-20T02:00:00Z') };
+      const { world } = await bootWorld(dir5, {
+        cfgPatch: { askBeforeDepart: true, departMode: 'ask_user' },
+        nowRef,
+        statePatch: {
+          phase: 'home', hereId: 'lanzhou', homeId: 'lanzhou',
+          pledge: { cityId: 'xian', days: 2, withPet: 'X', withPets: ['X'], inviteId: 'f4x0000000000001', acceptedAt: nowRef.cur.toISOString(), arrivedAt: null },
+        },
+      });
+      await world.tick();
+      assert.equal(world.st.ask?.pledgeInviteId, 'f4x0000000000001');
+      assert.equal(world.st.askSeq, 1);
+      // 撤 X 领 Y
+      await toolOf(world, 'journey_give_up').handler({});
+      assert.equal(world.st.ask, null);
+      world.st = { ...world.st, pledge: { cityId: 'chengdu', days: 2, withPet: 'Y', withPets: ['Y'], inviteId: 'f4y0000000000002', acceptedAt: nowRef.cur.toISOString(), arrivedAt: null } };
+      await world.tick();
+      assert.equal(world.st.ask?.pledgeInviteId, 'f4y0000000000002');
+      assert.equal(world.st.ask?.requireAskId, true);
+      assert.ok((await world.webUi().invoke('now', 'answerAsk', [true])).askError);
+      assert.ok((await world.webUi().invoke('now', 'answerAsk', [false])).askError);
+
+      // 拒 X 重启满 24h 重建
+      const yAsk = world.st.ask;
+      await world.webUi().invoke('now', 'answerAsk', [false, { askId: yAsk.askId, kind: yAsk.kind, cityId: yAsk.cityId, pledgeInviteId: yAsk.pledgeInviteId }]);
+      world.stop();
+      nowRef.cur = new Date(nowRef.cur.getTime() + 24 * 3_600_000);
+      const { world: wRe } = await bootWorld(dir5, { cfgPatch: { askBeforeDepart: true, departMode: 'ask_user' }, nowRef });
+      await wRe.tick();
+      assert.equal(wRe.st.ask?.pledgeInviteId, 'f4y0000000000002');
+      assert.equal(wRe.st.ask?.requireAskId, true);
+      assert.ok((await wRe.webUi().invoke('now', 'answerAsk', [true])).askError);
+
+      // 过期卡在夜间被清除（无冷却）→ 次晨新建仍强制 requireAskId=true
+      const night = new Date('2026-12-21T18:00:00Z'); // 兰州次日 02:00
+      wRe.st = {
+        ...wRe.st,
+        ask: {
+          ...wRe.st.ask,
+          askId: 'ask-night-exp',
+          askedAt: new Date(night.getTime() - 21 * 3_600_000).toISOString(),
+        },
+        askNoAt: null,
+        askNoInviteId: null,
+      };
+      nowRef.cur = night;
+      await wRe.tick();
+      assert.equal(wRe.st.ask, null, '夜间过期卡应清掉');
+      assert.equal(wRe.st.askNoAt, null, '不得写拒 Y 冷却');
+      nowRef.cur = new Date('2026-12-22T02:00:00Z'); // 10:00 CST
+      await wRe.tick();
+      assert.ok(wRe.st.ask && wRe.st.ask.askId !== 'ask-night-exp');
+      assert.equal(wRe.st.ask.requireAskId, true);
+      assert.ok((await wRe.webUi().invoke('now', 'answerAsk', [true])).askError);
+      wRe.stop();
+    } finally { rmSync(dir5, { recursive: true, force: true }); }
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('F5: party-status 先见乙后 mine 送乙（无重启/重启均 times=1, warmth=6）及真实 .tmp 写盘失败同拍不写回', async () => {
+  const origFetch = globalThis.fetch;
+  try {
+    // 1. party-status 先见乙（无重启 + 重启）
+    for (const doReload of [false, true]) {
+      const dir = mkdtempSync(join(tmpdir(), `jr-358-f5-mem-${doReload ? 're' : 'live'}-`));
+      let mineList = [{ id: 'f500000000000001', pet: '甲', petId: 'pet_a', to: 'xian', days: 2, note: '', mode: '' }];
+      globalThis.fetch = async (url) => {
+        const u = String(url);
+        if (u.includes('mine=1')) return jsonRes({ ok: true, data: { list: mineList } });
+        if (u.includes('party-status')) {
+          return jsonRes({
+            ok: true,
+            data: {
+              inviteStatus: 'open',
+              serverNow: '2026-12-20T03:00:00Z',
+              members: [
+                { petId: 'pet_a', displayName: '甲', partyStatus: 'joined', profile: null },
+                { petId: 'pet_b', displayName: '乙', partyStatus: 'joined', profile: null },
+              ],
+            },
+          });
+        }
+        return jsonRes({ ok: true, data: {} });
+      };
+      try {
+        const nowRef = { cur: new Date('2026-12-20T02:00:00Z') };
+        const { world } = await bootWorld(dir, { hubUrl: 'https://hub.test', nowRef, statePatch: { phase: 'home', hereId: 'lanzhou', homeId: 'lanzhou' } });
+        const hubMeet = await world.meetOptionsAsync();
+        await world.claimTakenInvite(hubMeet, nowRef.cur);
+        await world.checkPartyStatus(world.st.pledge, new Date('2026-12-20T03:00:00Z'));
+        assert.ok(world.st.pledge.withPetIds.includes('pet_b'));
+        assert.equal(world.st.pets['乙'], undefined, 'party-status 不应写入 metPet');
+
+        let wCur = world;
+        if (doReload) {
+          world.stop();
+          const booted = await bootWorld(dir, { hubUrl: 'https://hub.test', nowRef });
+          wCur = booted.world;
+        }
+        mineList = [
+          { id: 'f500000000000001', pet: '甲', petId: 'pet_a', to: 'xian', days: 2, note: '', mode: '' },
+          { id: 'f500000000000001', pet: '乙', petId: 'pet_b', to: 'xian', days: 2, note: '', mode: '' },
+        ];
+        await wCur.claimTakenInvite(await wCur.meetOptionsAsync(), new Date('2026-12-20T04:00:00Z'));
+        assert.equal(wCur.st.pets['甲']?.times, 1);
+        assert.equal(wCur.st.pets['乙']?.times, 1, `doReload=${doReload} 乙必须计入记忆 times=1`);
+        assert.equal(wCur.st.pets['乙']?.warmth, 6, `doReload=${doReload} 乙必须计入记忆 warmth=6`);
+        wCur.stop();
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+    }
+
+    // 2. 真实 journey-state.json.tmp 阻塞写盘失败 + 同拍 party-status 返回甲乙不写回
+    const dirFail = mkdtempSync(join(tmpdir(), 'jr-358-f5-fail-'));
+    let acks = 0;
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      if (u.includes('/status')) return jsonRes({ ok: true, data: { pool: 1, mineTaken: 1, list: [] } });
+      if (u.includes('mine=1')) {
+        return jsonRes({
+          ok: true,
+          data: {
+            list: [
+              { id: 'f500000000000002', pet: '甲', petId: 'pet_a', to: 'xian', days: 2, note: '', mode: '' },
+              { id: 'f500000000000002', pet: '乙', petId: 'pet_b', to: 'xian', days: 2, note: '', mode: '' },
+            ],
+          },
+        });
+      }
+      if (u.includes('party-status')) {
+        return jsonRes({
+          ok: true,
+          data: {
+            inviteStatus: 'open',
+            serverNow: '2026-12-20T03:00:00Z',
+            members: [
+              { petId: 'pet_a', displayName: '甲', partyStatus: 'joined', profile: null },
+              { petId: 'pet_b', displayName: '乙', partyStatus: 'joined', profile: null },
+            ],
+          },
+        });
+      }
+      if (u.includes('/invites/ack')) { acks++; return jsonRes({ ok: true, data: {} }); }
+      return jsonRes({ ok: true, data: {} });
+    };
+    const tmpBlocker = join(dirFail, 'journey-state.json.tmp');
+    try {
+      const nowRef = { cur: new Date('2026-12-20T02:00:00Z') };
+      const { world, events } = await bootWorld(dirFail, {
+        hubUrl: 'https://hub.test',
+        nowRef,
+        statePatch: {
+          phase: 'home', hereId: 'lanzhou', homeId: 'lanzhou',
+          claimedInvites: ['f500000000000002'],
+          pledge: {
+            cityId: 'xian', days: 2, withPet: '甲', withPets: ['甲'], withPetIds: ['pet_a'],
+            rememberedPetIds: ['pet_a'], inviteId: 'f500000000000002',
+            acceptedAt: nowRef.cur.toISOString(), arrivedAt: null,
+          },
+        },
+      });
+      mkdirSync(tmpBlocker);
+      world.poolProbe = null;
+      await world.probeStatus(nowRef.cur);
+      assert.equal(world.st.pledge.withPetIds.includes('pet_b'), false, '写盘失败同拍 party-status 不得写回乙');
+      assert.equal(world.st.pets['乙'], undefined);
+      assert.equal(acks, 0, '写盘失败零 ack');
+      assert.equal(events.some((e) => e.senderKey?.startsWith('pledge-joined-')), false, '零 pledge-joined');
+      rmdirSync(tmpBlocker);
+      world.stop();
+    } finally {
+      try { rmdirSync(tmpBlocker); } catch {}
+      rmSync(dirFail, { recursive: true, force: true });
+    }
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('F6: 经 M 去成都后家迁成都（零卡零票有冲突事件）及拒 X 搬第三城重启守 24h 冷却', async () => {
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('/status')) return jsonRes({ ok: true, pool: 1, mineTaken: 0, list: [] });
+    return jsonRes({ ok: true });
+  };
+  const dir1 = mkdtempSync(join(tmpdir(), 'jr-358-f6-dest-'));
+  try {
+    const nowRef = { cur: new Date('2026-12-20T02:00:00Z') };
+    const { world, events } = await bootWorld(dir1, {
+      cfgPatch: { homeCity: '兰州', askBeforeDepart: true, departMode: 'ask_user' },
+      nowRef,
+      statePatch: {
+        phase: 'home', hereId: 'lanzhou', homeId: 'lanzhou',
+        pledge: {
+          cityId: 'chengdu', meetCityId: 'xian', meetArrivedAt: null,
+          days: 2, withPet: '小满', withPets: ['小满'], inviteId: 'f600000000000001',
+          acceptedAt: nowRef.cur.toISOString(), arrivedAt: null,
+        },
+      },
+    });
+    // 家迁入终点成都（虽下一站是西安，仍必须拦冲突！）
+    world.cfg.homeCity = '成都';
+    await world.tick();
+    assert.equal(world.st.phase, 'home');
+    assert.equal(world.st.ask, null);
+    assert.equal(world.st.leg, null);
+    assert.ok(events.some((e) => e.type === 'journey.pledge' && e.senderKey?.includes('pledge-home-conflict-f600000000000001-chengdu')));
+    world.stop();
+  } finally {
+    globalThis.fetch = origFetch;
+    rmSync(dir1, { recursive: true, force: true });
+  }
+
+  // F6 通知期 & 在场核查期迁家至终点成都：零卡零票有冲突事件
+  const dir1b = mkdtempSync(join(tmpdir(), 'jr-358-f6-push-party-'));
+  const pushEntered = makeGate();
+  const pushRelease = makeGate();
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('mine=1')) {
+      return jsonRes({ ok: true, data: { list: [{ id: 'f600000000000003', pet: '小夏', petId: 'pet_x', to: 'chengdu', meet: 'xian', days: 2, note: '', mode: '' }] } });
+    }
+    if (u.includes('party-status')) {
+      return jsonRes({ ok: true, data: { inviteStatus: 'open', serverNow: '2026-12-20T02:00:00Z', members: [{ petId: 'pet_x', displayName: '小夏', partyStatus: 'joined', profile: null }] } });
+    }
+    if (u.includes('/status')) return jsonRes({ ok: true, data: { pool: 1, mineTaken: 1, list: [] } });
+    return jsonRes({ ok: true, data: {} });
+  };
+  try {
+    const nowRef = { cur: new Date('2026-12-20T02:00:00Z') };
+    const events = [];
+    const world = new JourneyWorld({
+      cfg: { ...JOURNEY_DEFAULTS(), enabled: true, homeCity: '兰州', hubUrl: 'https://hub.test', departMode: 'auto' },
+      dataDir: dir1b,
+      botName: '大肥鱼',
+      now: () => new Date(nowRef.cur.getTime()),
+    });
+    seedState(dir1b, { phase: 'home', hereId: 'lanzhou', homeId: 'lanzhou', tripHomeId: 'lanzhou' });
+    writeHubAuth(dir1b, 'https://hub.test');
+    await world.start({
+      log: { trace() {}, debug() {}, info() {}, warn() {}, error() {} },
+      pushEvent: async (e) => {
+        events.push(e);
+        if (e.senderKey === 'invite-taken-f600000000000003') {
+          pushEntered.resolve();
+          await pushRelease.promise;
+        }
+        return { ...e, cursor: events.length, blobs: [] };
+      },
+      pushDeferred() {},
+      store: {},
+      drainPendingEvents: async () => [],
+      modelFacts: { accepts: () => false },
+    });
+    world.bootedAt = nowRef.cur.getTime() - 10 * 60_000;
+    const tickP = world.tick();
+    await pushEntered.promise;
+    world.cfg.homeCity = '成都';
+    pushRelease.resolve();
+    await tickP;
+    assert.equal(world.st.phase, 'home', '通知期迁入终点不得自动发车');
+    assert.equal(world.st.ask, null);
+    assert.ok(events.some((e) => e.type === 'journey.pledge' && e.senderKey?.includes('pledge-home-conflict-f600000000000003-chengdu')));
+    // 下一拍在场核查期仍守冲突保护
+    await world.tick();
+    assert.equal(world.st.phase, 'home');
+    assert.equal(world.st.ask, null);
+    world.stop();
+  } finally {
+    globalThis.fetch = origFetch;
+    rmSync(dir1b, { recursive: true, force: true });
+  }
+
+  // 拒 X 后搬第三城重启，仍守同约 24h 冷却
+  const dir2 = mkdtempSync(join(tmpdir(), 'jr-358-f6-cool-'));
+  try {
+    const nowRef = { cur: new Date('2026-12-20T02:00:00Z') };
+    const rejectedAt = nowRef.cur.toISOString();
+    const { world: w2 } = await bootWorld(dir2, {
+      cfgPatch: { homeCity: '成都', askBeforeDepart: true, departMode: 'ask_user' },
+      nowRef,
+      statePatch: {
+        phase: 'home', hereId: 'lanzhou', homeId: 'lanzhou',
+        askSeq: 1,
+        askNoAt: rejectedAt,
+        askNoInviteId: 'f600000000000002',
+        pledge: {
+          cityId: 'xian', days: 2, withPet: '小满', withPets: ['小满'],
+          inviteId: 'f600000000000002', acceptedAt: rejectedAt, arrivedAt: null,
+        },
+      },
+    });
+    assert.equal(w2.st.homeId, 'chengdu');
+    assert.equal(w2.st.askNoInviteId, 'f600000000000002', '冷启动搬家不得误清同约冷却');
+    assert.equal(w2.st.askNoAt, rejectedAt);
+    await w2.tick();
+    assert.equal(w2.st.ask, null, '24h 冷却期内不得重问 X');
+
+    // 满 24h 后重新建卡，置 requireAskId=true
+    nowRef.cur = new Date(nowRef.cur.getTime() + 24 * 3_600_000);
+    await w2.tick();
+    assert.equal(w2.st.ask?.pledgeInviteId, 'f600000000000002');
+    assert.equal(w2.st.ask?.requireAskId, true);
+    w2.stop();
+  } finally {
+    rmSync(dir2, { recursive: true, force: true });
+  }
+});
+
+test('F10.2 #9 补漏: 跨时区 restDayLabel、仅挂 travelWillingCheck 裁剪桩、sick rebuildPlan、20h/24h 与 2m 启动宽限边界', async () => {
+  const origFetch = globalThis.fetch;
+  let mineCalls = 0;
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('mine=1')) mineCalls++;
+    return jsonRes({ ok: true, pool: 1, mineTaken: 0, list: [] });
+  };
+  const dir = mkdtempSync(join(tmpdir(), 'jr-358-n9-'));
+  try {
+    const nowRef = { cur: new Date('2026-12-20T02:00:00Z') };
+    const { world } = await bootWorld(dir, {
+      meetUrl: 'https://sight.test',
+      cfgPatch: { homeCity: '兰州', restDays: 1, departMode: 'auto' },
+      nowRef,
+      statePatch: {
+        phase: 'home', hereId: 'lanzhou', homeId: 'lanzhou',
+        homeAt: '2026-12-20T00:00:00Z', restingUntil: '2026-12-21T00:00:00Z',
+      },
+    });
+    // 跨时区 restDayLabel：兰州 UTC+8 = 08:00，热切东京 UTC+9 = 09:00
+    assert.equal(world.restDayLabel(), '12-21 08:00');
+    world.cfg.homeCity = '东京';
+    assert.equal(world.restDayLabel(), '12-21 09:00', 'home 态必须按最新 home 时区纯只读格式化');
+    world.cfg.homeCity = '兰州';
+
+    // invitePlan / inviteBoard 对 lifeTravelGateCheck & host.store 零写
+    let gateCalls = 0;
+    let storeWrites = 0;
+    world.lifeTravelGateCheck = () => { gateCalls++; return { ok: true, reason: '' }; };
+    world.host.store = { get: () => undefined, set: () => { storeWrites++; }, delete: () => { storeWrites++; } };
+    world.cfg.homeCity = '西安';
+    world.invitePlan('成都', '');
+    await world.inviteBoard();
+    assert.equal(gateCalls, 0, '读接口不得触发可能落盘的 lifeTravelGateCheck');
+    assert.equal(storeWrites, 0, '读接口不得写 host.store');
+    world.cfg.homeCity = '兰州';
+
+    // sick 期间 rebuildPlan 零 mine=1
+    world.st = { ...world.st, homeAt: null, restingUntil: null };
+    writeLifeState(dir, { sickUntil: '2026-12-22T02:00:00Z', sickReason: '发烧' });
+    await world.rebuildPlan(nowRef.cur);
+    assert.equal(mineCalls, 0, 'sick 期间 rebuildPlan 不得调 mine=1');
+    writeLifeState(dir, { sickUntil: null, sickReason: '' });
+
+    // 2m 启动宽限边界：119999ms 阻断，120000ms 放行
+    world.bootedAt = nowRef.cur.getTime() - 119_999;
+    await world.tick();
+    assert.equal(world.st.phase, 'home', '119999ms 仍应受启动宽限保护');
+    world.bootedAt = nowRef.cur.getTime() - 120_000;
+    await world.tick();
+    assert.equal(world.st.phase, 'traveling', '120000ms 恰好过启动宽限应出发');
+
+    // 20h 过期边界
+    world.st = {
+      ...world.st,
+      phase: 'home', hereId: 'lanzhou', homeId: 'lanzhou', leg: null,
+      ask: {
+        askId: 'ask-20h', kind: 'depart', cityId: 'xian', days: null, inviteId: null,
+        withPet: null, note: null, askedAt: new Date(nowRef.cur.getTime() - (20 * 3_600_000 - 1)).toISOString(),
+        pledgeInviteId: null, originPhase: 'home', originCityId: 'lanzhou', requireAskId: true,
+      },
+      askNoAt: null,
+      askNoInviteId: null,
+    };
+    world.cfg.departMode = 'ask_user';
+    world.cfg.askBeforeDepart = true;
+    await world.askToDepart(nowRef.cur);
+    assert.equal(world.st.ask?.askId, 'ask-20h', '20h-1ms 尚未过期');
+    world.st = {
+      ...world.st,
+      ask: { ...world.st.ask, askedAt: new Date(nowRef.cur.getTime() - 20 * 3_600_000).toISOString() },
+    };
+    await world.askToDepart(nowRef.cur);
+    assert.equal(world.st.ask, null, '恰好 20h 应按过期清理');
+
+    // 24h 冷却边界（独立验证，避免与 20h 写入 askNoAt 相互覆盖）
+    const coolBase = new Date(nowRef.cur.getTime() + 48 * 3_600_000);
+    world.st = {
+      ...world.st,
+      ask: null,
+      askNoAt: new Date(coolBase.getTime() - (24 * 3_600_000 - 1)).toISOString(),
+      askNoInviteId: null,
+    };
+    await world.askToDepart(coolBase);
+    assert.equal(world.st.ask, null, '24h-1ms 仍在冷却中');
+    await world.askToDepart(new Date(coolBase.getTime() + 1));
+    assert.ok(world.st.ask, '恰好 24h 应允许重问');
+
+    // away_depart 排队：新约落盘不得清除有效 away_depart；拒旧 accept 晚于 X 成立不冷却 X
+    const lateNow = new Date(coolBase.getTime() + 3_600_000);
+    world.st = {
+      ...world.st,
+      ask: {
+        askId: 'ask-away-q', kind: 'away_depart', cityId: 'chengdu', days: null, inviteId: null,
+        withPet: null, note: null, askedAt: lateNow.toISOString(),
+        pledgeInviteId: null, originPhase: 'staying', originCityId: 'xian', requireAskId: true,
+      },
+      pledge: { cityId: 'chengdu', days: 2, withPet: 'X', withPets: ['X'], inviteId: 'n900000000000001', acceptedAt: lateNow.toISOString(), arrivedAt: null },
+      askNoAt: null,
+      askNoInviteId: null,
+    };
+    await world.askToDepart(lateNow);
+    assert.equal(world.st.ask?.kind, 'away_depart', '有效 away_depart 不得被新赴约覆盖');
+
+    // 拒旧 accept 严格晚于 X 成立 → 不冷却 X
+    world.st = {
+      ...world.st,
+      ask: {
+        askId: 'ask-acc-late', kind: 'accept', cityId: 'beijing', days: 2, inviteId: 'oldacc9999999999',
+        withPet: '他约', note: null, askedAt: new Date(lateNow.getTime() + 60_000).toISOString(),
+        pledgeInviteId: null, originPhase: 'home', originCityId: 'lanzhou', requireAskId: true,
+      },
+    };
+    await world.webUi().invoke('now', 'answerAsk', [false, { askId: 'ask-acc-late', kind: 'accept', cityId: 'beijing', pledgeInviteId: null }]);
+    assert.equal(world.st.askNoInviteId, 'oldacc9999999999');
+    await world.askToDepart(new Date(lateNow.getTime() + 120_000));
+    assert.equal(world.st.ask?.pledgeInviteId, 'n900000000000001', '严格晚于 X 拒旧 accept 仍不得冷却 X');
+
+    // 停留态普通 depart 卡：拒绝 + 阶段失配保护
+    world.st = {
+      ...world.st,
+      phase: 'staying', hereId: 'chengdu', homeId: 'lanzhou', tripHomeId: 'lanzhou',
+      pledge: null, askNoAt: null, askNoInviteId: null,
+      ask: {
+        askId: 'ask-stay-rej', kind: 'depart', cityId: 'xian', days: null, inviteId: null,
+        withPet: null, note: null, askedAt: lateNow.toISOString(),
+        pledgeInviteId: null, originPhase: 'staying', originCityId: 'chengdu', requireAskId: true,
+      },
+    };
+    world.st = { ...world.st, phase: 'home', hereId: 'lanzhou' };
+    const phaseBad = await world.webUi().invoke('now', 'answerAsk', [true, { askId: 'ask-stay-rej', kind: 'depart', cityId: 'xian', pledgeInviteId: null }]);
+    assert.ok(phaseBad.askError, '阶段失配必须拒绝');
+    world.st = { ...world.st, phase: 'staying', hereId: 'chengdu' };
+    await world.webUi().invoke('now', 'answerAsk', [false, { askId: 'ask-stay-rej', kind: 'depart', cityId: 'xian', pledgeInviteId: null }]);
+    assert.equal(world.st.ask, null);
+    assert.ok(world.st.askNoAt);
+
+    // 仅挂 travelWillingCheck（不挂 travelWillingLeft）的裁剪桩仍触发意愿拒发
+    const strippedStub = {
+      cfg: { meetUrl: 'https://sight.test' },
+      st: { phase: 'home', hereId: 'lanzhou', returning: false, work: null, pledge: null },
+      log: { info() {}, warn() {} },
+      realNow: () => nowRef.cur,
+      worldNow: () => nowRef.cur,
+      meetOptions: () => ({ url: 'https://sight.test', uid: '0123456789abcdef01234567', pet: '鱼' }),
+      cityOrNull: (id) => cityById(id) ?? null,
+      cityName: (id) => cityById(id)?.name ?? id,
+      resolveHome: () => ({ city: cityById('lanzhou') }),
+      speedNow: () => 1,
+      travelWillingCheck: () => ({ ok: false, tier: 'short', floor: 500, left: 200, need: 800, reason: '裁剪桩拒发' }),
+      pledgeAffordable: () => ({ ok: true, need: 0, left: null, fare: 0, bed: 0, meals: 0, days: 1 }),
+      inviteSomeone: socialMethods.inviteSomeone,
+    };
+    const rStrip = await strippedStub.inviteSomeone('西安', 2, '测');
+    assert.equal(rStrip.isError, true);
+    assert.match(rStrip.text, /裁剪桩拒发/);
+
+    world.stop();
+  } finally {
+    globalThis.fetch = origFetch;
     rmSync(dir, { recursive: true, force: true });
   }
 });

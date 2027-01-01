@@ -1337,3 +1337,228 @@ test('前端产物：邀约页单挂载刷新（A阻塞→B阻塞→解除、在
     assert.deepEqual(ans.args, [true, { askId: 'ask-ui-1', kind: 'depart', cityId: 'xian', pledgeInviteId: 'abcd1234abcd1234' }]);
   } finally { restore(); }
 });
+
+test('前端产物：F7 跨 board/plan 双顺序乱序自愈（B1 延迟 vs P2 成都）+ 发布互斥锁 + B4 英文往返与拒绝按钮', async () => {
+  const restore = installDom();
+  try {
+    const bundle = (await import(`../dist/webui.js?invf7=${Date.now()}`)).default;
+    const defer = () => {
+      let resolve;
+      const promise = new Promise((r) => { resolve = r; });
+      return { promise, resolve };
+    };
+    const flush = async () => {
+      for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0));
+    };
+
+    // 两种到达顺序：'p2-first' 与 'b1-first'
+    for (const order of ['p2-first', 'b1-first']) {
+      const queue = [];
+      let stateHome = true;
+      let stateHere = { id: 'lanzhou', name: '兰州' };
+      let stateBlock = '';
+      let manual = false;
+
+      const root = new FakeNode('div');
+      const ctx = makeCtx(root, (method, args) => {
+        if (manual) {
+          const d = defer();
+          queue.push({ method, args, d });
+          return d.promise;
+        }
+        if (method === 'board') {
+          return Promise.resolve({
+            ready: true, reason: '', here: stateHere, pool: 2, mineTaken: 0, list: [],
+            canPost: stateBlock, atHome: stateHome,
+          });
+        }
+        if (method === 'plan') {
+          const destName = String(args?.[0] ?? '').trim();
+          const ok = destName === '成都' && stateHome && !stateBlock;
+          return Promise.resolve({
+            here: stateHere, meet: null,
+            dest: destName ? { id: 'chengdu', name: destName } : null,
+            nameProblem: '', meetProblem: '', meetReady: true,
+            legs: ok ? [{ label: '兰州 → 成都', km: 608, modes: ['火车'] }] : [],
+            ok, reason: ok ? '' : '当前不可发', atHome: stateHome,
+          });
+        }
+        return Promise.resolve({ ok: true, text: 'ok' });
+      });
+      ctx.panelId = 'invite';
+      await bundle.panels.invite.mount(ctx);
+      await flush();
+
+      const refreshBtn = root.find((n) => n.dataset && n.dataset.action === 'refresh-invite');
+      const go = root.find((n) => String(n.className).includes('jr-inv-go'));
+      const status = root.find((n) => String(n.className).includes('jr-inv-status'));
+      const inputs = root.all((n) => n.tagName === 'INPUT');
+      const toInput = inputs[0];
+      const meetInput = inputs[1];
+      const planBox = root.find((n) => String(n.className).includes('jr-inv-plan'));
+
+      // 途中触发刷新，B1 挂起
+      manual = true;
+      refreshBtn.handlers.click[0]();
+      const b1 = queue.find((q) => q.method === 'board');
+      const p1 = queue.find((q) => q.method === 'plan');
+      queue.length = 0;
+
+      // 回到兰州并输入成都，产生 P2（自动模式下若后续重拉 B2，应回最新兰州）
+      stateHome = true;
+      stateHere = { id: 'lanzhou', name: '兰州' };
+      stateBlock = '';
+      toInput.value = '成都';
+      manual = false;
+      const p2Wait = defer();
+      const origInvoke = ctx.invoke;
+      let holdP2 = true;
+      ctx.invoke = (method, args) => {
+        if (method === 'plan' && holdP2 && String(args?.[0] ?? '') === '成都') {
+          holdP2 = false;
+          return p2Wait.promise;
+        }
+        return origInvoke(method, args);
+      };
+      // input 监听器有防抖定时器（本桩无 setTimeout 延迟执行，直接调回调）
+      let firedPlan = false;
+      ctx.timeout = (fn) => { if (!firedPlan) { firedPlan = true; fn(); } return { dispose() {} }; };
+      toInput.handlers.input[0]();
+
+      const p2Payload = {
+        here: { id: 'lanzhou', name: '兰州' }, meet: null, dest: { id: 'chengdu', name: '成都' },
+        nameProblem: '', meetProblem: '', meetReady: true,
+        legs: [{ label: '兰州 → 成都', km: 608, modes: ['火车'] }],
+        ok: true, reason: '', atHome: true,
+      };
+      const b1Payload = {
+        ready: true, reason: '', here: { id: 'xian', name: '西安' },
+        pool: 2, mineTaken: 0, list: [], canPost: '她在路上', atHome: false,
+      };
+      p1.d.resolve({
+        here: { id: 'xian', name: '西安' }, meet: null, dest: null,
+        nameProblem: '', meetProblem: '', meetReady: true, legs: [], ok: false, reason: '在路上', atHome: false,
+      });
+
+      if (order === 'p2-first') {
+        p2Wait.resolve(p2Payload);
+        await flush();
+        b1.d.resolve(b1Payload);
+        await flush();
+      } else {
+        b1.d.resolve(b1Payload);
+        await flush();
+        p2Wait.resolve(p2Payload);
+        await flush();
+      }
+
+      assert.equal(go.disabled, false, `${order}: 无需再点刷新按钮必须恢复可点`);
+      assert.match(planBox.text, /兰州 → 成都/, `${order}: 路线必须显示兰州 → 成都`);
+      assert.match(meetInput.placeholder, /目的地碰头/, `${order}: 必须显示在家碰头占位符`);
+      assert.equal(status.textContent, '', `${order}: 过期阻塞状态必须清空`);
+      if (order === 'b1-first') {
+        assert.equal(status.dataset.tone, '', `${order}: 过期阻塞 tone 必须被清回空串`);
+      } else {
+        assert.equal(status.dataset.tone || '', '', `${order}: 延迟旧包不得写入 tone`);
+      }
+    }
+
+    // 发布互斥锁 + 失败回执保留
+    const postGate = defer();
+    let postCount = 0;
+    const lockRoot = new FakeNode('div');
+    const lockCtx = makeCtx(lockRoot, (method, args) => {
+      if (method === 'board') {
+        return Promise.resolve({ ready: true, reason: '', here: { id: 'lanzhou', name: '兰州' }, pool: 1, mineTaken: 0, list: [], canPost: '', atHome: true });
+      }
+      if (method === 'plan') {
+        return Promise.resolve({
+          here: { id: 'lanzhou', name: '兰州' }, meet: null, dest: { id: 'chengdu', name: '成都' },
+          nameProblem: '', meetProblem: '', meetReady: true,
+          legs: [{ label: '兰州 → 成都', km: 608, modes: ['火车'] }], ok: true, reason: '', atHome: true,
+        });
+      }
+      if (method === 'post') {
+        postCount++;
+        return postGate.promise;
+      }
+      return Promise.resolve({});
+    });
+    lockCtx.panelId = 'invite';
+    await bundle.panels.invite.mount(lockCtx);
+    await flush();
+
+    const lockGo = lockRoot.find((n) => String(n.className).includes('jr-inv-go'));
+    const lockRefresh = lockRoot.find((n) => n.dataset && n.dataset.action === 'refresh-invite');
+    const lockTo = lockRoot.all((n) => n.tagName === 'INPUT')[0];
+    const lockStatus = lockRoot.find((n) => String(n.className).includes('jr-inv-status'));
+    const origLabel = lockGo.textContent;
+
+    lockGo.handlers.click[0]();
+    await flush();
+    assert.equal(lockGo.disabled, true, '首发未回期间必须禁用');
+    lockTo.value = '西安';
+    lockTo.handlers.input[0]();
+    lockRefresh.handlers.click[0]();
+    lockGo.handlers.click[0]();
+    await flush();
+    assert.equal(lockGo.disabled, true, '在途输入与刷新不得提前解锁');
+    assert.equal(postCount, 1, '互斥锁期间仅允许一次 POST');
+
+    postGate.resolve({ ok: false, text: '服务端临时失败' });
+    await flush();
+    assert.equal(lockGo.disabled, false, '回包后解除互斥锁');
+    assert.equal(lockGo.textContent, origLabel, '回包后恢复按钮原文字');
+    assert.equal(lockStatus.textContent, '服务端临时失败', '失败回执必须保留');
+    assert.equal(lockStatus.dataset.tone, 'bad');
+
+    // 英文占位往返切换（home → staying → home）
+    let enAtHome = true;
+    const enRoot = new FakeNode('div');
+    const enCtx = makeCtx(enRoot, async (method) => (
+      method === 'board'
+        ? { ready: true, reason: '', here: { id: enAtHome ? 'lanzhou' : 'xian', name: enAtHome ? '兰州' : '西安' }, pool: 0, mineTaken: 0, list: [], canPost: '', atHome: enAtHome }
+        : { here: { id: enAtHome ? 'lanzhou' : 'xian', name: enAtHome ? '兰州' : '西安' }, meet: null, dest: null, nameProblem: '', meetProblem: '', meetReady: true, legs: [], ok: false, reason: '', atHome: enAtHome }
+    ));
+    enCtx.language = 'en';
+    enCtx.panelId = 'invite';
+    await bundle.panels.invite.mount(enCtx);
+    await flush();
+    const enMeet = enRoot.all((n) => n.tagName === 'INPUT')[1];
+    const enRefresh = enRoot.find((n) => n.dataset && n.dataset.action === 'refresh-invite');
+    assert.match(enMeet.placeholder, /meet at destination/i);
+    enAtHome = false;
+    enRefresh.handlers.click[0]();
+    await flush();
+    assert.doesNotMatch(enMeet.placeholder, /meet at destination/i);
+    enAtHome = true;
+    enRefresh.handlers.click[0]();
+    await flush();
+    assert.match(enMeet.placeholder, /meet at destination/i);
+
+    // now 面板拒绝按钮与 pledgeInviteId: null 透传
+    const rejCalls = [];
+    const rejRoot = new FakeNode('div');
+    const rejCtx = makeCtx(rejRoot, async (method, args) => {
+      rejCalls.push({ method, args });
+      return {
+        ...snapshot,
+        guideSeen: true,
+        ask: {
+          askId: 'ask-rej-1', kind: 'depart', cityId: 'xian', pledgeInviteId: null,
+          city: '西安', days: null, withPet: null, note: null, line: '确认去西安？',
+        },
+      };
+    });
+    rejCtx.panelId = 'now';
+    await bundle.panels.now.mount(rejCtx);
+    await flush();
+    const noBtn = rejRoot.all((n) => n.tagName === 'BUTTON' && n.textContent.includes('不好'))[0];
+    assert.ok(noBtn, '缺少拒绝按钮');
+    noBtn.handlers.click[0]();
+    await flush();
+    const rejAns = rejCalls.find((c) => c.method === 'answerAsk');
+    assert.ok(rejAns);
+    assert.deepEqual(rejAns.args, [false, { askId: 'ask-rej-1', kind: 'depart', cityId: 'xian', pledgeInviteId: null }]);
+  } finally { restore(); }
+});

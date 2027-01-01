@@ -296,7 +296,12 @@ export interface UiSnapshot {
    * 面板上这张卡片就是「问」这个动作本身：一句话 + 两个按钮（好 / 不好）。
    */
   readonly ask: {
-    readonly kind: 'depart' | 'accept';
+    readonly askId: string;
+    readonly kind: 'depart' | 'accept' | 'away_depart';
+    readonly cityId: string;
+    readonly pledgeInviteId: string | null;
+    readonly originPhase?: 'home' | 'staying' | 'traveling';
+    readonly originCityId?: string | null;
     /** 想去的那座城。 */
     readonly city: string;
     /** 待几天（只有接邀约才有）。 */
