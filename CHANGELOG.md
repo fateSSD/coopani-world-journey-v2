@@ -1,5 +1,11 @@
 # 更新日志
 
+## [2.24.2] - 2027-01-02
+
+- **新增：放开在家健康非休息态发旅游邀约，并区分默认会合规则**（`src/world-social.ts`、`src/world.ts`、`src/describe.ts`、`describe.json`、`src/world-webui.ts`、`dist/webui.js`）：身处家中且健康非休息态时可发起同行邀约；在家留空碰头城默认在目的地直接会合，外地停留继续保持本地会合。
+- **修：前后端统一七项发约门禁**（`src/world-social.ts`、`src/world.ts`、`src/ui.ts`、`src/helpers.ts`）：统一面板、工具与看板的发约可用判定，补齐在途/返程、打工、已有约定、病休/休息态以及目的地为自家等漏拦；受阻状态下不发起远端发约请求。
+- **修：完善并发保护、三档出门衔接与面板刷新一致性**（`src/world-social.ts`、`src/world.ts`、`src/state.ts`、`src/world-webui.ts`、`dist/webui.js`）：完善三档出门模式衔接与并发冲突时的停拍保约（覆盖冲突推送未决期防抢跑与停留异城/返家守卫）；补齐确认卡身份核对防错批、迁居同步与面板配对刷新防乱序。
+
 ## [2.24.1] - 2027-01-01
 
 - **合规：调整环境摘要与 `journey_now` 分工，防止第三方自由文本直入系统前缀**（`src/world-purse.ts`、`src/mail-trip.ts`、`src/world.ts`）：`envPromptVars()['journey.now']` 仅输出内置城市与固定安全表达，屏蔽远端旅伴昵称、会合点、外部酒店/餐厅原文与约定号；详细内容按需通过 `journey_now` 工具回执与宿主外部事件（`origin: 'external'`）提供。
