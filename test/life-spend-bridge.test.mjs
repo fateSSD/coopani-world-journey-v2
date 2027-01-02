@@ -325,7 +325,7 @@ test('在途阶段（phase=traveling）且双开关全开时：nowSummary 明确
   assert.doesNotMatch(nowTxt, /由他出钱/);
 
   const badge = w.settingBadges().find((b) => b.label === '花销');
-  assert.ok(badge && badge.value.includes('花她的钱（已生效）'), `settingBadges 应标明已生效：${JSON.stringify(badge)}`);
+  assert.ok(badge && badge.value.includes('动用自有旅费（已生效）'), `settingBadges 应标明已生效：${JSON.stringify(badge)}`);
   assert.equal(w.uiSnapshot().trip.hasLife, true);
 });
 
@@ -337,9 +337,9 @@ test('设置页文案：请客只影响扣款，意愿分档独立读旅费（�
   const willDesc = String(lifeGroup?.schema?.properties?.['worlds.journey.willingnessEnabled']?.description ?? '');
   assert.match(moneyDesc, /可用旅费分档/);
   assert.match(moneyDesc, /不再要求同时打开/);
-  assert.match(moneyDesc, /不会按钱拦她出门/);
+  assert.match(moneyDesc, /不会按钱拦着出门/);
   assert.match(payDesc, /只决定谁掏钱，是否出门看旅费分档/);
-  assert.match(payDesc, /不扣她的钱包/);
+  assert.match(payDesc, /不扣桌宠钱包/);
   assert.match(willDesc, /请客只影响扣款/);
   assert.equal(moneyDesc.includes('**') || payDesc.includes('**') || willDesc.includes('**'), false);
 });

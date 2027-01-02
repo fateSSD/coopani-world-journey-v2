@@ -247,7 +247,18 @@ test('二轮回归：uiSnapshot().announce 透出且 returnHome 清空预约；�
       mode: '飞机',
     });
 
-    await t.world.webUi('zh').invoke('now', 'returnHome', []);
+    const invoke = (name, ...args) => t.world.webUi('zh').invoke('now', name, args);
+    const first = await invoke('returnHome');
+    assert.equal(first.mode, 'staying');
+    assert.deepEqual((await invoke('snapshot')).pendingReturnChoice, first.pendingReturnChoice);
+    await invoke('answerReturn', first.pendingReturnChoice.id, 'cancel');
+    assert.deepEqual(t.world.uiSnapshot().announce, snap1.announce);
+    const next = await invoke('returnHome');
+    await assert.rejects(invoke('answerReturn', first.pendingReturnChoice.id, 'instant'), /失效/);
+    const confirm = () => invoke('answerReturn', next.pendingReturnChoice.id, 'instant');
+    const settled = await Promise.allSettled([confirm(), confirm()]);
+    assert.deepEqual(settled.map((x) => x.status), ['fulfilled', 'rejected']);
+    assert.equal(t.world.st.phase, 'home');
     assert.equal(t.world.st.announceDepartOn, null);
     assert.equal(t.world.st.announceCityId, null);
     assert.equal(t.world.st.announceModeId, null);

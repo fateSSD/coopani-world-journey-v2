@@ -45,6 +45,32 @@ async function boot() {
   return { world, dataDir, cleanup: () => rmSync(dataDir, { recursive: true, force: true }) };
 }
 
+test('共同行程超限拒绝整次提交，旧档预览按完整字素收尾', async () => {
+  const { world, dataDir, cleanup } = await boot();
+  try {
+    const submit = (data) => world.panelInvoke('now', 'ownerPlanAdd', [{ city: '京都', ...data }]);
+    const spot = '景'.repeat(59) + '𠮷';
+    const note = '文'.repeat(139) + '𠮷';
+    await assert.rejects(submit({ spot }), /景点最多 60/);
+    await assert.rejects(submit({ note }), /备注最多 140/);
+    await assert.rejects(submit({ spot: '景'.repeat(55) + '🏳️‍🌈' }), /60/);
+    assert.equal(world.st.ownerPlans.length, 0);
+    const valid = { spot: '景'.repeat(54) + '🏳️‍🌈', note: '文'.repeat(129) + '👨‍👩‍👧‍👦' };
+    await submit(valid);
+    const store = new StateStore(dataDir);
+    const leg = store.load('lanzhou').state.ownerPlans[0];
+    assert.deepEqual({ spot: leg.spot, note: leg.note }, valid);
+    store.save({ ...world.st, ownerPlans: [{ ...leg, spot, note }],
+      ask: { kind: 'depart', cityId: leg.cityId, withPet: '文'.repeat(23) + '𠮷',
+        note: '文'.repeat(55) + '🏳️‍🌈', askedAt: new Date().toISOString() } });
+    const saved = store.load('lanzhou').state;
+    assert.equal(saved.ownerPlans[0].spot, '景'.repeat(59));
+    assert.equal(saved.ownerPlans[0].note, '文'.repeat(139));
+    assert.equal(saved.ask.withPet, '文'.repeat(23));
+    assert.equal(saved.ask.note, '文'.repeat(55));
+  } finally { world.stop(); cleanup(); }
+});
+
 test('共同行程：真实城市能加，编出来的地名一律拒绝', async () => {
   const { world, cleanup } = await boot();
   try {

@@ -225,6 +225,33 @@ test('判据1a：默认 returnHomeMode=ask 无参调 journey_return_home 拒绝�
   }
 });
 
+test('面板和工具共享同一返程待选，处理或过期后旧确认无效', async () => {
+  const dir = mkDir();
+  const { world, pushed } = seedWorld(dir, {}, { moneyEnabled: false });
+  await world.start(makeHost(pushed));
+  try {
+    const tool = world.tools().find((t) => t.name === 'journey_return_home');
+    await tool.handler({});
+    const q = world.uiSnapshot().pendingReturnChoice;
+    assert.ok(q.id);
+    assert.equal(new StateStore(dir).load('lanzhou').state.pendingReturnChoice.id, q.id);
+    const answer = () => world.panelInvoke('now', 'answerReturn', [q.id, 'instant']);
+    const oldId = world.st.tripId;
+    world.st.tripId = 'next';
+    await assert.rejects(answer(), /失效/);
+    world.st.tripId = oldId;
+    await tool.handler({ mode: 'travel' });
+    assert.equal(world.st.phase, 'traveling');
+    assert.equal(world.st.pendingReturnChoice, null);
+    await assert.rejects(answer(), /失效/);
+    assert.equal(world.st.phase, 'traveling');
+    assert.ok(!pushed.some((e) => e.type === 'journey.home'));
+  } finally {
+    world.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('判据1b：journey_return_home({ mode: "travel" }) 远距 1837km+ 进入真实在途，returnReason=done，绝不 0 秒瞬移', async () => {
   const dir = mkDir();
   const { world, pushed } = seedWorld(dir, {

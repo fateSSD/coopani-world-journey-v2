@@ -121,7 +121,7 @@ export function resolveDaySchedule(raw?: unknown): ResolvedDaySchedule {
 /**
  * `config.json` 里 `worlds.journey` 这一段，同时也是设置页的取值来源。
  *
- * 字段少的那些是**故意不做的**：目的地、交通方式、住哪家店，都由她自己定，
+ * 字段少的那些是**故意不做的**：目的地、交通方式、住哪家店，都由桌宠自己定，
  * 做成配置就等于把旅行的决定权又收回给了用户 —— 那不是这个扩展。
  */
 export interface JourneyConfigSection extends WorldSection {
@@ -131,14 +131,14 @@ export interface JourneyConfigSection extends WorldSection {
    * 时间倍速。1 = 真实速度（火车开 11 小时就真的 11 小时）。
    *
    * 这个数是**唯一的体验旋钮**：调大不改变行程内容，只改变「一天过得多快」。
-   * 半小时一跳的巡检里她仍然按真实时间线算位置，所以 24x 下一天会走完
+   * 半小时一跳的巡检里仍然按真实时间线算位置，所以 24x 下一天会走完
    * 好几个作息节点，而不是把时间线算错。
    */
   speed: number;
   /**
    * 路上多久冒一句话（小时）。
    *
-   * 这个数是**她路上的话密度**：2 小时＝一趟长途里大约每两小时一个节点
+   * 这个数是**路上的话密度**：2 小时＝一趟长途里大约每两小时一个节点
    * （服务区、过站、餐车）。0 ＝ 一路安静，只在出发和到站开口。
    *
    * 上限三条的理由在 `beatMarks()` 里写清了：文案只有早/中/晚三档，
@@ -156,11 +156,11 @@ export interface JourneyConfigSection extends WorldSection {
   /**
    * 出门要你点头。
    *
-   * 关（默认）：她按自己的节奏走 —— 歇够了就走，不问你。
-   * 开：她就在家等着，直到你在面板上按「让她出发」。
+   * 关（默认）：按自己的节奏走 —— 歇够了就走，不问你。
+   * 开：在家等着，直到你在面板上按「现在出发」。
    *
-   * 为什么做成开关而不是直接改默认：**两种人都存在**。有人要的是「打开就能看见她自己
-   * 过日子」，有人要的是「我按了她才动」。默认关，是因为自动的那一套才是这个扩展的主张；
+   * 为什么做成开关而不是直接改默认：**两种人都存在**。有人要的是「打开就能看见自主
+   * 过日子」，有人要的是「按了才动」。默认关，是因为自动的那一套才是这个扩展的主张；
    * 想自己掌控的人打开就是。
    */
   askBeforeDepart: boolean;
@@ -183,7 +183,7 @@ export interface JourneyConfigSection extends WorldSection {
   /**
    * 碰面服务器的地址。留空＝这个功能整个不工作（默认）。
    *
-   * 2026-11-04 起：填上之后，她到站会报一声「我在这儿」，排作息时拉一次同城同时段的
+   * 2026-11-04 起：填上之后，到站会报一声「我在这儿」，排作息时拉一次同城同时段的
    * 其他人（最多三个），把「谁也在这」写进那天的叙事里。**只能看，不能说话。**
    *
    * 为什么只用一个开关而不是「看别人」+「被人看」两个：只开一半是占便宜 ——
@@ -210,7 +210,7 @@ export interface JourneyConfigSection extends WorldSection {
    *
    * 打开后：日记用「我们」而不是「我」，事件正文会提到同行的那个人；
    * 晚上回酒店、早上出门这些节点会留一个「他还在不在」的钩子。
-   * **她不会替你做任何事，也不会因此多出一个「你也在场」的假数据源。**
+   * **不会替你做任何事，也不会因此多出一个「你也在场」的假数据源。**
    */
   withUser: boolean;
   /**
@@ -223,10 +223,10 @@ export interface JourneyConfigSection extends WorldSection {
   /**
    * 这趟谁出钱（2026-11-15 Mr.Q）。
    *
-   * 默认 **false = 你请**：旅行不花她的钱。这正是「journey 没开钱」那种用法的说法 ——
+   * 默认 **false = 你请**：旅行不扣桌宠钱包。这正是「journey 没开钱」那种用法的说法 ——
    * 不是「不记账」，是「这笔我出」。
    *
-   * 打开 = 每笔路费房费从**她那本账**里扣。前提是装了「模拟鱼生」（`life-state.json` 在场）：
+   * 打开 = 每笔路费房费从**自有钱包那本账**里扣。前提是装了「模拟鱼生」（`life-state.json` 在场）：
    * 没有那本账就没有可扣的地方，这时退回本扩展自己的 `budget`。
    *
    * ⚠ 账本只有一个写者：journey **不写** `life-state.json`，只往 `life-spend/<id>.json`
@@ -236,14 +236,14 @@ export interface JourneyConfigSection extends WorldSection {
   /**
    * 预算。0 = 不限。
    *
-   * 只在记账打开时有效。钱见底时她会**自己降级**（住便宜的、少坐飞机），
+   * 只在记账打开时有效。钱见底时会**自己降级**（住便宜的、少坐飞机），
    * 而不是硬撑着 —— 那才是真实的人在外面会做的事。
    */
   budget: number;
   /**
    * 旅费意愿分档开关（2026-12-17，单 25）。
    *
-   * 打开（默认）后，按她手头可用旅费（模拟鱼生广播的 `ledger.travelAllowance`，
+   * 打开（默认）后，按手头可用旅费（模拟鱼生广播的 `ledger.travelAllowance`，
    * 读不到时退回手填预算）分出 stay/near/short/long/far 五档：低于 `willStayFloor`
    * 不出去玩、别人叫也婉拒；只有达到对应门槛才肯短途/长途/跨境远行。
    * 与「谁掏钱」（`payFromLife`）独立：请客只影响扣款，不豁免意愿分档。
@@ -274,15 +274,15 @@ export interface JourneyConfigSection extends WorldSection {
    */
   rvRentalSource: 'fish-ride' | 'builtin';
   /**
-   * 她有驾照吗。
+   * 是否有驾照。
    *
-   * 2026-11-06 Mr.Q 问「驾照怎么获得」。答案是不获得 —— **默认她有**。
-   * 真实的驾照要几个月（科目一到四、练车），而她在外面一趟也就几十天：
-   * 硬塞一个「考驾照」进去，要么三天拿证（假），要么她这趟哪儿也去不了（更假）。
+   * 2026-11-06 Mr.Q 问「驾照怎么获得」。答案是不获得 —— **默认有驾照**。
+   * 真实的驾照要几个月（科目一到四、练车），而在外面一趟也就几十天：
+   * 硬塞一个「考驾照」进去，要么三天拿证（假），要么这趟哪儿也去不了（更假）。
    * 一个成年人在外面跑，会开车是最普通的设定。
    *
-   * 关掉就是「她不会开车」：永远不选自驾，也不租车。想让她不会开车，一句话的事；
-   * 想让她会，不用演一遍。
+   * 关掉就是「不会开车」：永远不选自驾，也不租车。想设为不会开车，一句话的事；
+   * 想设为会开，不用演一遍。
    */
   hasLicense: boolean;
   /**
@@ -386,7 +386,7 @@ export interface JourneyConfigSection extends WorldSection {
    * 套到具体景点上反而把它带偏。
    *
    * 打开后跳过城市锚点、景点锚点、季节句、否定句、机位、体感、地区模板，
-   * 只留地点、时段、天气、她写的内容、一条极短硬约束。
+   * 只留地点、时段、天气、自写内容、一条极短硬约束。
    *
    * 默认关：绝大多数人用的模型不认识那些小众地方，全靠我们补的描述。
    * 什么时候该开 —— 用的模型本身知道这些地方（豆包、Seedream 这类大模型），
@@ -400,14 +400,14 @@ export interface JourneyConfigSection extends WorldSection {
    */
   imageStyle: string;
   /**
-   * 照片里出不出人。**留空 = 画面里没有人**（默认，拍的是她眼前的景）。
+   * 照片里出不出人。**留空 = 画面里没有人**（默认，拍的是眼前的景）。
    *
-   * 2026-11-04 加的，起因是接了本地 ComfyUI 之后有人问「能不能让照片里有她」。
+   * 2026-11-04 加的，起因是接了本地 ComfyUI 之后有人问「能不能让照片里有桌宠」。
    * 原来提示词里写死一句「画面里没有人物」，接二次元底模的人想拍角色出镜，
    * 那句话等于每次都在跟底模对着干。
    *
    * 填了就把这段当人物描述拼进画面，并且把「没有人」换成「只有这一个人」。
-   * 注意这只是**描述**，不是让她长得稳定的办法 —— 换底模、换种子都会变样；
+   * 注意这只是**描述**，不是让长相稳定的办法 —— 换底模、换种子都会变样；
    * 要稳定得靠 LoRA。
    */
   imageCast: string;
@@ -420,14 +420,14 @@ export interface JourneyConfigSection extends WorldSection {
    * 有人出镜的照片用它，没人的照片仍用 `imageStyle`。
    *
    * 为什么要和 `imageCast` 分开：**风格是风格，有没有人是另一回事**。
-   * 有人 + 写实（她站在风景里）和 有人 + 二次元（画出来的她）都是合理需求，
+   * 有人 + 写实（站在风景里）和 有人 + 二次元（画出来的角色）都是合理需求，
    * 用两个字段把这两件事拆开，不用逼用户在「全写实」和「全二次元」之间二选一。
    */
   imageStyleCast: string;
   /**
    * 有人的照片占几成（0–1）。**默认 1 = 每张都有**（老行为）。
    *
-   * 填 0.3 就是「三成有她、七成是景」。判定按 `dateKey + 场景` 播种，
+   * 填 0.3 就是「三成出镜、七成是景」。判定按 `dateKey + 场景` 播种，
    * 所以同一张重拍不会一会儿有人一会儿没人 —— 看到的照片是稳定的。
    *
    * 只在 `imageCast` 填了的时候有意义。
@@ -443,7 +443,7 @@ export interface JourneyConfigSection extends WorldSection {
    * 默认 **false = 老行为**（一天一张，卡片不堆同一天的图）。
    * 打开之后：补拍一律新增，谁也不挤谁 —— 相册变成真正的流水账。
    *
-   * 只影响**补拍**。她自己的自动拍照仍是「一天一座城一张」的成本闸，
+   * 只影响**补拍**。自动拍照仍是「一天一座城一张」的成本闸，
    * 两件事不要混：一个是省钱，一个是记录。
    */
   imageKeepAll: boolean;
@@ -464,8 +464,8 @@ export interface JourneyConfigSection extends WorldSection {
    * 为什么手填不是主路：路径是本机的，换台设备就断；而图鉴库跟着
    * `libraryDir` 走（可以指到同步盘），换设备也还在。手填只留给没装模拟鱼生的人。
    *
-   * **默认只在「这张有她」时发**（2026-11-20）：手填的图没法按目录分类，
-   * 所以跟人物图鉴同一条闸 —— 否则空镜也会带上人物参考图，出来「有时有她有时没有」。
+   * **默认只在「这张有角色出镜」时发**（2026-11-20）：手填的图没法按目录分类，
+   * 所以跟人物图鉴同一条闸 —— 否则空镜也会带上人物参考图，出来「有时有人有时没有」。
    * 想让某个文件任何一张都带上（画风参考之类），**行首加一个 `*`**。
    *
    * 图片文件大小无限制；PNG 会自动缩到长边 1600，JPEG/WebP 原样发。
@@ -522,9 +522,9 @@ export interface JourneyConfigSection extends WorldSection {
    * 自动拍照谁来写画面词（方案 A + 方案 B）。
    *
    * - `template`（默认·后台直出）：到达景点或长途中段由插件内置规则在后台稳出图，
-   *   挂机不漏拍；聊天时她仍可随时自己写完整 `prompt` 调 `journey_photo` 掌镜或重拍。
+   *   挂机不漏拍；聊天时仍可随时自己写完整 `prompt` 调 `journey_photo` 掌镜或重拍。
    * - `auto`（内核主导）：有宿主后台认知 `cognition` 时由内核在后台写词直出；
-   *   若宿主暂未开放 `cognition`，只在到达景点或长途中段提醒主对话，由她亲自决定是否拍。
+   *   若宿主暂未开放 `cognition`，只在到达景点或长途中段提醒主对话，由桌宠亲自决定是否拍。
    */
   imageDirector: 'auto' | 'template';
   /** 环游世界出图总开关（2026-12-24）：只管旅途（traveling / staying）的自动与手动拍照；在家由模拟鱼生 life_photo 负责。 */
@@ -534,7 +534,7 @@ export interface JourneyConfigSection extends WorldSection {
    *
    * 默认是作者自己的地址：这个扩展就是给谁用、反馈就发给谁，
    * 装了的人不用先翻设置就能报 bug。发出去的是**使用者自己写的信**，
-   * 内容带上版本号和她当时所在的城市（见 `feedbackSection`），
+   * 内容带上版本号和当时所在的城市（见 `feedbackSection`），
    * 不会自己发任何东西 —— 点了才有。
    *
    * 想换成别人的（二次分发、团队内部版），改这一项就行。
@@ -591,17 +591,17 @@ export const JOURNEY_DEFAULTS = (): JourneyConfigSection => ({
   /*
    * 记账默认**开**（2026-11-17）。
    *
-   * 关着的时候「想去洛杉矶」和「想在家门口转」在她账上没差别 ——
+   * 关着的时候「想去洛杉矶」和「想在家门口转」在账上没差别 ——
    * 而 Mr.Q 要的是「想去哪儿就得先赚出那笔钱」。记账是这条因果的地基：
-   * 不记，她永远不知道自己走不起。
+   * 不记，就永远不知道走不起。
    * 没装「模拟鱼生」的人不受影响：`purseLeft()` 拿不到生活层余额、预算又是 0，
    * 一律按「不记账」处理，不替任何人省钱。
    */
   moneyEnabled: true,
   /*
-   * 花她的钱默认**关**（2026-11-27 调整）。
+   * 动用自有旅费默认**关**（2026-11-27 调整）。
    *
-   * 关着的时候「这趟你请」，打开就从她在「模拟鱼生」的钱包里扣（需同时打开「记花销」）。
+   * 关着的时候「这趟你请」，打开就从「模拟鱼生」的钱包里扣（需同时打开「记花销」）。
    * 以宿主当前开关为准，配置重置后请重新确认付款方；仅在配置未传该键时尝试沿用 `journey-prefs.json`。
    */
   payFromLife: false,
@@ -644,7 +644,7 @@ export const JOURNEY_DEFAULTS = (): JourneyConfigSection => ({
   imageCast: '',
   /* 留空 = 跟着 `imageStyle`（老行为）。 */
   imageStyleCast: '',
-  /* 1 = 每张都有她。填了 `imageCast` 才生效。 */
+  /* 1 = 每张都出镜。填了 `imageCast` 才生效。 */
   imageCastChance: 1,
   /* 默认关 = 老行为（同城同日只留一张）。见 `imageKeepAll` 的定义。 */
   imageKeepAll: false,
@@ -689,8 +689,8 @@ export const JOURNEY_DEFAULTS = (): JourneyConfigSection => ({
  * 想改倍速得先扫过生图密钥。拆开之后：**最常改的在最上面，一辈子不动一次的沉到底**。
  *
  * 分组的边界不是按「技术上属于什么」，是按**用户来这儿想干什么**：
- * 1. 她要怎么走 —— 改完立刻能感觉到
- * 2. 她的日子怎么过 —— 叙事和账
+ * 1. 怎么走 —— 改完立刻能感觉到
+ * 2. 日常与花销 —— 叙事和账
  * 3. 要不要接外部服务 —— 不填也完整
  *
  * ## 文案的分寸
@@ -706,12 +706,12 @@ export function journeyConfigGroups(): ConfigGroup[] {
       schema: {
         type: 'object',
         title: '出发与节奏',
-        description: '她怎么走、多久歇一次。这几项改完最明显。',
+        description: '怎么走、多久歇一次。这几项改完最明显。',
         properties: {
           'worlds.journey.homeCity': {
             type: 'string',
             title: '从哪儿出发',
-            description: '城市名就行：兰州、西安、成都。留空就沿用她上次出发的地方。',
+            description: '城市名就行：兰州、西安、成都。留空就沿用上次出发的地方。',
           },
           'worlds.journey.speed': {
             type: 'number',
@@ -763,7 +763,7 @@ export function journeyConfigGroups(): ConfigGroup[] {
           'worlds.journey.maxTripWeeks': {
             type: 'integer',
             title: '一次最多在外多久',
-            description: '到点就强制回家歇一阵。按周算：1 周起，想试三五天的短途也配得上；想让她一直在外面就调大。',
+            description: '到点就强制回家歇一阵。按周算：1 周起，想试三五天的短途也配得上；想让桌宠一直在外面就调大。',
             minimum: 1,
             maximum: 52,
             'x-suffix': '周',
@@ -778,7 +778,7 @@ export function journeyConfigGroups(): ConfigGroup[] {
           'worlds.journey.waitDayMinMinutes': {
             type: 'integer',
             title: '有效陪伴日门槛',
-            description: '仅打开「等你模式」后生效：一个自然日累计在线满多少分钟才算陪她过完一天。调小适合晚间短玩，调大适合长期陪跑。',
+            description: '仅打开「等你模式」后生效：一个自然日累计在线满多少分钟才算陪着过完一天。调小适合晚间短玩，调大适合长期陪跑。',
             minimum: 15,
             maximum: 240,
             default: 60,
@@ -796,7 +796,7 @@ export function journeyConfigGroups(): ConfigGroup[] {
           'worlds.journey.spotSchedulingMode': {
             type: 'string',
             title: '景点排布模式',
-            description: '默认「由鱼自行排布（free）」：代码只排作息与三餐骨架，白天景点留白、由她看候选池自己排；「自动排满（auto）」沿用旧的固定排表。',
+            description: '默认「由鱼自行排布（free）」：代码只排作息与三餐骨架，白天景点留白、由桌宠看候选池自己排；「自动排满（auto）」沿用旧的固定排表。',
             enum: ['free', 'auto'],
             default: 'free',
             'x-hot': true,
@@ -818,7 +818,7 @@ export function journeyConfigGroups(): ConfigGroup[] {
       schema: {
         type: 'object',
         title: '作息与三餐时间',
-        description: '她每天几点起床、几点睡、三顿饭什么时候吃。改完保存即生效；时间会按起床→早饭→午饭→晚饭→睡觉的顺序自动顺延，不会倒挂。',
+        description: '每天几点起床、几点睡、三顿饭什么时候吃。改完保存即生效；时间会按起床→早饭→午饭→晚饭→睡觉的顺序自动顺延，不会倒挂。',
         properties: {
           'worlds.journey.wakeHour': {
             type: 'number',
@@ -878,45 +878,45 @@ export function journeyConfigGroups(): ConfigGroup[] {
       owner: `world:${JOURNEY_ID}`,
       schema: {
         type: 'object',
-        title: '她的日子',
-        description: '叙事口径和花销。关掉的开关，她一个字都不会提。',
+        title: '日常与花销',
+        description: '叙事口径和花销。关掉的开关，对话和日记里一个字都不会提。',
         properties: {
           'worlds.journey.withUser': {
             type: 'boolean',
             title: '让你跟着一块走',
-            description: '打开后她会在聊天与旅行日记里把你当同行者、自然说「我们」，旅途中热切换立即生效。只是叙事上的同行，她不会因此知道你现实里在干什么。',
+            description: '打开后桌宠会在聊天与旅行日记里把你当同行者、自然说「我们」，旅途中热切换立即生效。只是叙事上的同行，不会因此知道你现实里在干什么。',
             'x-hot': true,
           },
           'worlds.journey.moneyEnabled': {
             type: 'boolean',
             title: '记花销',
-            description: '打开才累计交通、房费、三餐，并按可用旅费分档（低于门槛不出门、达到门槛才肯短途/长途/远行）约束行程。关着一分不记，也不会按钱拦她出门；读她的旅费分档只需打开这一项，不再要求同时打开「旅行花她的钱」。',
+            description: '打开才累计交通、房费、三餐，并按可用旅费分档（低于门槛不出门、达到门槛才肯短途/长途/远行）约束行程。关着一分不记，也不会按钱拦着出门；读旅费分档只需打开这一项，不再要求同时打开「动用自有旅费」。',
             'x-hot': true,
           },
           'worlds.journey.hasLicense': {
             type: 'boolean',
-            title: '她有驾照（仅独立运行时生效）',
+            title: '持有驾照（仅独立运行时生效）',
             description: '仅在单独启用「大肥鱼环游世界」、未同开「模拟鱼生」时生效；同开「模拟鱼生」时自动以你在生活里是否考下「驾照」为准——考了就能自驾/租车/开房车，没考就会拦住。',
           },
           'worlds.journey.payFromLife': {
             type: 'boolean',
-            title: '旅行花她的钱',
-            description: '只决定谁掏钱，是否出门看旅费分档：关掉（默认）= 这趟你请，绝不扣她的钱包、面板标成你请客照记花销，但装了她生活层时仍按她广播的可用旅费分档决定愿不愿意出门。'
-              + '打开 = 路费房费每笔从她在「模拟鱼生」的钱包里扣（需同时打开「记花销」才会扣）。'
+            title: '动用自有旅费',
+            description: '只决定谁掏钱，是否出门看旅费分档：关掉（默认）= 这趟你请，绝不扣桌宠钱包、面板标成你请客照记花销，但装了生活层时仍按广播的可用旅费分档决定愿不愿意出门。'
+              + '打开 = 路费房费每笔从「模拟鱼生」的钱包里扣（需同时打开「记花销」才会扣）。'
               + '以宿主当前开关为准，配置重置后请重新确认付款方；要装了「模拟鱼生」才有生活层钱包可扣，没装就走这里自己的预算或按不拦处理。',
             'x-hot': true,
           },
           'worlds.journey.budget': {
             type: 'integer',
             title: '预算（可留空）',
-            description: '0 = 不限。见底后她走近处、不坐飞机，再紧就在当地打几天短工攒路费。填多少，决定她能走多远；装了生活层时优先按她广播的可用旅费分档。',
+            description: '0 = 不限。见底后走近处、不坐飞机，再紧就在当地打几天短工攒路费。填多少，决定能走多远；装了生活层时优先按广播的可用旅费分档。',
             minimum: 0,
             'x-suffix': '元',
           },
           'worlds.journey.willingnessEnabled': {
             type: 'boolean',
             title: '按旅费分档决定愿不愿意出门',
-            description: '默认打开：按她手头可用旅费（模拟鱼生的 travelAllowance，读不到时退回手填预算；广播超过 30 分钟未更新按未知处理）分 stay/near/short/long/far 五档决定出不出门、接不接约；与「谁掏钱」独立，请客只影响扣款。记账关着时不会生效。',
+            description: '默认打开：按手头可用旅费（模拟鱼生的 travelAllowance，读不到时退回手填预算；广播超过 30 分钟未更新按未知处理）分 stay/near/short/long/far 五档决定出不出门、接不接约；与「谁掏钱」独立，请客只影响扣款。记账关着时不会生效。',
             'x-hot': true,
           },
           'worlds.journey.willStayFloor': {
@@ -963,12 +963,12 @@ export function journeyConfigGroups(): ConfigGroup[] {
           'worlds.journey.bridgeDiary': {
             type: 'boolean',
             title: '把叫车写进旅行日记',
-            description: '当天叫过车，日记末尾多一行账目（用括号和她的正文分开）。',
+            description: '当天叫过车，日记末尾多一行账目（用括号和正文分开）。',
           },
           'worlds.journey.bridgeLive': {
             type: 'boolean',
             title: '首页显示「正在打车」',
-            description: '她上了车，首页顶上多一张进度卡；车到了自己消失。',
+            description: '上车后，首页顶上多一张进度卡；车到了自己消失。',
           },
           'worlds.journey.rvRentalSource': {
             type: 'string',
@@ -999,7 +999,7 @@ export function journeyConfigGroups(): ConfigGroup[] {
           'worlds.journey.diaryEnabled': {
             type: 'boolean',
             title: '启用旅行日记',
-            description: '关闭后不再提醒她写旅行日记，也不再通过 journey_diary_write 写入新条目（装了多个带日记功能的扩展时可按需关闭防重叠；已写好的日记照常可读）。',
+            description: '关闭后不再提醒写旅行日记，也不再通过 journey_diary_write 写入新条目（装了多个带日记功能的扩展时可按需关闭防重叠；已写好的日记照常可读）。',
             default: true,
             'x-hot': true,
           },
@@ -1037,7 +1037,7 @@ export function journeyConfigGroups(): ConfigGroup[] {
       schema: {
         type: 'object',
         title: '照片',
-        description: '只影响她自己写的那句画面描述。地点、时段、天气这些事实仍由程序定，改这里不会让照片偏离她真看到的。',
+        description: '只影响自写的那句画面描述。地点、时段、天气这些事实仍由程序定，改这里不会让照片偏离实际所见。',
         properties: {
           'worlds.journey.imageEnabled': {
             type: 'boolean',
@@ -1060,8 +1060,8 @@ export function journeyConfigGroups(): ConfigGroup[] {
             type: 'string',
             title: '自动拍照方式',
             description: '到达景点或长途途中自动留影时谁来构思画面。'
-              + '后台直出（template，默认）：到点直接由插件内置规则静默出图，挂机不漏拍；聊天时她仍可随时自写 prompt 重拍或另拍。'
-              + '内核主导（auto）：宿主支持后台认知时由内核直接写词出图；暂不支持时只在到达景点或长途中段提醒主对话，由她亲自决定是否调 journey_photo（挂机不聊天时可能不出图）。',
+              + '后台直出（template，默认）：到点直接由插件内置规则静默出图，挂机不漏拍；聊天时仍可随时自写 prompt 重拍或另拍。'
+              + '内核主导（auto）：宿主支持后台认知时由内核直接写词出图；暂不支持时只在到达景点或长途中段提醒主对话，由桌宠亲自决定是否调 journey_photo（挂机不聊天时可能不出图）。',
             enum: ['template', 'auto'],
             default: 'template',
           },
@@ -1091,7 +1091,7 @@ export function journeyConfigGroups(): ConfigGroup[] {
           'worlds.journey.allowModelEditPrompts': {
             type: 'boolean',
             title: '允许模型在对话中直接管理生图提示词与多模型方案',
-            description: '开启后允许她通过工具直接读取、修改或切换生图提示词与多模型方案；默认关闭，你仍可在「生图与提示词」面板自由编辑（外部中心模式下写通道自动锁定），每轮可节省约 2,700 token。',
+            description: '开启后允许通过工具直接读取、修改或切换生图提示词与多模型方案；默认关闭，你仍可在「生图与提示词」面板自由编辑（外部中心模式下写通道自动锁定），每轮可节省约 2,700 token。',
             default: false,
           },
         },
@@ -1103,7 +1103,7 @@ export function journeyConfigGroups(): ConfigGroup[] {
       schema: {
         type: 'object',
         title: '可选接口',
-        description: '不填也能完整旅行：距离、时区、日出日落本地算，天气走 Open-Meteo。这一组只为两个加分项：更准的天气、以及她拍的照。',
+        description: '不填也能完整旅行：距离、时区、日出日落本地算，天气走 Open-Meteo。这一组只为两个加分项：更准的天气、以及旅途拍照。',
         properties: {
           'worlds.journey.amapKey': {
             type: 'string',

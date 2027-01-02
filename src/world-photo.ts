@@ -3,6 +3,7 @@
  *
  * 从 world.ts 拆出（Step 3：状态机与业务子系统分段），挂载到 JourneyWorld.prototype。
  */
+import { clipText } from './text.ts';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createHash, randomBytes } from 'node:crypto';
@@ -1099,7 +1100,7 @@ export const photoMethods: Record<string, any> = {
      * 不该因为换了提示词就改名。路上那张尤其：它当初叫「大理一带的路上」，
      * 过两天人在西安重拍，按现在的位置算会变成「西安一带的路上」，那是另一张照片。
      */
-    const cleanAuthoredTitle = String(authoredTitle || '').trim().slice(0, 30);
+    const cleanAuthoredTitle = clipText(String(authoredTitle || '').trim(), 30);
     /*
      * journey 单 3：只写 prompt、没写 title 时，缺省标题不许带出酒店/旧景点（photo.ts 的
      * `isLodgingSpot` 分支会把 spot 原样拼进标题）。把 spot 置空，让 photoTitle 只按城市+时段命名。

@@ -3,6 +3,7 @@
  *
  * 从 world.ts 拆出（Step 3：状态机与业务子系统分段），挂载到 JourneyWorld.prototype。
  */
+import { checkedText } from './text.ts';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
@@ -112,9 +113,9 @@ export const webUiMethods: Record<string, any> = {
   /**
    * 设置页头部的两个徽章。
    *
-   * 用户打开设置页，第一个想知道的是「她现在到底在哪儿」——
+   * 用户打开设置页，第一个想知道的是「现在到底在哪儿」——
    * 这件事在配置项里一个字都没有，得翻日志才有。放两个徽章在这儿，
-   * 不用点任何东西就知道她此刻在做什么。
+   * 不用点任何东西就知道此刻在做什么。
    *
    * 只放两个：徽章多了就不是信息，是装饰。
    */
@@ -146,7 +147,7 @@ export const webUiMethods: Record<string, any> = {
       } else if (this.lifeAllowance() !== null) {
         badges.push({
           label: '花销',
-          value: st.spent > 0 ? `${st.spent} 元（花她的钱）` : '花她的钱（已生效）',
+          value: st.spent > 0 ? `${st.spent} 元（动用自有旅费）` : '动用自有旅费（已生效）',
           tone: 'on',
         });
       } else if (st.spent > 0) {
@@ -176,41 +177,41 @@ export const webUiMethods: Record<string, any> = {
        */
       lamps: this.worldLamps(),
       /**
-       * 两个页签。
+       * 几个页签。
        *
-       * `now` 不是「设置」，是**她此刻**。用户打开这个世界，第一个想知道的是
-       * 「她在哪儿、那边几点、接下来会做什么」—— 这三件事原来一条都没有，
-       * 只能去问她或者翻日志。
+       * `now` 不是「设置」，是**此刻概览**。用户打开这个世界，第一个想知道的是
+       * 「现在在哪儿、那边几点、接下来会做什么」—— 这三件事原来一条都没有，
+       * 只能去问或者翻日志。
        *
-       * `album` 是照片。她不拍自己（理由见 `photo.ts`），所以相册里全是空镜，
+       * `album` 是照片。默认不拍人像（理由见 `photo.ts`），所以相册里全是空镜，
        * 一天一张，按城市和光分。
        */
       panels: [
-        { id: 'now', title: '她此刻', description: '她在哪、那边几点、接下来会发生什么。' },
-        { id: 'album', title: '照片', description: '她路上拍的那些，一天一张。' },
+        { id: 'now', title: '此刻概览', description: '当前在哪、那边几点、接下来会发生什么。' },
+        { id: 'album', title: '照片', description: '路上拍的那些，一天一张。' },
         /*
          * 2026-11-06 用户来信要的：「希望插件里面可以直接看每天的日记」。
-         * 原来日记只在同步盘的 md 文件里，要拿记事本打开 —— 那等于让用户去文件系统里找她。
+         * 原来日记只在同步盘的 md 文件里，要拿记事本打开 —— 那等于让用户去文件系统里翻。
          */
-        { id: 'diary', title: '日记', description: '她每天写的那几段，按天翻。' },
+        { id: 'diary', title: '日记', description: '每天写的那几段，按天翻。' },
         /*
          * 2026-11-11 用户来信（Discussion #586）：「散了就是真的散了 ——
          * 没有人知道下次在哪个城市还能撞见谁」。那一页要的是能再找到对方，
-         * 但「她到底记不记得」这件事本来就没地方看 —— 记忆文件写得再满，
-         * 用户不问她就永远不知道。这一页只做一件事：把那本记忆翻给他看。
+         * 但「到底记不记得」这件事本来就没地方看 —— 记忆文件写得再满，
+         * 用户不问就永远不知道。这一页只做一件事：把那本记忆翻出来看。
          */
-        { id: 'mates', title: '路上遇见的人', description: '她记得的每一只鱼：走过几次、上次哪天、她写的印象。' },
+        { id: 'mates', title: '路上遇见的人', description: '记忆中的同行伙伴：走过几次、上次哪天、写下的印象。' },
         /*
          * 邀约（2026-11-25，Mr.Q 定的）：「面板里能填去哪、怎么去、在哪汇合，
          * 把可用的交通工具列出来，再加一块正在进行的邀约」。
          *
-         * 原来发邀约只有一条路 —— 跟她说「帮我发个约」。填表这件事本来就该有界面：
-         * 哪座城通不通、两段各能坐什么，代码早就算得出来，没道理让他靠猜。
+         * 原来发邀约只有一条路 —— 在对话里说「帮我发个约」。填表这件事本来就该有界面：
+         * 哪座城通不通、两段各能坐什么，代码早就算得出来，没道理靠猜。
          */
         {
           id: 'invite',
           title: '邀约',
-          description: '发一条找伴的邀请；也看看这一带谁正想走、她发出去的那几条有没有人接。',
+          description: '发一条找伴的邀请；也看看这一带谁正想走、发出去的那几条有没有人接。',
         },
         /*
          * 2026-11-14 Mr.Q：「能不能像鱼鱼出行那样，两个按钮一格，点云端就只显示云端那几项？」
@@ -231,17 +232,17 @@ export const webUiMethods: Record<string, any> = {
       promptDocs: [{
         key: `worlds.${JOURNEY_ID}.envPrompt`,
         title: '大肥鱼环游世界提示词',
-        description: '她怎么用这个扩展：看路、过日子、写日记。',
+        description: '怎么用这个扩展：看路、过日子、写日记。',
         path: ENV_PROMPT_FILE,
         role: 'envPrompt',
         vars: [
           { name: 'journey.version', description: '扩展版本。' },
           { name: 'journey.status', description: '当前状态与所在城市。' },
-          { name: 'journey.now', description: '她现在在哪、这个点该做什么。' },
+          { name: 'journey.now', description: '现在在哪、这个点该做什么。' },
           { name: 'journey.withUser', description: '宠物主是否同行。' },
           { name: 'journey.withUserNote', description: '同行规则行附注：开启一起走时为含「我们在一块儿」的同行提示，关闭时为空。' },
           { name: 'journey.beatGap', description: '路上的话有多密（0 = 一路安静）。' },
-          { name: 'journey.home', description: '出发地。身体基准以它为参照；**不代表她的来历**（她不在那儿长大，提示词里明写了不许编）。' },
+          { name: 'journey.home', description: '出发地。身体基准以它为参照；**不代表来历**（并非在那儿长大，提示词里明写了不许编）。' },
           { name: 'journey.homeFeel', description: '出发地那边的体感（干湿、风、海拔、温差），由城市数据算出来。' },
           { name: 'journey.diary', description: '日记目录。' },
           { name: 'journey.actions', description: '当前形象动作书写规范（不包含词表本身）。' },
@@ -425,7 +426,7 @@ export const webUiMethods: Record<string, any> = {
         ? {
             label: '天气',
             state: 'error',
-            hint: `她的日期已经超出预报窗口${driftDays > 0 ? `（快了 ${driftDays} 天）` : ''}，点「同步」拉回来`,
+            hint: `旅途日期已经超出预报窗口${driftDays > 0 ? `（快了 ${driftDays} 天）` : ''}，点「同步」拉回来`,
           }
         : wOutcome === 'ok' ? { label: '天气', state: 'online', hint: `上次查到了（${srcName}）` }
           : wOutcome === 'fail' ? { label: '天气', state: 'error', hint: `上次没查到（${srcName}），先去日志里看那一行` }
@@ -598,7 +599,7 @@ export const webUiMethods: Record<string, any> = {
    *
    * 这是**从浏览器打上来**的一次写操作。面板是本地页面，但它走 HTTP，
    * 同机任何进程都能打这个口子。白名单保证它只能改生图那几项 ——
-   * 尤其是碰不到 `enabled`、`homeCity` 这种会改变她行为的东西。
+   * 尤其是碰不到 `enabled`、`homeCity` 这种会改变行程行为的东西。
    */
   saveImageSettings(patch: unknown, opts?: { skipAutoSwitch?: boolean }): Record<string, unknown> {
     if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
@@ -627,7 +628,7 @@ export const webUiMethods: Record<string, any> = {
     const numbers = new Set(['imageTimeoutSec']);
     /*
      * 0–1 的小数**不能进 `numbers`** —— 那里会 `Math.round`，0.3 变成 0，
-     * 用户设「三成有她」会得到「一张都没有」。单独一组，并且夹到 [0,1]。
+     * 用户设「三成出镜」会得到「一张都没有」。单独一组，并且夹到 [0,1]。
      */
     const floats = new Set(['imageCastChance']);
 
@@ -659,7 +660,7 @@ export const webUiMethods: Record<string, any> = {
     /*
      * 协议、预设、水印都是枚举。写进来一个认不出的值，表现不是报错，是
      * **「一直拍不出来」** 或「图悄悄被裁掉」—— 这些值决定走哪条分支，
-     * 错了就静默走错。在这里挡掉，比让她在路上悄悄失败便宜得多。
+     * 错了就静默走错。在这里挡掉，比在路上悄悄失败便宜得多。
      */
     const proto = clean.imageProtocol;
     if (typeof proto === 'string' && !['openai', 'gemini', 'comfyui'].includes(proto)) {
@@ -731,9 +732,9 @@ export const webUiMethods: Record<string, any> = {
   /**
    * 面板的方法入口。
    *
-   * 只有读、两个引导开关、一个「让她出发」和一个「把她的钟拉回我这边」。
-   * 面板不给「让她现在就去某地」这种按钮 —— 那种事该她自己在对话里被说服，
-   * 不该有人在设置页点一下就替她决定去哪。
+   * 只有读、两个引导开关、一个「现在出发」和一个「把旅途钟拉回此刻」。
+   * 面板不给「现在就送去某地」这种按钮 —— 那种事该由桌宠在对话里决定，
+   * 不该有人在设置页点一下就替桌宠决定去哪。
    */
   async panelInvoke(panel: string, method: string, args: unknown[]): Promise<unknown> {
     /*
@@ -1012,8 +1013,8 @@ export const webUiMethods: Record<string, any> = {
       /**
        * 共同行程的增删（2026-12-05）。
        *
-       * **只写意向，不写「立刻去」** —— 见本文件上方那条判据：面板不给「让她现在就去某地」。
-       * 城市名按城市表校验，凑不出真名字就拒绝，别让她按一个编出来的地名去排。
+       * **只写意向，不写「立刻去」** —— 见本文件上方那条判据：面板不给「现在就送去某地」。
+       * 城市名按城市表校验，凑不出真名字就拒绝，别按编出来的地名去排。
        */
       if (method === 'ownerPlanAdd') {
         const raw = (args[0] && typeof args[0] === 'object' ? args[0] : {}) as Record<string, unknown>;
@@ -1028,8 +1029,8 @@ export const webUiMethods: Record<string, any> = {
           cityId: city.id,
           cityName: city.name,
           days: Math.max(0, Math.min(90, Math.round(Number(raw.days) || 0))),
-          spot: String(raw.spot ?? '').trim().slice(0, 60),
-          note: String(raw.note ?? '').trim().slice(0, 140),
+          spot: checkedText(raw.spot, '景点', 60),
+          note: checkedText(raw.note, '备注', 140),
           source: raw.source === 'owner' ? 'owner' : 'both',
           createdAt: this.realNow().toISOString(),
         };
@@ -1049,7 +1050,7 @@ export const webUiMethods: Record<string, any> = {
         return this.uiSnapshot();
       }
       /**
-       * 一键同步：把她的钟拉回到用户此刻。
+       * 一键同步：把旅途时钟拉回到此刻。
        *
        * **倍速不动。** 按钮的语义只有「现在对齐」，不是「改回正常速度」——
        * 后者是设置项里那个 1x，两个动作混在一起，用户会不知道自己改了什么。
@@ -1072,28 +1073,34 @@ export const webUiMethods: Record<string, any> = {
         return this.uiSnapshot();
       }
       /**
-       * 叫她回来。
+       * 踏上归途。
        *
-       * 面板上不给「去某地」的按钮（那是替她做决定），但「回来」不一样 ——
+       * 面板上不给「去某地」的按钮（那是替桌宠做决定），但「回来」不一样 ——
        * 这一趟本来就是他从家里放出去的，他有权收回来。
        */
-      if (method === 'returnHome') {
-        const rawMode = args?.[0];
-        const modeArg = rawMode === 'travel' || rawMode === 'instant' ? rawMode : undefined;
+      if (method === 'returnHome' || method === 'returnToNewHome' || method === 'answerReturn') {
+        const pending = this.currentReturnChoice();
+        const answering = method === 'answerReturn';
+        const mode = args?.[answering ? 1 : 0];
+        if (answering) {
+          if (!pending || pending.id !== args[0] || this.returnBusy) {
+            throw new Error('返程确认已处理或已失效，请刷新。');
+          }
+          if (mode === 'cancel') {
+            this.st = { ...this.st, pendingReturnChoice: null };
+            this.persist();
+            return this.uiSnapshot();
+          }
+          if (mode !== 'travel' && mode !== 'instant') throw new Error('请选择回家方式。');
+        } else if (pending) {
+          return this.uiSnapshot();
+        }
         const r = await this.beginReturn(this.worldNow(), {
-          ...(modeArg ? { mode: modeArg } : {}),
-          reason: 'called',
-        });
-        if (!r.ok) throw new Error(r.text);
-        return this.uiSnapshot();
-      }
-      if (method === 'returnToNewHome') {
-        const rawMode = args?.[0];
-        const modeArg = rawMode === 'travel' || rawMode === 'instant' ? rawMode : undefined;
-        const r = await this.beginReturn(this.worldNow(), {
-          ...(modeArg ? { mode: modeArg } : {}),
-          reason: 'called',
-          toCurrentHome: true,
+          mode: mode === 'travel' || mode === 'instant' ? mode : undefined,
+          reason: pending?.reason === 'done' ? 'done' : 'called',
+          toCurrentHome: answering ? pending?.toCurrentHome : method === 'returnToNewHome',
+          respectAsk: true,
+          panel: true,
         });
         if (!r.ok) throw new Error(r.text);
         return this.uiSnapshot();
@@ -1107,33 +1114,36 @@ export const webUiMethods: Record<string, any> = {
         const snap = this.uiSnapshot();
         const atLifeHomeStaying = Boolean(lifeTown && this.st.phase === 'staying' && this.st.hereId === lifeTown.id);
         const notice = atLifeHomeStaying
-          ? `已清空固定出发地并跟随模拟鱼生（${lifeTown!.name}）。当前已在${lifeTown!.name}，可直接点「叫她回来」原地收程到家。`
+          ? `已清空固定出发地并跟随模拟鱼生（${lifeTown!.name}）。当前已在${lifeTown!.name}，可直接点「踏上归途」原地收程到家。`
           : lifeTown
             ? `已清空固定出发地并跟随模拟鱼生（${lifeTown.name}）。`
             : '已清空固定出发地。';
         return { ...snap, followLifeHomeNotice: notice };
       }
       if (method === 'depart') {
-        // 他按了「让她出发」。这里**不检查开关** —— 按钮只在开关打开时才出现，
+        // 按了「现在出发」。这里**不检查开关** —— 按钮只在开关打开时才出现，
         // 但真要绕过前端发这个请求也不该被静默吞掉：直接告诉他为什么不行。
-        if (this.st.phase !== 'home') throw new Error('她已经在外面了');
+        if (this.st.phase !== 'home') throw new Error('已经在外面了');
         const now = this.worldNow();
         const sick = this.sickUntil();
         if (sick.untilMs > this.realNow().getTime()) {
-          throw new Error(`她这会儿在家生病静养（${sick.reason}），最多只能在家照料菜园动植物，出不了家门`);
+          throw new Error(`这会儿在家生病静养（${sick.reason}），最多只能在家照料菜园动植物，出不了家门`);
         }
         /*
          * **休息期里也放行。**
          *
-         * 原来这里是一句 `throw new Error('她还在休息，还没到能走的日子')` ——
+         * 原来这里是一句 `throw new Error('还在休息，还没到能走的日子')` ——
          * 那份 bug 报告里用户看到的就是这句话，而他的设置里「在家歇几天」已经是 0。
          * 判据盖死那一层已经修了（`restEndsAt`），但还剩第二种情形：
-         * 她确实在歇，而他就是想现在让她走。手动出发本来就是「他明确要求」，
+         * 确实在歇，而用户明确想现在出发。手动出发本来就是明确要求，
          * `depart` 早就为手动跳过 7–21 点窗口和加载宽限，没道理单独在这儿卡住。
          *
          * 出发失败（没地方可去、买不起票）就把休息期**还回去** ——
-         * 不能因为她走不了，就顺手把人家剩下的假期一笔勾掉。
+         * 不能因为走不了，就顺手把剩下的假期一笔勾掉。
          */
+        if (this.lifeBusyUntilMs() > this.realNow().getTime()) {
+          throw new Error('当前正忙，请稍后再试。本次未出发。');
+        }
         const wasResting = this.stillResting(now);
         const saved = { restingUntil: this.st.restingUntil, homeAt: this.st.homeAt };
         if (wasResting) {
@@ -1145,15 +1155,15 @@ export const webUiMethods: Record<string, any> = {
           this.st = { ...this.st, ...saved };
           this.persist();
         } else if (wasResting) {
-          this.log?.info('他按了「让她出发」，休息期提前结束。');
+          this.log?.info('点击了「现在出发」，休息期提前结束。');
         }
-        // 出发可能因为「没有可去的地方」之类失败，把最新状态交回去让面板自己判断。
+        if (this.st.phase === 'home' && !this.st.pendingDepart) throw new Error('本次未出发，请稍后再试。');
         return this.uiSnapshot();
       }
       /*
-       * 他答了卡片上那两个按钮。
+       * 答了卡片上那两个按钮。
        *
-       * **只有这一个入口。** 不走工具、不走模型 —— 「让不让她走」该由他判断，
+       * **只有这一个入口。** 不走工具、不走模型 —— 出不出门该由用户判断，
        * 让模型替他点这一下，等于把一个明确的开关变成了概率。
        */
       if (method === 'answerAsk') {
@@ -1168,7 +1178,7 @@ export const webUiMethods: Record<string, any> = {
       /*
        * 只做两件事：列出最近的、读一天。
        *
-       * 不在这里编辑 —— 日记是她写的，面板只负责让她写的那些字能被看见。
+       * 不在这里编辑 —— 日记是桌宠写的，面板只负责让那些字能被看见。
        * 用户想改就直接去那个目录改，日记本来就是 md。
        */
       if (method === 'list') {
@@ -1211,8 +1221,8 @@ export const webUiMethods: Record<string, any> = {
     /*
      * 路上遇见的人（2026-11-11）。只读 —— 这一页不提供任何写入口。
      *
-     * 印象是她自己写的判断，用户在面板上改一句，等于替她记别人的样子；
-     * 那本记忆是她的，不是一份可以编辑的通讯录。想让她改口，就跟她说。
+     * 印象是桌宠自己写的判断，用户在面板上改一句，等于替桌宠记别人的样子；
+     * 那本记忆归桌宠所有，不是一份可以编辑的通讯录。想改口就在对话里说。
      */
     if (panel === 'mates') {
       if (method === 'list') return { mates: this.uiSnapshot().mates };
@@ -1246,13 +1256,13 @@ export const webUiMethods: Record<string, any> = {
       /*
        * 留一张卡。
        *
-       * 参数是「邀约编号、她的话、他的号」。**两样都空就不发** ——
+       * 参数是「邀约编号、留言、联系号」。**两样都空就不发** ——
        * 服务端也会拒，但在这里先挡住能给出更准的一句话。
        */
       if (method === 'leave') {
         const id = String(args[0] ?? '').trim();
-        const note = String(args[1] ?? '').trim();
-        const contact = String(args[2] ?? '').trim();
+        const note = checkedText(args[1], '留言', 40);
+        const contact = checkedText(args[2], '联系号', 40);
         const meet = typeof this.meetOptionsAsync === 'function' ? await this.meetOptionsAsync() : this.meetOptions();
         if (!meet) {
           throw new Error(this.hubAuthError || '还没配碰面服务器或 Hub 总服 —— 卡是留在服务器上的，本机留不了');
@@ -1268,7 +1278,7 @@ export const webUiMethods: Record<string, any> = {
        * 名片（2026-11-11）。全局一张，只有**真的一起走过**的人看得见 ——
        * 服务端那边查的就是「有没有同一份邀请」，陌生人拿不到。
        *
-       * 不做「请求-同意」：她没有通知通道，一个要等下次碰面才生效的同意，
+       * 不做「请求-同意」：没有通知通道，一个要等下次碰面才生效的同意，
        * 比不给更让人难受。理由写在 `cloud/sight-cf/schema.sql` 那张表的注释上。
        */
       if (method === 'profile') {
@@ -1295,7 +1305,7 @@ export const webUiMethods: Record<string, any> = {
        * 等 30 天过期不叫删除，那叫等着它自己烂掉。
        */
       if (method === 'saveProfile') {
-        const text = String(args[0] ?? '').trim();
+        const text = checkedText(args[0], '名片', 120);
         const meet = typeof this.meetOptionsAsync === 'function' ? await this.meetOptionsAsync() : this.meetOptions();
         if (!meet) {
           throw new Error(this.hubAuthError
@@ -1434,7 +1444,7 @@ export const webUiMethods: Record<string, any> = {
         const city = this.cityOrNull(old.cityId)
           ?? this.cityOrNull(this.st.hereId)
           ?? this.cityOrNull(this.st.tripHomeId);
-        if (!city) throw new Error('现在不知道她在哪，等她落地说。');
+        if (!city) throw new Error('现在不知道在哪，等落地再说。');
         const onRoad = old.cityId === 'road';
         const hour = Math.round(localMoment(this.worldNow(), city.tz).decimal * 60) / 60;
         const modeArg = String(args[2] ?? '').trim();
@@ -1481,6 +1491,7 @@ export const webUiMethods: Record<string, any> = {
     const here = this.cityOrNull(this.st.hereId) ?? home;
     const moment = localMoment(now, here.tz);
     const mode: UiSnapshot['mode'] = this.st.phase;
+    const pending = this.currentReturnChoice();
 
     // 行程卡：只有真在路上才有。
     let leg: UiLeg | null = null;
@@ -1546,7 +1557,7 @@ export const webUiMethods: Record<string, any> = {
        * 面板这格也要跟着天气走（2026-11-17）。
        *
        * 原来只有 `plan?.weather` —— 回家的那几天 plan 是 null，面板上「天气」整格空着。
-       * 而用户判断「天气坏了没有」看的正是这一格：她说话不提，面板也空，
+       * 而用户判断「天气坏了没有」看的正是这一格：对话里不提，面板也空，
        * 两个信号叠在一起，结论当然是「兜底根本没做」。
        */
       weather: (() => {
@@ -1602,6 +1613,9 @@ export const webUiMethods: Record<string, any> = {
       /** 正在往回走。面板据此把按钮换成「正在回来」，不让连点。 */
       returning: this.st.returning,
       returnHomeMode: this.cfg.returnHomeMode ?? 'ask',
+      pendingReturnChoice: pending ? { id: pending.id, home: pending.home } : null,
+      pendingDepartCity: mode === 'home' && this.st.pendingDepart?.kind === 'depart'
+        ? this.cityName(this.st.pendingDepart.toId) : null,
       /** 发车模式（单 41）：面板显示中文名 + 中文选项列表（actual render data）。 */
       departMode: resolveDepartMode(this.cfg),
       departModeLabel: departModeLabel(resolveDepartMode(this.cfg)),
@@ -1617,8 +1631,8 @@ export const webUiMethods: Record<string, any> = {
       /*
        * 同城有谁 + 手上的约定。**没配服务器也没约人时整条是 null** —— 面板不多出一行空壳。
        *
-       * 只报事实，不做引导：这座城还有几个、有没有人在找伴、她跟谁约好了还剩几天。
-       * 用户看到「同城 2 人」才会有下一步动作（去问她、去填地址），
+       * 只报事实，不做引导：这座城还有几个、有没有人在找伴、跟谁约好了还剩几天。
+       * 用户看到「同城 2 人」才会有下一步动作（去问、去填地址），
        * 光在简介里写「可以找伴」是没人会看到的。
        */
       social: (() => {
@@ -1713,8 +1727,8 @@ export const webUiMethods: Record<string, any> = {
        * 一起走过的人（2026-11-11）。
        *
        * 这一页之前**完全不存在**：记忆在 `travel-memory.json` 里躺着，
-       * 用户想知道「她到底记不记得跟我走过的那只鱼」，只能开口问她 ——
-       * 而她的回答取决于上下文里有没有那段记忆，不取决于文件里有没有。
+       * 用户想知道「到底记不记得一起走过的那只鱼」，只能开口问 ——
+       * 而回答取决于上下文里有没有那段记忆，不取决于文件里有没有。
        *
        * 按 `last` 倒序：这一页最常被用来找「上次跟我走的那是谁」，
        * 熟络度作为一列显示出来就够了，不该拿它排序把老朋友压到后面。
@@ -1754,16 +1768,18 @@ export const webUiMethods: Record<string, any> = {
       schedule: resolveDaySchedule(this.cfg),
       ask: (() => {
         const a = this.st.ask;
-        if (!a) return null;
+        if (!a || mode === 'traveling'
+          || (a.kind === 'depart' && (a.originPhase === 'staying' ? mode !== 'staying' : mode !== 'home'))
+          || (a.kind === 'away_depart' && mode !== 'staying')) return null;
         const away = a.kind === 'away_depart';
         const awayReturn = away && !a.cityId;
         const city = awayReturn ? this.activeReturnHome().name : this.cityName(a.cityId);
         /*
          * 赴约和「想出门」不是一件事，面板上也得分开说（2026-11-12）。
          *
-         * 判据现算，不往 `Ask` 里加字段：卡上要批的是「去不去」，而「她手上有没有
+         * 判据现算，不往 `Ask` 里加字段：卡上要批的是「去不去」，而「手上有没有
          * 一份约」是当下的事实 —— `activePledge` 就是它的唯一口径，存一份就会漂。
-         * 顺带一说，这条不加的话，面板写「想出门了，去拉萨」而事件写「她要赴约」，
+         * 顺带一说，这条不加的话，面板写「想出门了，去拉萨」而事件写「要去赴约」，
          * 同一次点头被说成两件事。
          */
         const pledged = this.activePledge(this.worldNow());
@@ -1794,8 +1810,8 @@ export const webUiMethods: Record<string, any> = {
       /*
        * 休息期里**不再置灰**。
        *
-       * 那份 bug 报告的根因（判据盖死）已经修掉，但还有第二种情形：她确实在歇，
-       * 而他就是想现在让她走。手动出发本来就是「他明确要求」——
+       * 那份 bug 报告的根因（判据盖死）已经修掉，但还有第二种情形：确实在歇，
+       * 而用户明确想现在出发。手动出发本来就是明确要求 ——
        * `depart` 早已为手动跳过 7–21 点的窗口和加载宽限，没道理单独在休息期这儿卡住。
        * 现在点了就走，事件里说清这是提前收假（见 `panelInvoke` 的 depart 分支）。
        */
@@ -1837,7 +1853,7 @@ export const webUiMethods: Record<string, any> = {
    * 「接下来会发生什么」。
    *
    * 这是这个面板**最值钱的一条**，也是和同类扩展最大的区别：
-   * 它们告诉你「能不能用」，这里告诉你**她下一件事大概什么时候来**。
+   * 它们告诉你「能不能用」，这里告诉你**下一件事大概什么时候来**。
    *
    * 数据全部来自已有的作息表和行程，这里只排序、起名、截断。
    * 在路上的时候，第一项永远是「到站」—— 那一刻比任何作息节点都重要。
@@ -1864,7 +1880,7 @@ export const webUiMethods: Record<string, any> = {
      * 先放**刚过去的那一个**，灰掉。
      *
      * 时间轴只列未来的时候，看起来像一张待办清单；带上一条身后的，
-     * 才像「今天已经走到这儿了」—— 用户扫一眼就知道她刚才在做什么。
+     * 才像「今天已经走到这儿了」—— 用户扫一眼就知道刚才在做什么。
      */
     const idx = plan.beats.findIndex((b) => b.at > localNow);
     const before = idx > 0 ? plan.beats[idx - 1] : null;

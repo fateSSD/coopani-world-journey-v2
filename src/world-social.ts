@@ -3,6 +3,7 @@
  *
  * 从 world.ts 拆出（Step 3：状态机与业务子系统分段），挂载到 JourneyWorld.prototype。
  */
+import { checkedText, clipText } from './text.ts';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
@@ -710,7 +711,7 @@ export const socialMethods: Record<string, any> = {
         ? `（${this.hubAuthError}）`
         : '（没配碰面服务器或 Hub 地址，路标留不下来。）';
     }
-    const body = text.trim().slice(0, 40);
+    const body = clipText(text.trim(), 40);
     if (!body) return '（要留的那句话是空的。）';
 
     /* 给了城市就按名字或 id 找；没给就用她这会儿待的城。 */
@@ -1990,7 +1991,7 @@ export const socialMethods: Record<string, any> = {
     const toName = String(args?.[0] ?? '').trim();
     const meetName = String(args?.[1] ?? '').trim();
     const days = Number(args?.[2] ?? 2);
-    const noteRaw = String(args?.[3] ?? '').trim();
+    const noteRaw = checkedText(args?.[3], '邀约留言', 60);
     const modeRaw = String(args?.[4] ?? '').trim();
     if (!toName) return { ok: false, text: '先填一个目的地。' };
     // 按已剔除同 ID 后的首个实际段核对附注；不按公里正数跳过异 ID 同坐标城，失效方式丢弃并发约。
@@ -3253,7 +3254,7 @@ export const socialMethods: Record<string, any> = {
     const who = this.whoOfPledge(p);
     const where = this.cityName(p.cityId);
     const atMeet = Boolean(p.meetCityId && p.meetArrivedAt);
-    const reason = String(reasonRaw || '').trim().slice(0, 40);
+    const reason = clipText(String(reasonRaw || '').trim(), 40);
     const why = reason
       ? `不等了：${reason.replace(/[。！!]+$/, '')}。跟${who}说好去${where}的那趟，你自己收的。`
       : `不等了。跟${who}说好去${where}的那趟，你自己收的。`;
@@ -3364,7 +3365,7 @@ export const socialMethods: Record<string, any> = {
       }
     }
     try {
-      await putCard(meet, id, `${city}那趟我去不成了：${short}。`.slice(0, 40), '');
+      await putCard(meet, id, clipText(`${city}那趟我去不成了：${short}。`, 40), '');
     } catch {
       /*
        * 留不成就算了。**不能因为通知不到对方，把「回家」这件事也卡住** ——
