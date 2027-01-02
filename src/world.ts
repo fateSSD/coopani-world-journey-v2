@@ -2587,7 +2587,6 @@ export class JourneyWorld implements World {
       ...this.st,
       phase: 'traveling',
       pendingReturnChoice: null,
-      ask: null,
       hereId: from.id,
       leg,
       ask: null,

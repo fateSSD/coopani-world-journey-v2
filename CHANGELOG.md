@@ -1,5 +1,11 @@
 # 更新日志
 
+## [2.24.3] - 2027-01-02
+
+- **清爽排版焕新与去性别化文案**（`src/world-webui.ts`、`dist/webui.js`、`dist/webui.css`）：升级暖阳工坊骨架、时间轴优先主卡与对比度（`#9e4f1e`），去重在家出发模式文案，均衡空档与在途核心栅格，并完成面板与文案去性别化及盲审问题修复。
+- **修：R6 字符集边界、返程双选、忙碌出发提示与面板错误处理**（`src/text.ts`、`src/world.ts`、`src/world-social.ts`、`src/world-photo.ts`、`src/config.ts`、`src/hub-client.ts`、`src/state.ts`、`src/ui.ts`、`dist/webui.js`）：新增 `clipText` / `checkedText` 按字素簇安全截断并拦截孤立代理项与替换符；加固返程双选状态流转、忙碌态出发提示与面板错误回显。
+- **修：清理重复对象键**（`src/world.ts`）：移除出发状态赋值中的重复键 `ask: null`。
+
 ## [2.24.2] - 2027-01-02
 
 - **新增：放开在家健康非休息态发旅游邀约，并区分默认会合规则**（`src/world-social.ts`、`src/world.ts`、`src/describe.ts`、`describe.json`、`src/world-webui.ts`、`dist/webui.js`）：身处家中且健康非休息态时可发起同行邀约；在家留空碰头城默认在目的地直接会合，外地停留继续保持本地会合。
